@@ -1,0 +1,148 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nifty Options Trader — Dashboard</title>
+  <meta name="description" content="Real-time Nifty 50 automated options trading dashboard">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <!-- Header -->
+  <header class="header" id="header">
+    <div class="header-left">
+      <div class="logo">
+        <span class="logo-icon">◈</span>
+        <span class="logo-text">NIFTY TRADER</span>
+      </div>
+      <span class="mode-badge" id="modeBadge">PAPER</span>
+    </div>
+    <div class="header-center">
+      <div class="spot-display" id="spotDisplay">
+        <span class="spot-label">NIFTY 50</span>
+        <span class="spot-price" id="spotPrice">—</span>
+        <span class="spot-change" id="spotChange">—</span>
+      </div>
+      <div class="vix-display" id="vixDisplay">
+        <span class="vix-label">VIX</span>
+        <span class="vix-value" id="vixValue">—</span>
+      </div>
+    </div>
+    <div class="header-right">
+      <div class="connection-dot" id="connectionDot"></div>
+      <span class="clock" id="clock">--:--:--</span>
+    </div>
+  </header>
+
+  <!-- Main Grid -->
+  <main class="dashboard-grid">
+
+    <!-- Signal Panel -->
+    <section class="panel signal-panel" id="signalPanel">
+      <div class="panel-header">
+        <h2>Signal</h2>
+        <span class="signal-badge" id="signalBadge">NEUTRAL</span>
+      </div>
+      <div class="signal-score-ring" id="signalScoreRing">
+        <svg viewBox="0 0 120 120">
+          <circle class="ring-bg" cx="60" cy="60" r="50"/>
+          <circle class="ring-fill" id="ringFill" cx="60" cy="60" r="50"/>
+        </svg>
+        <div class="ring-text">
+          <span class="ring-value" id="signalScoreValue">0</span>
+          <span class="ring-label">SCORE</span>
+        </div>
+      </div>
+      <div class="signal-indicators" id="signalIndicators">
+        <!-- populated by JS -->
+      </div>
+    </section>
+
+    <!-- Trade Recommendation -->
+    <section class="panel trade-panel" id="tradePanel">
+      <div class="panel-header">
+        <h2>Trade</h2>
+        <span class="trade-status" id="tradeStatus">No Signal</span>
+      </div>
+      <div class="trade-content" id="tradeContent">
+        <div class="trade-empty">
+          <span class="trade-empty-icon">⏳</span>
+          <p>Waiting for signal...</p>
+        </div>
+      </div>
+    </section>
+
+    <!-- Risk Panel -->
+    <section class="panel risk-panel" id="riskPanel">
+      <div class="panel-header">
+        <h2>Risk</h2>
+        <span class="risk-status" id="riskStatus">OK</span>
+      </div>
+      <div class="risk-meters" id="riskMeters">
+        <div class="meter">
+          <label>Daily P&L</label>
+          <div class="meter-bar"><div class="meter-fill" id="dailyPnlBar" style="width:0%"></div></div>
+          <span class="meter-value" id="dailyPnlValue">₹0</span>
+        </div>
+        <div class="meter">
+          <label>Positions</label>
+          <div class="meter-bar"><div class="meter-fill" id="positionsBar" style="width:0%"></div></div>
+          <span class="meter-value" id="positionsValue">0/3</span>
+        </div>
+        <div class="meter">
+          <label>Capital Used</label>
+          <div class="meter-bar"><div class="meter-fill" id="capitalBar" style="width:0%"></div></div>
+          <span class="meter-value" id="capitalValue">0%</span>
+        </div>
+        <div class="meter">
+          <label>Consec. Losses</label>
+          <div class="meter-bar"><div class="meter-fill" id="lossesBar" style="width:0%"></div></div>
+          <span class="meter-value" id="lossesValue">0/3</span>
+        </div>
+      </div>
+    </section>
+
+    <!-- Options Chain (compact) -->
+    <section class="panel chain-panel" id="chainPanel">
+      <div class="panel-header">
+        <h2>Options Chain</h2>
+        <span class="chain-expiry" id="chainExpiry">—</span>
+      </div>
+      <div class="chain-table-wrap">
+        <table class="chain-table" id="chainTable">
+          <thead>
+            <tr>
+              <th>CE IV</th><th>CE Δ</th><th>CE ₹</th>
+              <th class="strike-col">Strike</th>
+              <th>PE ₹</th><th>PE Δ</th><th>PE IV</th>
+            </tr>
+          </thead>
+          <tbody id="chainBody">
+            <tr><td colspan="7" class="chain-empty">Loading chain...</td></tr>
+          </tbody>
+        </table>
+      </div>
+    </section>
+
+    <!-- Trade Log -->
+    <section class="panel log-panel" id="logPanel">
+      <div class="panel-header">
+        <h2>Trade Log</h2>
+        <div class="log-stats" id="logStats">
+          <span class="stat">W: <b id="statWins">0</b></span>
+          <span class="stat">L: <b id="statLosses">0</b></span>
+          <span class="stat">PnL: <b id="statPnl">₹0</b></span>
+        </div>
+      </div>
+      <div class="log-entries" id="logEntries">
+        <div class="log-empty">No trades today</div>
+      </div>
+    </section>
+
+  </main>
+
+  <script src="app.js"></script>
+</body>
+</html>

@@ -1,0 +1,191 @@
+/**
+ * Risk Manager — central gate that validates every trade against
+ * circuit breakers, position limits, and capital constraints.
+ */
+
+import { createLogger } from '../utils/logger.js';
+import riskConfig from '../../config/risk.json' with { type: 'json' };
+
+const log = createLogger('RiskManager');
+const cfg = riskConfig;
+
+export class RiskManager {
+  constructor() {
+    this.dailyPnL = 0;
+    this.weeklyPnL = 0;
+    this.monthlyPnL = 0;
+    this.consecutiveLosses = 0;
+    this.openPositions = [];
+    this.halted = false;
+    this.haltReason = null;
+    this.cooldownUntil = null;
+    this.tradeLog = [];
+    this.startingCapital = 8777; // TODO: dynamic
+  }
+
+  /**
+   * Validate a trade recommendation against all risk rules.
+   * @param {object} trade - trade recommendation from strategy
+   * @param {number} availableCapital - current available margin
+   * @param {number} vix - current India VIX
+   * @returns {object} { approved, reason, adjustedTrade }
+   */
+  validate(trade, availableCapital, vix = null) {
+    const checks = [];
+
+    // 1. System halt check
+    if (this.halted) {
+      return { approved: false, reason: `System HALTED: ${this.haltReason}`, checks };
+    }
+
+    // 2. Cooldown check
+    if (this.cooldownUntil && Date.now() < this.cooldownUntil) {
+      const remaining = Math.ceil((this.cooldownUntil - Date.now()) / 60000);
+      return { approved: false, reason: `Cooldown active: ${remaining} min remaining`, checks };
+    }
+
+    // 3. Daily loss circuit breaker
+    const dailyLossPct = Math.abs(Math.min(0, this.dailyPnL)) / this.startingCapital * 100;
+    if (dailyLossPct >= cfg.circuitBreakers.maxDailyLossPct) {
+      this.halt(`Daily loss limit hit: ${dailyLossPct.toFixed(1)}%`);
+      checks.push({ rule: 'Daily Loss', status: 'FAIL', value: `${dailyLossPct.toFixed(1)}%`, limit: `${cfg.circuitBreakers.maxDailyLossPct}%` });
+      return { approved: false, reason: 'Daily loss limit breached', checks };
+    }
+    checks.push({ rule: 'Daily Loss', status: 'PASS', value: `${dailyLossPct.toFixed(1)}%`, limit: `${cfg.circuitBreakers.maxDailyLossPct}%` });
+
+    // 4. Weekly loss circuit breaker
+    const weeklyLossPct = Math.abs(Math.min(0, this.weeklyPnL)) / this.startingCapital * 100;
+    if (weeklyLossPct >= cfg.circuitBreakers.maxWeeklyLossPct) {
+      this.halt(`Weekly loss limit hit: ${weeklyLossPct.toFixed(1)}%`);
+      checks.push({ rule: 'Weekly Loss', status: 'FAIL', value: `${weeklyLossPct.toFixed(1)}%`, limit: `${cfg.circuitBreakers.maxWeeklyLossPct}%` });
+      return { approved: false, reason: 'Weekly loss limit breached', checks };
+    }
+    checks.push({ rule: 'Weekly Loss', status: 'PASS', value: `${weeklyLossPct.toFixed(1)}%`, limit: `${cfg.circuitBreakers.maxWeeklyLossPct}%` });
+
+    // 5. Consecutive losses
+    if (this.consecutiveLosses >= cfg.circuitBreakers.maxConsecutiveLosses) {
+      this.cooldownUntil = Date.now() + cfg.circuitBreakers.cooldownMinutes * 60000;
+      checks.push({ rule: 'Consecutive Losses', status: 'FAIL', value: this.consecutiveLosses, limit: cfg.circuitBreakers.maxConsecutiveLosses });
+      return { approved: false, reason: `${this.consecutiveLosses} consecutive losses — cooldown activated`, checks };
+    }
+    checks.push({ rule: 'Consecutive Losses', status: 'PASS', value: this.consecutiveLosses, limit: cfg.circuitBreakers.maxConsecutiveLosses });
+
+    // 6. Position limit
+    if (this.openPositions.length >= cfg.positionLimits.maxConcurrentPositions) {
+      checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: cfg.positionLimits.maxConcurrentPositions });
+      return { approved: false, reason: 'Max concurrent positions reached', checks };
+    }
+    checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: cfg.positionLimits.maxConcurrentPositions });
+
+    // 7. Capital check
+    const tradeCost = trade.totalCost || (trade.premium * trade.quantity);
+    if (tradeCost > availableCapital) {
+      checks.push({ rule: 'Capital', status: 'FAIL', value: `₹${tradeCost.toFixed(0)}`, limit: `₹${availableCapital.toFixed(0)}` });
+      return { approved: false, reason: `Insufficient capital: need ₹${tradeCost.toFixed(0)}, have ₹${availableCapital.toFixed(0)}`, checks };
+    }
+    checks.push({ rule: 'Capital', status: 'PASS', value: `₹${tradeCost.toFixed(0)}`, limit: `₹${availableCapital.toFixed(0)}` });
+
+    // 8. Max capital deployed
+    const totalDeployed = this.openPositions.reduce((s, p) => s + p.cost, 0) + tradeCost;
+    const deployedPct = totalDeployed / this.startingCapital * 100;
+    if (deployedPct > cfg.positionLimits.maxCapitalDeployedPct) {
+      checks.push({ rule: 'Max Deployed', status: 'FAIL', value: `${deployedPct.toFixed(1)}%`, limit: `${cfg.positionLimits.maxCapitalDeployedPct}%` });
+      return { approved: false, reason: `Would deploy ${deployedPct.toFixed(1)}% of capital — exceeds limit`, checks };
+    }
+    checks.push({ rule: 'Max Deployed', status: 'PASS', value: `${deployedPct.toFixed(1)}%`, limit: `${cfg.positionLimits.maxCapitalDeployedPct}%` });
+
+    // 9. VIX check (for awareness, not blocking for buy)
+    if (vix && vix > cfg.circuitBreakers.vixHaltThreshold) {
+      checks.push({ rule: 'VIX Alert', status: 'WARN', value: vix, limit: cfg.circuitBreakers.vixHaltThreshold });
+      log.warn(`VIX at ${vix} — elevated risk environment`);
+    }
+
+    // ALL PASSED
+    log.info('Trade APPROVED by risk manager', {
+      cost: tradeCost,
+      positions: this.openPositions.length,
+      dailyPnL: this.dailyPnL
+    });
+
+    return { approved: true, reason: 'All risk checks passed', checks };
+  }
+
+  /** Record a new position opening */
+  addPosition(position) {
+    this.openPositions.push({
+      symbol: position.symbol,
+      cost: position.totalCost || position.premium * position.quantity,
+      entryTime: Date.now(),
+      id: position.orderId
+    });
+    log.info(`Position added. Open: ${this.openPositions.length}`);
+  }
+
+  /** Record a position close and PnL */
+  closePosition(symbol, pnl) {
+    this.openPositions = this.openPositions.filter(p => p.symbol !== symbol);
+    this.dailyPnL += pnl;
+    this.weeklyPnL += pnl;
+    this.monthlyPnL += pnl;
+
+    if (pnl < 0) {
+      this.consecutiveLosses++;
+    } else {
+      this.consecutiveLosses = 0;
+    }
+
+    this.tradeLog.push({ symbol, pnl, time: Date.now() });
+    log.info(`Position closed: ${symbol}, PnL: ₹${pnl.toFixed(0)}, Daily: ₹${this.dailyPnL.toFixed(0)}`);
+  }
+
+  /** Halt the system */
+  halt(reason) {
+    this.halted = true;
+    this.haltReason = reason;
+    log.error(`⛔ SYSTEM HALTED: ${reason}`);
+  }
+
+  /** Resume after halt */
+  resume() {
+    this.halted = false;
+    this.haltReason = null;
+    this.cooldownUntil = null;
+    log.info('System resumed');
+  }
+
+  /** Reset daily counters (call at market open) */
+  resetDaily() {
+    this.dailyPnL = 0;
+    log.info('Daily PnL counter reset');
+  }
+
+  /** Reset weekly counters (call Monday morning) */
+  resetWeekly() {
+    this.weeklyPnL = 0;
+    this.consecutiveLosses = 0;
+    this.cooldownUntil = null;
+    if (this.halted && this.haltReason?.includes('Weekly')) {
+      this.resume();
+    }
+    log.info('Weekly counters reset');
+  }
+
+  /** Get risk dashboard data */
+  getStatus() {
+    return {
+      halted: this.halted,
+      haltReason: this.haltReason,
+      dailyPnL: this.dailyPnL,
+      weeklyPnL: this.weeklyPnL,
+      monthlyPnL: this.monthlyPnL,
+      consecutiveLosses: this.consecutiveLosses,
+      openPositions: this.openPositions.length,
+      maxPositions: cfg.positionLimits.maxConcurrentPositions,
+      cooldownActive: this.cooldownUntil ? Date.now() < this.cooldownUntil : false,
+      capitalUtilization: this.openPositions.reduce((s, p) => s + p.cost, 0) / this.startingCapital * 100,
+      totalTrades: this.tradeLog.length
+    };
+  }
+}
+
+export default RiskManager;

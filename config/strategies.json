@@ -1,0 +1,47 @@
+{
+  "directional": {
+    "enabled": true,
+    "description": "Naked call/put buying based on technical signals",
+    "entryRules": {
+      "minSignalScore": 7,
+      "requiredConfirmations": 3,
+      "minVolumeMultiple": 1.2,
+      "avoidExpiryDay": true,
+      "avoidFirstHour": true,
+      "avoidLastHour": false
+    },
+    "strikeSelection": {
+      "mode": "OTM",
+      "otmOffset": 1,
+      "minOI": 100000,
+      "maxIVPercentile": 80,
+      "preferredDTE": { "min": 2, "max": 7 }
+    },
+    "exitRules": {
+      "targetProfitPct": 60,
+      "stopLossPct": 40,
+      "trailingStopPct": 25,
+      "timeDecayExitDTE": 1,
+      "forceExitOnExpiryDay": true
+    },
+    "indicators": {
+      "rsi": { "period": 14, "overbought": 70, "oversold": 30 },
+      "macd": { "fast": 12, "slow": 26, "signal": 9 },
+      "bollinger": { "period": 20, "stdDev": 2 },
+      "ema": { "fast": 9, "medium": 21, "slow": 50 },
+      "atr": { "period": 14 },
+      "vwap": { "enabled": true },
+      "supertrend": { "period": 10, "multiplier": 3 }
+    }
+  },
+  "debitSpread": {
+    "enabled": false,
+    "description": "Bull call / Bear put spreads — Phase 2",
+    "spreadWidth": 100,
+    "maxDebitPct": 60
+  },
+  "ironCondor": {
+    "enabled": false,
+    "description": "Iron condor premium selling — Phase 3 (needs ₹1L+ margin)"
+  }
+}

@@ -1,0 +1,33 @@
+{
+  "kelly": {
+    "mode": "risk-constrained",
+    "fractionMultiplier": 0.5,
+    "alpha": 0.30,
+    "beta": 0.05,
+    "maxPositionPct": 25,
+    "minPositionPct": 5,
+    "lookbackTrades": 30,
+    "defaultWinRate": 0.45,
+    "defaultWinLossRatio": 2.0
+  },
+  "circuitBreakers": {
+    "maxDailyLossPct": 5,
+    "maxWeeklyLossPct": 10,
+    "maxMonthlyLossPct": 15,
+    "maxConsecutiveLosses": 3,
+    "cooldownMinutes": 60,
+    "vixHaltThreshold": 30
+  },
+  "positionLimits": {
+    "maxConcurrentPositions": 3,
+    "maxLotsPerTrade": 1,
+    "maxCapitalDeployedPct": 60,
+    "minCashReservePct": 20
+  },
+  "gtt": {
+    "autoPlace": true,
+    "stopLossPct": 40,
+    "takeProfitPct": 80,
+    "trailingEnabled": false
+  }
+}
