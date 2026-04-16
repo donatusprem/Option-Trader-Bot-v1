@@ -7,7 +7,6 @@
 
 import puppeteer from 'puppeteer';
 import { TOTP } from 'totp-generator';
-import fetch from 'node-fetch';
 import { createLogger } from '../utils/logger.js';
 import 'dotenv/config';
 
@@ -43,32 +42,38 @@ export class KiteAuthenticator {
       await page.goto(loginUrl, { waitUntil: 'networkidle2' });
 
       // Check if we are at the login screen
-      await page.waitForSelector('input[type="text"]', { timeout: 10000 });
+      const bodyText = await page.evaluate(() => document.body.innerText);
+      if (bodyText.includes('error_type') || bodyText.includes('Invalid `api_key`')) {
+          log.error('Kite rejected the API Key: ' + bodyText);
+          throw new Error('Kite API Key rejected by connect endpoint. Ensure your API Key is valid.');
+      }
+
+      log.info('Waiting for login form to render...');
+      await page.waitForSelector('input[id="userid"]', { timeout: 20000 });
 
       // Enter User ID and password
-      await page.type('input[type="text"]', this.userId);
-      await page.type('input[type="password"]', this.password);
+      await page.type('input[id="userid"]', this.userId);
+      await page.type('input[id="password"]', this.password);
       
       // Click login button
       await page.click('button[type="submit"]');
 
       // Wait for TOTP input field to appear (usually 6 digits)
-      await page.waitForSelector('input[label="App Code"]', { timeout: 10000 }).catch(async () => {
+      log.info('Waiting for TOTP sequence...');
+      await page.waitForSelector('input[label="App Code"]', { timeout: 15000 }).catch(async () => {
          // sometimes the label is different, grab the only text input available that isn't userid
-         await page.waitForSelector('input[type="text"]', { timeout: 10000 });
+         await page.waitForSelector('input[type="text"]', { timeout: 15000 });
       });
 
       // Generate TOTP code
       const { otp } = TOTP.generate(this.totpSecret);
-      log.info('Generated TOTP code successfully');
+      log.info('Generated TOTP code successfully: ' + otp);
 
       // Find the TOTP field and type the code
       const inputElements = await page.$$('input[type="text"]');
       if(inputElements.length > 0) {
-          // Assuming the last input text field is the totp
           await inputElements[inputElements.length - 1].type(otp);
       } else {
-          // Fallback if structured differently
           await page.keyboard.type(otp); 
       }
       
