@@ -85,14 +85,24 @@ export class RiskManager {
     }
     checks.push({ rule: 'Capital', status: 'PASS', value: `₹${tradeCost.toFixed(0)}`, limit: `₹${availableCapital.toFixed(0)}` });
 
-    // 8. Max capital deployed
+    // 8. Max capital deployed (Dynamic based on capital size)
     const totalDeployed = this.openPositions.reduce((s, p) => s + p.cost, 0) + tradeCost;
     const deployedPct = totalDeployed / this.startingCapital * 100;
-    if (deployedPct > cfg.positionLimits.maxCapitalDeployedPct) {
-      checks.push({ rule: 'Max Deployed', status: 'FAIL', value: `${deployedPct.toFixed(1)}%`, limit: `${cfg.positionLimits.maxCapitalDeployedPct}%` });
-      return { approved: false, reason: `Would deploy ${deployedPct.toFixed(1)}% of capital — exceeds limit`, checks };
+    
+    let limitPct = cfg.positionLimits.maxCapitalDeployedPct;
+    if (this.startingCapital <= 20000) {
+      limitPct = 90; // Small capital (<=20k): allow aggressive utilization to build account
+    } else if (this.startingCapital <= 50000) {
+      limitPct = 75; // Growing capital: start tapering it down
+    } else if (this.startingCapital > 100000) {
+      limitPct = Math.min(limitPct, 50); // Large capital: strictly preserve wealth, max 50%
     }
-    checks.push({ rule: 'Max Deployed', status: 'PASS', value: `${deployedPct.toFixed(1)}%`, limit: `${cfg.positionLimits.maxCapitalDeployedPct}%` });
+
+    if (deployedPct > limitPct) {
+      checks.push({ rule: 'Max Deployed', status: 'FAIL', value: `${deployedPct.toFixed(1)}%`, limit: `${limitPct}%` });
+      return { approved: false, reason: `Would deploy ${deployedPct.toFixed(1)}% of capital — exceeds dynamic limit of ${limitPct}%`, checks };
+    }
+    checks.push({ rule: 'Max Deployed', status: 'PASS', value: `${deployedPct.toFixed(1)}%`, limit: `${limitPct}%` });
 
     // 9. VIX check (for awareness, not blocking for buy)
     if (vix && vix > cfg.circuitBreakers.vixHaltThreshold) {

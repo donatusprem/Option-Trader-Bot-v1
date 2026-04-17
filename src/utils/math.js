@@ -52,19 +52,32 @@ export function bsmPrice(type, S, K, T, r, sigma) {
  * @param {number} r - Risk-free rate
  * @returns {number|null} IV or null if not converged
  */
-export function impliedVolatility(type, marketPrice, S, K, T, r, maxIter = 100, tol = 1e-6) {
+export function impliedVolatility(type, marketPrice, S, K, T, r, maxIter = 100, tol = 1e-5) {
   if (T <= 0 || marketPrice <= 0) return null;
-  let sigma = 0.3; // initial guess
+
+  // Intrinsic value guard — market price below intrinsic is arbitrage noise
+  const intrinsic = type === 'CE' ? Math.max(S - K, 0) : Math.max(K - S, 0);
+  if (marketPrice < intrinsic) return null;
+
+  // Skip deep OTM options with price < ₹2 — BSM solver diverges on these
+  if (marketPrice < 2 && intrinsic === 0) return null;
+
+  let sigma = 0.3; // initial guess ~30% vol
   for (let i = 0; i < maxIter; i++) {
     const price = bsmPrice(type, S, K, T, r, sigma);
-    const vega = bsmVega(S, K, T, r, sigma);
-    if (vega < 1e-10) break;
+    // NOTE: bsmVega returns vega per 1% vol move (divided by 100).
+    // N-R needs derivative per decimal unit, so multiply by 100.
+    const vega = bsmVega(S, K, T, r, sigma) * 100;
+    if (vega < 1e-6) break;
     const diff = price - marketPrice;
-    if (Math.abs(diff) < tol) return sigma;
+    if (Math.abs(diff) < tol) break;
     sigma -= diff / vega;
-    if (sigma <= 0.001) sigma = 0.001;
-    if (sigma > 5) sigma = 5;
+    if (sigma <= 0.01) sigma = 0.01;
+    if (sigma > 2.0) sigma = 2.0;
   }
+
+  // Sanity check: IV should be in a realistic range (5%–150%)
+  if (sigma < 0.05 || sigma > 1.5) return null;
   return sigma;
 }
 

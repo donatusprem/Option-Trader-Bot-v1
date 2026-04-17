@@ -12,6 +12,7 @@
 
 import { createLogger } from '../utils/logger.js';
 import TechnicalIndicators from './indicators.js';
+import { FIISentimentTracker } from './fii-scraper.js';
 
 const log = createLogger('RegimeDetector');
 
@@ -19,6 +20,7 @@ export class RegimeDetector {
   constructor() {
     this.currentRegime = 'UNKNOWN';
     this.regimeHistory = [];
+    this.fiiTracker = new FIISentimentTracker();
     this.regimeAdaptations = {
       TRENDING_UP: {
         signalThreshold: 5,       // lower bar — go with the trend
@@ -62,9 +64,10 @@ export class RegimeDetector {
    * Detect the current market regime from candles and VIX.
    * @param {Array} candles - OHLCV candles (50+ bars)
    * @param {number} vix - Current India VIX
+   * @param {number} pcr - Current Intraday Put-Call Ratio
    * @returns {object} { regime, confidence, adaptations, analysis }
    */
-  detect(candles, vix) {
+  detect(candles, vix, pcr = 1.0) {
     if (!candles || candles.length < 50) {
       return { regime: 'UNKNOWN', confidence: 0, adaptations: this.regimeAdaptations.RANGEBOUND };
     }
@@ -123,6 +126,37 @@ export class RegimeDetector {
       confidence = 40;
     }
 
+    // ─── 6. FII & PCR Synergy Overrides ──────────────────────────────
+    const fiiBias = this.fiiTracker.getBias();
+    let synergyMultiplier = 1.0;
+
+    // Bearish Magnet Synergy
+    if (fiiBias.sentiment.includes('Bearish') && pcr < 0.85) {
+        log.info('🐻 FII & PCR Bearish Synergy Detected (Multiplier: 1.5x)');
+        regime = 'TRENDING_DOWN'; // Force bias
+        confidence = Math.min(95, confidence + 20);
+        synergyMultiplier = 1.5;
+    } 
+    // Bullish Magnet Synergy
+    else if (fiiBias.sentiment.includes('Bullish') && pcr > 1.15) {
+        log.info('🐂 FII & PCR Bullish Synergy Detected (Multiplier: 1.5x)');
+        regime = 'TRENDING_UP'; // Force bias
+        confidence = Math.min(95, confidence + 20);
+        synergyMultiplier = 1.5;
+    }
+    // Divergence Dampener
+    else if ((fiiBias.sentiment.includes('Bearish') && pcr > 1.2) || 
+             (fiiBias.sentiment.includes('Bullish') && pcr < 0.8)) {
+        log.warn('⚠️ MACRO DIVERGENCE: FII opposes Intraday PCR. Halting momentum trades.');
+        regime = 'RANGEBOUND';
+        confidence = Math.min(confidence, 50);
+        synergyMultiplier = 0.5;
+    }
+
+    // Clone adaptations so we don't mutate the base map
+    const finalAdaptations = { ...this.regimeAdaptations[regime] };
+    finalAdaptations.kellyMultiplier = (finalAdaptations.kellyMultiplier || 0.5) * synergyMultiplier;
+
     // Track regime changes
     if (regime !== this.currentRegime) {
       log.info(`Regime change: ${this.currentRegime} → ${regime} (confidence: ${confidence}%)`);
@@ -139,7 +173,9 @@ export class RegimeDetector {
     return {
       regime,
       confidence,
-      adaptations: this.regimeAdaptations[regime],
+      adaptations: finalAdaptations,
+      fiiBias,
+      pcr,
       analysis,
       history: this.regimeHistory.slice(-10) // last 10 regime changes
     };

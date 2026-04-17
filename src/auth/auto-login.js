@@ -60,17 +60,16 @@ export class KiteAuthenticator {
 
       // Wait for TOTP input field to appear (usually 6 digits)
       log.info('Waiting for TOTP sequence...');
-      await page.waitForSelector('input[label="App Code"]', { timeout: 15000 }).catch(async () => {
-         // sometimes the label is different, grab the only text input available that isn't userid
-         await page.waitForSelector('input[type="text"]', { timeout: 15000 });
+      await page.waitForSelector('input[type="number"]', { timeout: 15000 }).catch(async () => {
+         await page.waitForSelector('input[label="External TOTP"]', { timeout: 15000 });
       });
 
       // Generate TOTP code
-      const { otp } = TOTP.generate(this.totpSecret);
+      const { otp } = await TOTP.generate(this.totpSecret);
       log.info('Generated TOTP code successfully: ' + otp);
 
       // Find the TOTP field and type the code
-      const inputElements = await page.$$('input[type="text"]');
+      const inputElements = await page.$$('input[type="number"]');
       if(inputElements.length > 0) {
           await inputElements[inputElements.length - 1].type(otp);
       } else {
@@ -82,33 +81,43 @@ export class KiteAuthenticator {
       log.info('Waiting for redirect to grab request_token...');
       
       let requestToken = null;
+      // Detect redirect directly to avoid chrome-error://chromewebdata/ crash on localhost
+      page.on('request', (req) => {
+          const rUrl = req.url();
+          if (rUrl.includes('request_token=')) {
+              requestToken = new URL(rUrl).searchParams.get('request_token');
+          }
+      });
       
       // Intercept request to our redirect URI or evaluate URL
-      await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 15000 }).catch((e) => log.warn('Navigation wait timed out, checking url anyway'));
+      await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 10000 }).catch(() => {});
       
       const currentUrl = page.url();
-      if (currentUrl.includes('request_token=')) {
-        const urlObj = new URL(currentUrl);
-        requestToken = urlObj.searchParams.get('request_token');
+      if (!requestToken && currentUrl.includes('request_token=')) {
+        requestToken = new URL(currentUrl).searchParams.get('request_token');
       }
       
       // Secondary check just in case we hit an authorization page (Kite 3 sometimes asks to "Authorize App")
       if (!requestToken) {
          try {
-           const authorizeBtn = await page.$('button.button-orange');
+           const authorizeBtn = await page.$('.button-orange') || await page.$('.button-blue') || await page.$('button[type="button"]');
            if (authorizeBtn) {
+             log.info('Found authorization button, clicking...');
              await authorizeBtn.click();
-             await page.waitForNavigation({ waitUntil: 'networkidle2' });
-             const newUrl = page.url();
-             if (newUrl.includes('request_token=')) {
-               requestToken = new URL(newUrl).searchParams.get('request_token');
+             await page.waitForNavigation({ waitUntil: 'networkidle2', timeout: 8000 }).catch(() => {});
+             if (!requestToken && page.url().includes('request_token=')) {
+               requestToken = new URL(page.url()).searchParams.get('request_token');
              }
            }
-         } catch(e) {}
+         } catch(e) {
+             const htmlLog = await page.evaluate(() => document.body.innerText);
+             log.error('Authorize page body: ' + htmlLog.substring(0, 500));
+         }
       }
 
+      const finalUrl = page.url();
       if (!requestToken) {
-        throw new Error('Failed to extract request_token from URL path: ' + currentUrl);
+        throw new Error('Failed to extract request_token from URL path: ' + finalUrl);
       }
 
       log.info('Retrieved request token. Exchanging for access_token...');

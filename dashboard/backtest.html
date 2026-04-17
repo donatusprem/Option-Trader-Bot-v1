@@ -1,0 +1,575 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Nifty Options Trader — Backtest</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
+  <link rel="stylesheet" href="styles.css">
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
+  <style>
+    /* ── Backtest-specific overrides ── */
+    body { overflow-x: hidden; }
+
+    .bt-layout {
+      display: grid;
+      grid-template-columns: 300px 1fr;
+      gap: 0;
+      height: calc(100vh - 60px);
+    }
+
+    /* ── Sidebar ── */
+    .bt-sidebar {
+      background: var(--bg-secondary);
+      border-right: 1px solid var(--border);
+      overflow-y: auto;
+      display: flex;
+      flex-direction: column;
+    }
+
+    .bt-sidebar-header {
+      padding: 16px 18px 12px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      position: sticky;
+      top: 0;
+      background: var(--bg-secondary);
+      z-index: 10;
+    }
+
+    .bt-sidebar-header h3 {
+      font-size: 11px;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .bt-section {
+      padding: 14px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .bt-section-title {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      text-transform: uppercase;
+      color: var(--accent-cyan);
+      margin-bottom: 12px;
+    }
+
+    .bt-field {
+      margin-bottom: 14px;
+    }
+
+    .bt-field:last-child { margin-bottom: 0; }
+
+    .bt-label {
+      display: flex;
+      justify-content: space-between;
+      align-items: center;
+      font-size: 11px;
+      font-weight: 600;
+      color: var(--text-secondary);
+      margin-bottom: 6px;
+    }
+
+    .bt-label-val {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--accent-cyan);
+      background: rgba(6,182,212,0.1);
+      padding: 1px 7px;
+      border-radius: 3px;
+    }
+
+    input[type="range"] {
+      -webkit-appearance: none;
+      width: 100%;
+      height: 4px;
+      border-radius: 2px;
+      background: var(--border);
+      outline: none;
+    }
+    input[type="range"]::-webkit-slider-thumb {
+      -webkit-appearance: none;
+      width: 14px;
+      height: 14px;
+      border-radius: 50%;
+      background: var(--accent-cyan);
+      cursor: pointer;
+      box-shadow: 0 0 6px rgba(6,182,212,0.4);
+    }
+    input[type="range"]::-webkit-slider-thumb:hover {
+      box-shadow: 0 0 10px rgba(6,182,212,0.7);
+    }
+
+    .bt-input, .bt-select {
+      width: 100%;
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: 6px;
+      color: var(--text-primary);
+      font-family: var(--font-mono);
+      font-size: 12px;
+      padding: 7px 10px;
+      outline: none;
+      transition: border-color 0.2s;
+    }
+    .bt-input:focus, .bt-select:focus { border-color: var(--accent-cyan); }
+    .bt-select option { background: var(--bg-card); }
+
+    .bt-date-row {
+      display: grid;
+      grid-template-columns: 1fr 1fr;
+      gap: 8px;
+    }
+
+    .bt-checkbox-row {
+      display: flex;
+      align-items: center;
+      gap: 8px;
+      font-size: 12px;
+      color: var(--text-secondary);
+      cursor: pointer;
+      margin-bottom: 8px;
+    }
+    .bt-checkbox-row input[type="checkbox"] {
+      accent-color: var(--accent-cyan);
+      width: 14px;
+      height: 14px;
+      cursor: pointer;
+    }
+
+    .bt-run-btn {
+      margin: 16px 18px;
+      width: calc(100% - 36px);
+      padding: 12px;
+      background: linear-gradient(135deg, #06b6d4, #3b82f6);
+      border: none;
+      border-radius: 8px;
+      color: #fff;
+      font-size: 13px;
+      font-weight: 700;
+      letter-spacing: 1.5px;
+      cursor: pointer;
+      transition: opacity 0.2s, transform 0.1s;
+    }
+    .bt-run-btn:hover { opacity: 0.9; }
+    .bt-run-btn:active { transform: scale(0.98); }
+    .bt-run-btn:disabled { opacity: 0.4; cursor: not-allowed; }
+
+    /* ── Main results area ── */
+    .bt-main {
+      overflow-y: auto;
+      padding: 20px 24px;
+      display: flex;
+      flex-direction: column;
+      gap: 20px;
+    }
+
+    /* ── Status / placeholder ── */
+    .bt-placeholder {
+      flex: 1;
+      display: flex;
+      flex-direction: column;
+      align-items: center;
+      justify-content: center;
+      color: var(--text-muted);
+      gap: 12px;
+      min-height: 300px;
+    }
+    .bt-placeholder-icon { font-size: 48px; opacity: 0.4; }
+    .bt-placeholder p { font-size: 13px; }
+
+    .bt-spinner {
+      width: 32px;
+      height: 32px;
+      border: 3px solid var(--border);
+      border-top-color: var(--accent-cyan);
+      border-radius: 50%;
+      animation: spin 0.8s linear infinite;
+    }
+    @keyframes spin { to { transform: rotate(360deg); } }
+
+    /* ── Metric cards ── */
+    .bt-metrics {
+      display: grid;
+      grid-template-columns: repeat(auto-fill, minmax(150px, 1fr));
+      gap: 12px;
+    }
+
+    .bt-metric-card {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius-sm);
+      padding: 14px 16px;
+      transition: border-color 0.2s;
+    }
+    .bt-metric-card:hover { border-color: var(--border-glow); }
+
+    .bt-metric-label {
+      font-size: 10px;
+      font-weight: 600;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--text-muted);
+      margin-bottom: 6px;
+    }
+
+    .bt-metric-value {
+      font-family: var(--font-mono);
+      font-size: 20px;
+      font-weight: 700;
+      line-height: 1;
+    }
+
+    .bt-metric-value.positive { color: var(--accent-green); }
+    .bt-metric-value.negative { color: var(--accent-red); }
+    .bt-metric-value.neutral  { color: var(--text-primary); }
+    .bt-metric-value.amber    { color: var(--accent-amber); }
+    .bt-metric-value.cyan     { color: var(--accent-cyan); }
+
+    .bt-metric-sub {
+      font-size: 10px;
+      color: var(--text-muted);
+      margin-top: 4px;
+      font-family: var(--font-mono);
+    }
+
+    /* ── Equity chart ── */
+    .bt-chart-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .bt-chart-header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+    }
+
+    .bt-chart-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    #equityChart {
+      width: 100%;
+      height: 220px;
+    }
+
+    /* ── Trade table ── */
+    .bt-table-panel {
+      background: var(--bg-card);
+      border: 1px solid var(--border);
+      border-radius: var(--radius);
+      overflow: hidden;
+    }
+
+    .bt-table-header {
+      padding: 12px 18px;
+      border-bottom: 1px solid var(--border);
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+    }
+
+    .bt-table-title {
+      font-size: 12px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      text-transform: uppercase;
+      color: var(--text-secondary);
+    }
+
+    .bt-table-count {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      color: var(--text-muted);
+    }
+
+    .bt-table-wrap {
+      overflow-x: auto;
+      max-height: 400px;
+      overflow-y: auto;
+    }
+
+    .bt-table {
+      width: 100%;
+      border-collapse: collapse;
+      font-size: 12px;
+    }
+
+    .bt-table thead {
+      position: sticky;
+      top: 0;
+      background: var(--bg-card);
+      z-index: 1;
+    }
+
+    .bt-table th {
+      font-size: 10px;
+      font-weight: 700;
+      letter-spacing: 1px;
+      color: var(--text-muted);
+      text-transform: uppercase;
+      padding: 10px 12px;
+      text-align: left;
+      border-bottom: 1px solid var(--border);
+      white-space: nowrap;
+    }
+
+    .bt-table td {
+      font-family: var(--font-mono);
+      font-size: 11px;
+      padding: 8px 12px;
+      border-bottom: 1px solid rgba(255,255,255,0.03);
+      white-space: nowrap;
+    }
+
+    .bt-table tr:hover td { background: rgba(255,255,255,0.03); }
+
+    .td-pnl-pos { color: var(--accent-green); font-weight: 700; }
+    .td-pnl-neg { color: var(--accent-red);   font-weight: 700; }
+    .td-type-ce  { color: var(--accent-green); }
+    .td-type-pe  { color: var(--accent-red); }
+
+    .reason-badge {
+      font-size: 9px;
+      font-weight: 700;
+      letter-spacing: 0.5px;
+      padding: 2px 6px;
+      border-radius: 3px;
+    }
+    .reason-TARGET    { background: rgba(16,185,129,0.15); color: var(--accent-green); }
+    .reason-STOP_LOSS { background: rgba(239,68,68,0.15);  color: var(--accent-red); }
+    .reason-EXPIRY    { background: rgba(245,158,11,0.15); color: var(--accent-amber); }
+    .reason-END_OF_DATA { background: rgba(100,116,139,0.15); color: var(--text-muted); }
+
+    /* ── Error banner ── */
+    .bt-error {
+      background: rgba(239,68,68,0.1);
+      border: 1px solid rgba(239,68,68,0.3);
+      border-radius: var(--radius-sm);
+      padding: 14px 18px;
+      color: var(--accent-red);
+      font-size: 13px;
+    }
+
+    /* ── No-trades notice ── */
+    .bt-no-trades {
+      text-align: center;
+      padding: 40px;
+      color: var(--text-muted);
+      font-size: 13px;
+    }
+  </style>
+</head>
+<body>
+  <!-- Header -->
+  <header class="header">
+    <div class="header-left">
+      <div class="logo">
+        <span class="logo-icon">◈</span>
+        <span class="logo-text">NIFTY TRADER</span>
+      </div>
+      <nav style="display:flex;gap:6px;margin-left:16px;">
+        <a href="/" style="font-size:11px;font-weight:600;letter-spacing:1px;color:var(--text-muted);text-decoration:none;padding:4px 12px;border-radius:4px;border:1px solid var(--border);transition:all 0.2s"
+           onmouseover="this.style.color='var(--accent-cyan)';this.style.borderColor='var(--accent-cyan)'"
+           onmouseout="this.style.color='var(--text-muted)';this.style.borderColor='var(--border)'">LIVE</a>
+        <a href="/backtest.html" style="font-size:11px;font-weight:600;letter-spacing:1px;color:var(--accent-cyan);text-decoration:none;padding:4px 12px;border-radius:4px;border:1px solid var(--accent-cyan);background:rgba(6,182,212,0.1)">BACKTEST</a>
+      </nav>
+    </div>
+    <div class="header-center">
+      <span style="font-size:12px;color:var(--text-muted)">Walk-forward simulation · BSM option pricing · Same signal engine as live</span>
+    </div>
+    <div class="header-right">
+      <span class="clock" id="clock">--:--:--</span>
+    </div>
+  </header>
+
+  <!-- Layout -->
+  <div class="bt-layout">
+
+    <!-- ── Sidebar: Parameters ── -->
+    <aside class="bt-sidebar">
+      <div class="bt-sidebar-header">
+        <h3>Parameters</h3>
+        <span style="font-size:10px;color:var(--text-muted)">Adjust &amp; Run</span>
+      </div>
+
+      <!-- Data Range -->
+      <div class="bt-section">
+        <div class="bt-section-title">Data Range</div>
+
+        <div class="bt-field">
+          <div class="bt-label">Date Range</div>
+          <div class="bt-date-row">
+            <input class="bt-input" type="date" id="fromDate" value="2025-10-01">
+            <input class="bt-input" type="date" id="toDate">
+          </div>
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">Candle Interval</div>
+          <select class="bt-select" id="interval">
+            <option value="day" selected>Daily</option>
+            <option value="75minute">75 Minute</option>
+            <option value="15minute">15 Minute</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Entry Filters -->
+      <div class="bt-section">
+        <div class="bt-section-title">Entry Filters</div>
+
+        <div class="bt-field">
+          <div class="bt-label">Signal Threshold <span class="bt-label-val" id="val-signalThreshold">7</span></div>
+          <input type="range" id="signalThreshold" min="3" max="13" step="1" value="7" oninput="updateVal(this)">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">Min Confirmations <span class="bt-label-val" id="val-requiredConfirmations">3</span></div>
+          <input type="range" id="requiredConfirmations" min="1" max="6" step="1" value="3" oninput="updateVal(this)">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">Min Volume Multiple <span class="bt-label-val" id="val-minVolumeMultiple">1.2</span></div>
+          <input type="range" id="minVolumeMultiple" min="1.0" max="3.0" step="0.1" value="1.2" oninput="updateVal(this)">
+        </div>
+
+        <label class="bt-checkbox-row">
+          <input type="checkbox" id="avoidFirstHour" checked> Avoid first hour (09:15–10:15)
+        </label>
+        <label class="bt-checkbox-row">
+          <input type="checkbox" id="avoidLastHour" checked> Avoid last hour (14:30–15:30)
+        </label>
+      </div>
+
+      <!-- Indicators -->
+      <div class="bt-section">
+        <div class="bt-section-title">Indicator Settings</div>
+
+        <div class="bt-field">
+          <div class="bt-label">Supertrend Period <span class="bt-label-val" id="val-supertrendPeriod">10</span></div>
+          <input type="range" id="supertrendPeriod" min="5" max="20" step="1" value="10" oninput="updateVal(this)">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">Supertrend Multiplier <span class="bt-label-val" id="val-supertrendMultiplier">3.0</span></div>
+          <input type="range" id="supertrendMultiplier" min="1.5" max="5.0" step="0.5" value="3.0" oninput="updateVal(this)">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">RSI Period <span class="bt-label-val" id="val-rsiPeriod">14</span></div>
+          <input type="range" id="rsiPeriod" min="7" max="21" step="1" value="14" oninput="updateVal(this)">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">EMA Periods</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <div>
+              <div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Fast</div>
+              <input class="bt-input" type="number" id="emaFast" value="9" min="3" max="20">
+            </div>
+            <div>
+              <div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Mid</div>
+              <input class="bt-input" type="number" id="emaMedium" value="21" min="10" max="50">
+            </div>
+            <div>
+              <div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Slow</div>
+              <input class="bt-input" type="number" id="emaSlow" value="50" min="20" max="200">
+            </div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Strike & Option -->
+      <div class="bt-section">
+        <div class="bt-section-title">Strike Selection</div>
+
+        <div class="bt-field">
+          <div class="bt-label">Strike Mode</div>
+          <select class="bt-select" id="strikeMode">
+            <option value="OTM" selected>OTM (Out of the Money)</option>
+            <option value="ATM">ATM (At the Money)</option>
+            <option value="ITM">ITM (In the Money)</option>
+          </select>
+        </div>
+
+        <div class="bt-field" id="otmOffsetField">
+          <div class="bt-label">OTM Offset (strikes) <span class="bt-label-val" id="val-otmOffset">1</span></div>
+          <input type="range" id="otmOffset" min="0" max="4" step="1" value="1" oninput="updateVal(this)">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">IV Override (0 = auto) <span class="bt-label-val" id="val-assumedIV">0%</span></div>
+          <input type="range" id="assumedIV" min="0" max="60" step="1" value="0"
+                 oninput="document.getElementById('val-assumedIV').textContent = this.value + '%'">
+        </div>
+      </div>
+
+      <!-- Exit Rules -->
+      <div class="bt-section">
+        <div class="bt-section-title">Exit Rules</div>
+
+        <div class="bt-field">
+          <div class="bt-label">Stop Loss % <span class="bt-label-val" id="val-stopLossPct">40%</span></div>
+          <input type="range" id="stopLossPct" min="15" max="75" step="5" value="40"
+                 oninput="document.getElementById('val-stopLossPct').textContent = this.value + '%'">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">Target Profit % <span class="bt-label-val" id="val-targetProfitPct">60%</span></div>
+          <input type="range" id="targetProfitPct" min="20" max="200" step="10" value="60"
+                 oninput="document.getElementById('val-targetProfitPct').textContent = this.value + '%'">
+        </div>
+      </div>
+
+      <!-- Capital -->
+      <div class="bt-section">
+        <div class="bt-section-title">Capital</div>
+
+        <div class="bt-field">
+          <div class="bt-label">Starting Capital (₹)</div>
+          <input class="bt-input" type="number" id="capital" value="12000" min="5000" step="1000">
+        </div>
+
+        <div class="bt-field">
+          <div class="bt-label">Position Size % <span class="bt-label-val" id="val-positionPct">15%</span></div>
+          <input type="range" id="positionPct" min="5" max="40" step="5" value="15"
+                 oninput="document.getElementById('val-positionPct').textContent = this.value + '%'">
+        </div>
+      </div>
+
+      <!-- Run -->
+      <button class="bt-run-btn" id="runBtn" onclick="runBacktest()">▶ RUN BACKTEST</button>
+    </aside>
+
+    <!-- ── Main: Results ── -->
+    <main class="bt-main" id="btMain">
+      <div class="bt-placeholder" id="placeholder">
+        <div class="bt-placeholder-icon">📊</div>
+        <p>Configure parameters and click <strong>Run Backtest</strong></p>
+        <p style="font-size:11px;color:var(--text-muted)">Uses the same signal engine running live · BSM option pricing · Historical vol as IV</p>
+      </div>
+    </main>
+
+  </div>
+
+  <script src="backtest.js"></script>
+</body>
+</html>

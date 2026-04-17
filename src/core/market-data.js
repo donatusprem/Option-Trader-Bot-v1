@@ -35,6 +35,9 @@ export class MarketDataEngine extends EventEmitter {
     // VIX polling
     this._poll('vix', config.dataRefresh.vixIntervalMs, () => this._fetchVIX());
 
+    // Historical candle refresh every 5 minutes (keeps signal data fresh)
+    this._poll('historical', 300000, () => this._fetchHistorical());
+
     // Initial data load
     this._fetchLTP();
     this._fetchVIX();
@@ -124,6 +127,8 @@ export class MarketDataEngine extends EventEmitter {
   /** Fetch quotes for specific option instruments */
   async fetchOptionQuotes(instruments) {
     try {
+      // Clear stale data before each fetch — prevents old expiry/symbol leakage
+      this.data.optionsQuotes.clear();
       const result = await this.kite.getQuotes(instruments);
       for (const [key, data] of Object.entries(result)) {
         this.data.optionsQuotes.set(key, {

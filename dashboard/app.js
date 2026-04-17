@@ -55,6 +55,9 @@ function handleMessage(msg) {
     case 'signal':
       updateSignal(msg.data);
       break;
+    case 'regime':
+      updateRegime(msg.data);
+      break;
     case 'chain':
       updateChain(msg.data);
       break;
@@ -68,17 +71,27 @@ function handleMessage(msg) {
     case 'trade-rejected':
       showTradeRejection(msg.data);
       break;
+    case 'trade-avoided':
+      showTradeAvoided(msg.data);
+      break;
+    case 'trade-error':
+      showTradeError(msg.data);
+      break;
+    case 'mode-change':
+      applyMode(msg.data.mode);
+      break;
+    case 'analysis':
+    case 'optimization':
+      // End-of-day learning events — logged silently
+      console.log(`[${msg.event}]`, msg.data);
+      break;
   }
 }
 
 // ─── Renderers ─────────────────────────────────────────────────────────────
 
 function renderAll() {
-  if (state.mode) {
-    const badge = document.getElementById('modeBadge');
-    badge.textContent = state.mode.toUpperCase();
-    if (state.mode === 'live') badge.classList.add('live');
-  }
+  if (state.mode) applyMode(state.mode);
 
   if (state.market) {
     updatePrice({
@@ -90,10 +103,42 @@ function renderAll() {
   }
 
   if (state.signal) updateSignal(state.signal);
+  if (state.regime) updateRegime(state.regime);
   if (state.risk) updateRisk(state.risk);
   if (state.trades) updateTradeStats(state.trades);
   if (state.todayTrades) renderTradeLog(state.todayTrades);
   if (state.chain) updateChain(state.chain);
+}
+
+function updateRegime(regime) {
+  if (!regime) return;
+  
+  if (regime.fiiBias) {
+      const fii = regime.fiiBias;
+      let color = '#e2e8f0';
+      if (fii.sentiment.includes('Bullish')) color = '#10b981';
+      else if (fii.sentiment.includes('Bearish')) color = '#ef4444';
+      
+      const el = document.getElementById('fiiValue');
+      if (el) {
+          el.textContent = `${fii.sentiment} (${(fii.ratio*100).toFixed(0)}% L)`;
+          el.style.color = color;
+      }
+  }
+
+  if (regime.pcr !== undefined) {
+      const pcr = Number(regime.pcr);
+      const el = document.getElementById('pcrValue');
+      if (el) {
+          el.textContent = pcr.toFixed(2);
+          el.style.color = pcr < 0.85 ? '#ef4444' : (pcr > 1.15 ? '#10b981' : '#e2e8f0');
+      }
+  }
+
+  if (regime.maxPain !== undefined) {
+      const el = document.getElementById('maxPainValue');
+      if (el) el.textContent = regime.maxPain;
+  }
 }
 
 function updatePrice(data) {
@@ -165,23 +210,53 @@ function updateSignal(signal) {
 function updateChain(chainData) {
   if (!chainData || chainData.length === 0) return;
 
+  // Scale OI bars relative to peak OI in this chain snapshot
+  let maxCEOI = 1, maxPEOI = 1;
+  for (const row of chainData) {
+    if ((row.CE?.oi || 0) > maxCEOI) maxCEOI = row.CE.oi;
+    if ((row.PE?.oi || 0) > maxPEOI) maxPEOI = row.PE.oi;
+  }
+
+  // Format OI compactly: 1,23,456 → 1.2L
+  const fmtOI = v => {
+    if (!v) return '—';
+    if (v >= 1e5) return `${(v / 1e5).toFixed(1)}L`;
+    if (v >= 1000) return `${(v / 1000).toFixed(0)}K`;
+    return v;
+  };
+
   const body = document.getElementById('chainBody');
   body.innerHTML = chainData.map(row => {
     const ce = row.CE || {};
     const pe = row.PE || {};
-    const isATM = Math.abs(row.distancePct || 0) < 0.2;
+    // ATM = closest strike to spot (distancePct near 0)
+    const isATM = Math.abs(row.distancePct || 0) < 0.3;
+    const ceItm = ce.moneyness === 'ITM';
+    const peItm = pe.moneyness === 'ITM';
+
+    // OI bar widths as % of max (clamp to 2–100)
+    const cePct = ce.oi ? Math.max(2, Math.round(ce.oi / maxCEOI * 100)) : 0;
+    const pePct = pe.oi ? Math.max(2, Math.round(pe.oi / maxPEOI * 100)) : 0;
+
+    // CE bar grows from right edge (near strike) leftward — green
+    const ceBarBg = cePct
+      ? `background:linear-gradient(to left,rgba(16,185,129,.22) ${cePct}%,transparent ${cePct}%)`
+      : '';
+    // PE bar grows from left edge (near strike) rightward — red
+    const peBarBg = pePct
+      ? `background:linear-gradient(to right,rgba(239,68,68,.22) ${pePct}%,transparent ${pePct}%)`
+      : '';
 
     return `
       <tr class="${isATM ? 'atm-row' : ''}">
-        <td class="${ce.moneyness === 'ITM' ? 'itm' : ''}">${ce.iv || '—'}</td>
-        <td class="${ce.moneyness === 'ITM' ? 'itm' : ''}">${ce.delta || '—'}</td>
-        <td class="${ce.moneyness === 'ITM' ? 'itm' : ''}" style="color:${ce.price > 0 ? '#e2e8f0' : '#64748b'}">${ce.price || '—'}</td>
+        <td class="oi-ce-cell${ceItm ? ' itm' : ''}" style="${ceBarBg}">${fmtOI(ce.oi)}</td>
+        <td class="${ceItm ? 'itm' : ''}">${ce.iv || '—'}</td>
+        <td class="${ceItm ? 'itm' : ''}" style="color:${ce.price > 0 ? '#e2e8f0' : '#64748b'}">${ce.price || '—'}</td>
         <td class="strike-col">${row.strike}</td>
-        <td class="${pe.moneyness === 'ITM' ? 'itm' : ''}" style="color:${pe.price > 0 ? '#e2e8f0' : '#64748b'}">${pe.price || '—'}</td>
-        <td class="${pe.moneyness === 'ITM' ? 'itm' : ''}">${pe.delta || '—'}</td>
-        <td class="${pe.moneyness === 'ITM' ? 'itm' : ''}">${pe.iv || '—'}</td>
-      </tr>
-    `;
+        <td class="${peItm ? 'itm' : ''}" style="color:${pe.price > 0 ? '#e2e8f0' : '#64748b'}">${pe.price || '—'}</td>
+        <td class="${peItm ? 'itm' : ''}">${pe.iv || '—'}</td>
+        <td class="oi-pe-cell${peItm ? ' itm' : ''}" style="${peBarBg}">${fmtOI(pe.oi)}</td>
+      </tr>`;
   }).join('');
 }
 
@@ -286,6 +361,76 @@ function renderTradeLog(trades) {
   }).join('');
 }
 
+function applyMode(mode) {
+  const isLive = mode === 'live';
+  // Header badge
+  const badge = document.getElementById('modeBadge');
+  badge.textContent = mode.toUpperCase();
+  badge.classList.toggle('live', isLive);
+  // Toggle button
+  const btn   = document.getElementById('modeToggle');
+  const label = document.getElementById('modeToggleLabel');
+  if (btn && label) {
+    label.textContent = mode.toUpperCase();
+    btn.classList.toggle('is-live', isLive);
+    btn.title = isLive ? 'Switch to Paper Trading' : 'Switch to Live Trading';
+  }
+}
+
+async function toggleMode() {
+  const currentIsLive = document.getElementById('modeToggleLabel')?.textContent === 'LIVE';
+  const next = currentIsLive ? 'paper' : 'live';
+
+  if (next === 'live') {
+    const ok = confirm(
+      '⚠ WARNING: Switching to LIVE mode will place REAL orders with REAL money.\n\n' +
+      'Make sure your Kite API credentials are set and you have sufficient margin.\n\n' +
+      'Are you sure you want to switch to LIVE trading?'
+    );
+    if (!ok) return;
+  }
+
+  try {
+    const res = await fetch(`${API_URL}/mode`, {
+      method:  'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body:    JSON.stringify({ mode: next }),
+    });
+    if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
+    applyMode(next); // optimistic update — server will also broadcast mode-change
+  } catch (e) {
+    alert(`Mode switch failed: ${e.message}`);
+  }
+}
+
+function showTradeAvoided(data) {
+  const content = document.getElementById('tradeContent');
+  if (!content) return;
+  content.innerHTML = `
+    <div class="trade-card" style="border-color: rgba(245,158,11,0.3);">
+      <div class="trade-card-header">
+        <span class="trade-symbol" style="color:var(--accent-amber)">🧠 AVOIDED</span>
+      </div>
+      <p style="font-size:12px;color:#94a3b8;margin-bottom:6px">${data.rule?.reason || 'Learned avoidance rule triggered'}</p>
+      <p style="font-size:11px;color:#64748b">${data.trade?.symbol || ''} — score ${data.trade?.signal?.score || '—'}</p>
+    </div>
+  `;
+}
+
+function showTradeError(data) {
+  const content = document.getElementById('tradeContent');
+  if (!content) return;
+  content.innerHTML = `
+    <div class="trade-card" style="border-color: rgba(239,68,68,0.4);">
+      <div class="trade-card-header">
+        <span class="trade-symbol" style="color:#ef4444">✗ EXEC ERROR</span>
+      </div>
+      <p style="font-size:12px;color:#94a3b8;margin-bottom:6px">${data.error}</p>
+      <p style="font-size:11px;color:#64748b">${data.trade?.symbol || ''}</p>
+    </div>
+  `;
+}
+
 function showTradeRejection(data) {
   const content = document.getElementById('tradeContent');
   content.innerHTML = `
@@ -326,3 +471,156 @@ setInterval(updateClock, 1000);
 updateClock();
 fetchInitialState();
 connect();
+
+// ─── Live Candlestick Chart (TradingView Lightweight Charts) ───────────────
+
+let chart = null;
+let candleSeries = null;
+let volumeSeries = null;
+let vwapSeries = null;
+let currentInterval = 'day';
+let chartRefreshTimer = null;
+
+function initChart() {
+  const container = document.getElementById('chartContainer');
+  if (!container || typeof LightweightCharts === 'undefined') return;
+
+  chart = LightweightCharts.createChart(container, {
+    width: container.clientWidth,
+    height: container.clientHeight || 220,
+    layout: {
+      background: { color: '#1a1f2e' },
+      textColor: '#94a3b8',
+    },
+    grid: {
+      vertLines: { color: '#2a3040' },
+      horzLines: { color: '#2a3040' },
+    },
+    crosshair: {
+      mode: LightweightCharts.CrosshairMode.Normal,
+    },
+    rightPriceScale: {
+      borderColor: '#2a3040',
+      textColor: '#94a3b8',
+    },
+    timeScale: {
+      borderColor: '#2a3040',
+      timeVisible: true,
+      secondsVisible: false,
+      timezone: 'Asia/Kolkata',
+    },
+  });
+
+  // Candlestick series
+  candleSeries = chart.addCandlestickSeries({
+    upColor: '#10b981',
+    downColor: '#ef4444',
+    borderUpColor: '#10b981',
+    borderDownColor: '#ef4444',
+    wickUpColor: '#10b981',
+    wickDownColor: '#ef4444',
+  });
+
+  // Volume histogram (separate pane via price scale)
+  volumeSeries = chart.addHistogramSeries({
+    priceFormat: { type: 'volume' },
+    priceScaleId: 'volume',
+    scaleMargins: { top: 0.85, bottom: 0 },
+  });
+  chart.priceScale('volume').applyOptions({ scaleMargins: { top: 0.85, bottom: 0 } });
+
+  // VWAP line
+  vwapSeries = chart.addLineSeries({
+    color: '#f59e0b',
+    lineWidth: 1,
+    lineStyle: LightweightCharts.LineStyle.Dashed,
+    title: 'VWAP',
+    priceScaleId: 'right',
+  });
+
+  // Resize handler — update both dimensions
+  const ro = new ResizeObserver(() => {
+    if (chart && container) {
+      chart.applyOptions({
+        width: container.clientWidth,
+        height: container.clientHeight,
+      });
+    }
+  });
+  ro.observe(container);
+
+  loadChart('day');
+}
+
+async function loadChart(interval) {
+  if (!chart) return;
+  currentInterval = interval;
+
+  // Update tab buttons
+  document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
+  const idMap = { day: 'tfDay', '75minute': 'tf75', '15minute': 'tf15', minute: 'tf1' };
+  const btn = document.getElementById(idMap[interval]);
+  if (btn) btn.classList.add('active');
+
+  try {
+    const res = await fetch(`${API_URL}/candles?interval=${interval}`);
+    if (!res.ok) throw new Error(`HTTP ${res.status}`);
+    const candles = await res.json();
+    if (!candles || candles.length === 0) return;
+
+    candleSeries.setData(candles.map(c => ({
+      time: c.time, open: c.open, high: c.high, low: c.low, close: c.close
+    })));
+
+    volumeSeries.setData(candles.map(c => ({
+      time: c.time,
+      value: c.volume,
+      color: c.close >= c.open ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'
+    })));
+
+    // Compute VWAP from today's candles only (for intraday intervals)
+    if (interval !== 'day') {
+      const todayStr = new Date().toISOString().split('T')[0];
+      const todayTs = Math.floor(new Date(todayStr + 'T00:00:00+05:30').getTime() / 1000);
+      const todayCandles = candles.filter(c => c.time >= todayTs);
+
+      if (todayCandles.length > 0) {
+        let cumTPV = 0, cumVol = 0;
+        const vwapLine = todayCandles.map(c => {
+          const tp = (c.high + c.low + c.close) / 3;
+          cumTPV += tp * c.volume;
+          cumVol += c.volume;
+          return { time: c.time, value: cumVol > 0 ? cumTPV / cumVol : c.close };
+        });
+        vwapSeries.setData(vwapLine);
+      } else {
+        vwapSeries.setData([]);
+      }
+    } else {
+      vwapSeries.setData([]); // No VWAP on daily chart
+    }
+
+    chart.timeScale().fitContent();
+    console.log(`Chart loaded: ${interval} — ${candles.length} candles`);
+  } catch (e) {
+    console.error('Chart load error:', e.message);
+  }
+
+  // Auto-refresh
+  clearTimeout(chartRefreshTimer);
+  const refreshMs = interval === 'minute' ? 30000 : interval === '15minute' ? 60000 : 120000;
+  chartRefreshTimer = setTimeout(() => loadChart(currentInterval), refreshMs);
+}
+
+// Update live price on chart when WebSocket sends price event
+function updateChartLivePrice(price) {
+  if (!candleSeries || !price) return;
+  // Update last candle's close to live price (cosmetic tick)
+  // Lightweight Charts doesn't have a partial update — we do this by refreshing
+  // the last bar. Since we refresh on a schedule this is acceptable.
+}
+
+// Init chart after DOM ready
+window.addEventListener('load', () => {
+  setTimeout(initChart, 500); // slight delay to let LightweightCharts CDN load
+});

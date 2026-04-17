@@ -3,14 +3,16 @@
 <head>
   <meta charset="UTF-8">
   <meta name="viewport" content="width=device-width, initial-scale=1.0">
-  <title>Nifty Options Trader — Dashboard</title>
+  <title>Nifty Options Trader</title>
   <meta name="description" content="Real-time Nifty 50 automated options trading dashboard">
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link href="https://fonts.googleapis.com/css2?family=Inter:wght@300;400;500;600;700;800;900&family=JetBrains+Mono:wght@400;500;600&display=swap" rel="stylesheet">
   <link rel="stylesheet" href="styles.css">
+  <script src="https://unpkg.com/lightweight-charts@4.1.3/dist/lightweight-charts.standalone.production.js"></script>
 </head>
 <body>
-  <!-- Header -->
+
+  <!-- ══════════════════════════════════════════════════════════════ HEADER -->
   <header class="header" id="header">
     <div class="header-left">
       <div class="logo">
@@ -18,8 +20,12 @@
         <span class="logo-text">NIFTY TRADER</span>
       </div>
       <span class="mode-badge" id="modeBadge">PAPER</span>
+      <nav class="tab-nav">
+        <button class="tab-btn active" id="tabLive"     onclick="switchTab('live')">LIVE</button>
+        <button class="tab-btn"        id="tabBacktest" onclick="switchTab('backtest')">BACKTEST</button>
+      </nav>
     </div>
-    <div class="header-center">
+    <div class="header-center" id="headerCenter">
       <div class="spot-display" id="spotDisplay">
         <span class="spot-label">NIFTY 50</span>
         <span class="spot-price" id="spotPrice">—</span>
@@ -29,17 +35,40 @@
         <span class="vix-label">VIX</span>
         <span class="vix-value" id="vixValue">—</span>
       </div>
+      <div class="macro-display" style="display:flex;gap:15px;align-items:center;margin-left:20px;font-size:12px;font-weight:600;padding-left:20px;border-left:1px solid #334155;">
+        <span style="color:#94a3b8">FII: <span id="fiiValue" style="color:#e2e8f0">—</span></span>
+        <span style="color:#94a3b8">PCR: <span id="pcrValue" style="color:#e2e8f0">—</span></span>
+        <span style="color:#94a3b8">MAX PAIN: <span id="maxPainValue" style="color:#e2e8f0">—</span></span>
+      </div>
     </div>
     <div class="header-right">
+      <button class="mode-toggle" id="modeToggle" onclick="toggleMode()" title="Switch trading mode">
+        <span class="mode-toggle-dot" id="modeToggleDot"></span>
+        <span id="modeToggleLabel">PAPER</span>
+      </button>
       <div class="connection-dot" id="connectionDot"></div>
       <span class="clock" id="clock">--:--:--</span>
     </div>
   </header>
 
-  <!-- Main Grid -->
-  <main class="dashboard-grid">
+  <!-- ═══════════════════════════════════════════════════════ LIVE DASHBOARD -->
+  <main class="dashboard-grid" id="liveView">
 
-    <!-- Signal Panel -->
+    <!-- Live Chart -->
+    <section class="panel chart-panel" id="chartPanel">
+      <div class="panel-header">
+        <h2>NIFTY 50 — Live Chart</h2>
+        <div style="display:flex;gap:6px;">
+          <button class="tf-btn active" id="tfDay" onclick="loadChart('day')">D</button>
+          <button class="tf-btn" id="tf75" onclick="loadChart('75minute')">75m</button>
+          <button class="tf-btn" id="tf15" onclick="loadChart('15minute')">15m</button>
+          <button class="tf-btn" id="tf1"  onclick="loadChart('minute')">1m</button>
+        </div>
+      </div>
+      <div id="chartContainer"></div>
+    </section>
+
+    <!-- Signal -->
     <section class="panel signal-panel" id="signalPanel">
       <div class="panel-header">
         <h2>Signal</h2>
@@ -55,9 +84,7 @@
           <span class="ring-label">SCORE</span>
         </div>
       </div>
-      <div class="signal-indicators" id="signalIndicators">
-        <!-- populated by JS -->
-      </div>
+      <div class="signal-indicators" id="signalIndicators"></div>
     </section>
 
     <!-- Trade Recommendation -->
@@ -74,7 +101,7 @@
       </div>
     </section>
 
-    <!-- Risk Panel -->
+    <!-- Risk -->
     <section class="panel risk-panel" id="riskPanel">
       <div class="panel-header">
         <h2>Risk</h2>
@@ -82,29 +109,25 @@
       </div>
       <div class="risk-meters" id="riskMeters">
         <div class="meter">
-          <label>Daily P&L</label>
+          <label>Daily P&L <span class="meter-value" id="dailyPnlValue">₹0</span></label>
           <div class="meter-bar"><div class="meter-fill" id="dailyPnlBar" style="width:0%"></div></div>
-          <span class="meter-value" id="dailyPnlValue">₹0</span>
         </div>
         <div class="meter">
-          <label>Positions</label>
+          <label>Positions <span class="meter-value" id="positionsValue">0/3</span></label>
           <div class="meter-bar"><div class="meter-fill" id="positionsBar" style="width:0%"></div></div>
-          <span class="meter-value" id="positionsValue">0/3</span>
         </div>
         <div class="meter">
-          <label>Capital Used</label>
+          <label>Capital Used <span class="meter-value" id="capitalValue">0%</span></label>
           <div class="meter-bar"><div class="meter-fill" id="capitalBar" style="width:0%"></div></div>
-          <span class="meter-value" id="capitalValue">0%</span>
         </div>
         <div class="meter">
-          <label>Consec. Losses</label>
+          <label>Consec. Losses <span class="meter-value" id="lossesValue">0/3</span></label>
           <div class="meter-bar"><div class="meter-fill" id="lossesBar" style="width:0%"></div></div>
-          <span class="meter-value" id="lossesValue">0/3</span>
         </div>
       </div>
     </section>
 
-    <!-- Options Chain (compact) -->
+    <!-- Options Chain -->
     <section class="panel chain-panel" id="chainPanel">
       <div class="panel-header">
         <h2>Options Chain</h2>
@@ -114,9 +137,9 @@
         <table class="chain-table" id="chainTable">
           <thead>
             <tr>
-              <th>CE IV</th><th>CE Δ</th><th>CE ₹</th>
+              <th class="oi-th ce-th">CE OI</th><th>CE IV</th><th>CE ₹</th>
               <th class="strike-col">Strike</th>
-              <th>PE ₹</th><th>PE Δ</th><th>PE IV</th>
+              <th>PE ₹</th><th>PE IV</th><th class="oi-th pe-th">PE OI</th>
             </tr>
           </thead>
           <tbody id="chainBody">
@@ -141,8 +164,148 @@
       </div>
     </section>
 
-  </main>
+  </main><!-- /liveView -->
+
+  <!-- ══════════════════════════════════════════════════════════ BACKTEST TAB -->
+  <div class="bt-layout" id="backtestView" style="display:none">
+
+    <!-- ── Sidebar: Parameters ── -->
+    <aside class="bt-sidebar">
+      <div class="bt-sidebar-header">
+        <h3>Parameters</h3>
+        <span style="font-size:10px;color:var(--text-muted)">Adjust &amp; Run</span>
+      </div>
+
+      <!-- Data Range -->
+      <div class="bt-section">
+        <div class="bt-section-title">Data Range</div>
+        <div class="bt-field">
+          <div class="bt-label">Date Range</div>
+          <div class="bt-date-row">
+            <input class="bt-input" type="date" id="fromDate" value="2025-10-01">
+            <input class="bt-input" type="date" id="toDate">
+          </div>
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">Candle Interval</div>
+          <select class="bt-select" id="interval">
+            <option value="day" selected>Daily</option>
+            <option value="75minute">75 Minute</option>
+            <option value="15minute">15 Minute</option>
+          </select>
+        </div>
+      </div>
+
+      <!-- Entry Filters -->
+      <div class="bt-section">
+        <div class="bt-section-title">Entry Filters</div>
+        <div class="bt-field">
+          <div class="bt-label">Signal Threshold <span class="bt-label-val" id="val-signalThreshold">7</span></div>
+          <input type="range" id="signalThreshold" min="3" max="13" step="1" value="7" oninput="updateBtVal(this)">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">Min Confirmations <span class="bt-label-val" id="val-requiredConfirmations">3</span></div>
+          <input type="range" id="requiredConfirmations" min="1" max="6" step="1" value="3" oninput="updateBtVal(this)">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">Min Volume Multiple <span class="bt-label-val" id="val-minVolumeMultiple">1.2</span></div>
+          <input type="range" id="minVolumeMultiple" min="1.0" max="3.0" step="0.1" value="1.2" oninput="updateBtVal(this)">
+        </div>
+        <label class="bt-checkbox-row"><input type="checkbox" id="avoidFirstHour" checked> Avoid first hour (09:15–10:15)</label>
+        <label class="bt-checkbox-row"><input type="checkbox" id="avoidLastHour"  checked> Avoid last hour (14:30–15:30)</label>
+      </div>
+
+      <!-- Indicators -->
+      <div class="bt-section">
+        <div class="bt-section-title">Indicator Settings</div>
+        <div class="bt-field">
+          <div class="bt-label">Supertrend Period <span class="bt-label-val" id="val-supertrendPeriod">10</span></div>
+          <input type="range" id="supertrendPeriod" min="5" max="20" step="1" value="10" oninput="updateBtVal(this)">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">Supertrend Multiplier <span class="bt-label-val" id="val-supertrendMultiplier">3.0</span></div>
+          <input type="range" id="supertrendMultiplier" min="1.5" max="5.0" step="0.5" value="3.0" oninput="updateBtVal(this)">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">RSI Period <span class="bt-label-val" id="val-rsiPeriod">14</span></div>
+          <input type="range" id="rsiPeriod" min="7" max="21" step="1" value="14" oninput="updateBtVal(this)">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">EMA Periods</div>
+          <div style="display:grid;grid-template-columns:1fr 1fr 1fr;gap:6px;">
+            <div><div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Fast</div><input class="bt-input" type="number" id="emaFast"   value="9"  min="3"  max="20"></div>
+            <div><div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Mid</div> <input class="bt-input" type="number" id="emaMedium" value="21" min="10" max="50"></div>
+            <div><div style="font-size:10px;color:var(--text-muted);margin-bottom:3px;">Slow</div><input class="bt-input" type="number" id="emaSlow"   value="50" min="20" max="200"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- Strike -->
+      <div class="bt-section">
+        <div class="bt-section-title">Strike Selection</div>
+        <div class="bt-field">
+          <div class="bt-label">Strike Mode</div>
+          <select class="bt-select" id="strikeMode">
+            <option value="OTM" selected>OTM (Out of the Money)</option>
+            <option value="ATM">ATM (At the Money)</option>
+            <option value="ITM">ITM (In the Money)</option>
+          </select>
+        </div>
+        <div class="bt-field" id="otmOffsetField">
+          <div class="bt-label">OTM Offset (strikes) <span class="bt-label-val" id="val-otmOffset">1</span></div>
+          <input type="range" id="otmOffset" min="0" max="4" step="1" value="1" oninput="updateBtVal(this)">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">IV Override (0 = auto) <span class="bt-label-val" id="val-assumedIV">0%</span></div>
+          <input type="range" id="assumedIV" min="0" max="60" step="1" value="0"
+                 oninput="document.getElementById('val-assumedIV').textContent=this.value+'%'">
+        </div>
+      </div>
+
+      <!-- Exit Rules -->
+      <div class="bt-section">
+        <div class="bt-section-title">Exit Rules</div>
+        <div class="bt-field">
+          <div class="bt-label">Stop Loss % <span class="bt-label-val" id="val-stopLossPct">40%</span></div>
+          <input type="range" id="stopLossPct" min="15" max="75" step="5" value="40"
+                 oninput="document.getElementById('val-stopLossPct').textContent=this.value+'%'">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">Target Profit % <span class="bt-label-val" id="val-targetProfitPct">60%</span></div>
+          <input type="range" id="targetProfitPct" min="20" max="200" step="10" value="60"
+                 oninput="document.getElementById('val-targetProfitPct').textContent=this.value+'%'">
+        </div>
+      </div>
+
+      <!-- Capital -->
+      <div class="bt-section">
+        <div class="bt-section-title">Capital</div>
+        <div class="bt-field">
+          <div class="bt-label">Starting Capital (₹)</div>
+          <input class="bt-input" type="number" id="capital" value="12000" min="5000" step="1000">
+        </div>
+        <div class="bt-field">
+          <div class="bt-label">Position Size % <span class="bt-label-val" id="val-positionPct">15%</span></div>
+          <input type="range" id="positionPct" min="5" max="40" step="5" value="15"
+                 oninput="document.getElementById('val-positionPct').textContent=this.value+'%'">
+        </div>
+      </div>
+
+      <button class="bt-run-btn" id="runBtn" onclick="runBacktest()">▶ RUN BACKTEST</button>
+    </aside>
+
+    <!-- ── Main: Results ── -->
+    <main class="bt-main" id="btMain">
+      <div class="bt-placeholder">
+        <div class="bt-placeholder-icon">📊</div>
+        <p>Configure parameters and click <strong>Run Backtest</strong></p>
+        <p style="font-size:11px;color:var(--text-muted)">Same signal engine as live · BSM option pricing · Historical vol as IV</p>
+      </div>
+    </main>
+
+  </div><!-- /backtestView -->
 
   <script src="app.js"></script>
+  <script src="backtest.js"></script>
 </body>
 </html>

@@ -36,6 +36,8 @@ export class TechnicalIndicators {
       },
       atr: this.ATR(highs, lows, closes, params.atr.period),
       supertrend: this.Supertrend(highs, lows, closes, params.supertrend.period, params.supertrend.multiplier),
+      vwap: this.VWAP(candles),
+      candlePattern: this.CandlePattern(candles),
       volumeAvg: this.SMA(volumes, 20),
       currentVolume: volumes[volumes.length - 1],
       currentClose: closes[closes.length - 1],
@@ -98,9 +100,11 @@ export class TechnicalIndicators {
       signal: signalLine[signalLine.length - 1],
       histogram: macdLine[len - 1] - signalLine[signalLine.length - 1],
       prevHistogram: len > 1 ? macdLine[len - 2] - signalLine[signalLine.length - 2] : 0,
-      crossover: macdLine[len - 2] < signalLine[signalLine.length - 2] &&
-                 macdLine[len - 1] > signalLine[signalLine.length - 1],
-      crossunder: macdLine[len - 2] > signalLine[signalLine.length - 2] &&
+      crossover:  len > 1 &&
+                  macdLine[len - 2] < signalLine[signalLine.length - 2] &&
+                  macdLine[len - 1] > signalLine[signalLine.length - 1],
+      crossunder: len > 1 &&
+                  macdLine[len - 2] > signalLine[signalLine.length - 2] &&
                   macdLine[len - 1] < signalLine[signalLine.length - 1]
     };
   }
@@ -173,42 +177,192 @@ export class TechnicalIndicators {
 
   // ─── Supertrend ─────────────────────────────────────────────────────────────
 
+  /**
+   * Proper stateful Supertrend — bands ratchet in the trend direction and
+   * the trend only flips when price closes through the active band.
+   */
   static Supertrend(highs, lows, closes, period = 10, multiplier = 3) {
-    const atrValues = [];
-    let atr = 0;
+    const n = closes.length;
+    if (n < period + 2) return null;
 
-    // Compute rolling ATR
-    for (let i = 1; i < highs.length; i++) {
-      const tr = Math.max(
+    // Step 1: True Range per candle (index i = 1..n-1)
+    const tr = new Array(n).fill(0);
+    for (let i = 1; i < n; i++) {
+      tr[i] = Math.max(
         highs[i] - lows[i],
         Math.abs(highs[i] - closes[i - 1]),
         Math.abs(lows[i] - closes[i - 1])
       );
-      if (i <= period) {
-        atr = (atr * (i - 1) + tr) / i;
-      } else {
-        atr = (atr * (period - 1) + tr) / period;
-      }
-      atrValues.push(atr);
     }
 
-    const n = closes.length;
-    if (n < period + 1) return null;
+    // Step 2: Wilder's smoothed ATR
+    const atr = new Array(n).fill(0);
+    let initSum = 0;
+    for (let i = 1; i <= period; i++) initSum += tr[i];
+    atr[period] = initSum / period;
+    for (let i = period + 1; i < n; i++) {
+      atr[i] = (atr[i - 1] * (period - 1) + tr[i]) / period;
+    }
 
-    const hl2 = (highs[n - 1] + lows[n - 1]) / 2;
-    const currentATR = atrValues[atrValues.length - 1];
-    const upperBand = hl2 + multiplier * currentATR;
-    const lowerBand = hl2 - multiplier * currentATR;
+    // Step 3: Bands with ratcheting + stateful trend direction
+    const upperBand = new Array(n).fill(0);
+    const lowerBand = new Array(n).fill(0);
+    const trendDir  = new Array(n).fill(1); // 1 = UP, -1 = DOWN
 
-    // Simplified: compare close to bands
-    const trend = closes[n - 1] > lowerBand ? 'UP' : 'DOWN';
+    for (let i = period; i < n; i++) {
+      const hl2        = (highs[i] + lows[i]) / 2;
+      const basicUpper = hl2 + multiplier * atr[i];
+      const basicLower = hl2 - multiplier * atr[i];
+
+      if (i === period) {
+        upperBand[i] = basicUpper;
+        lowerBand[i] = basicLower;
+        trendDir[i]  = closes[i] >= basicLower ? 1 : -1;
+      } else {
+        // Lower band only moves up (locks in floor during uptrend)
+        lowerBand[i] = closes[i - 1] >= lowerBand[i - 1]
+          ? Math.max(basicLower, lowerBand[i - 1])
+          : basicLower;
+
+        // Upper band only moves down (locks in ceiling during downtrend)
+        upperBand[i] = closes[i - 1] <= upperBand[i - 1]
+          ? Math.min(basicUpper, upperBand[i - 1])
+          : basicUpper;
+
+        // Trend flips only when price closes through the active support/resistance
+        if (trendDir[i - 1] === 1) {
+          trendDir[i] = closes[i] >= lowerBand[i] ? 1 : -1;
+        } else {
+          trendDir[i] = closes[i] <= upperBand[i] ? -1 : 1;
+        }
+      }
+    }
+
+    const last    = n - 1;
+    const trend   = trendDir[last] === 1 ? 'UP' : 'DOWN';
+    const flipped = last > period && trendDir[last] !== trendDir[last - 1];
 
     return {
       trend,
-      upperBand,
-      lowerBand,
-      value: trend === 'UP' ? lowerBand : upperBand
+      upperBand: +upperBand[last].toFixed(2),
+      lowerBand: +lowerBand[last].toFixed(2),
+      value:     trend === 'UP' ? +lowerBand[last].toFixed(2) : +upperBand[last].toFixed(2),
+      flipped   // true on the first candle of a new trend
     };
+  }
+  // ─── VWAP ─────────────────────────────────────────────────────────
+
+  /**
+   * Volume Weighted Average Price — resets each trading day.
+   * Uses only today's candles (date match) to compute intraday VWAP.
+   * @param {Array} candles - [{date, open, high, low, close, volume}]
+   * @returns {object|null} { vwap, upper1, lower1, upper2, lower2, pctFromVWAP }
+   */
+  static VWAP(candles) {
+    if (!candles || candles.length === 0) return null;
+
+    // Identify today's date from the last candle
+    const lastDate = new Date(candles[candles.length - 1].date);
+    const todayStr = `${lastDate.getFullYear()}-${String(lastDate.getMonth() + 1).padStart(2,'0')}-${String(lastDate.getDate()).padStart(2,'0')}`;
+
+    // Filter only today's candles
+    const todayCandles = candles.filter(c => {
+      const d = new Date(c.date);
+      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
+      return ds === todayStr;
+    });
+
+    if (todayCandles.length === 0) return null;
+
+    // Cumulative TP*V and Volume
+    let cumTPV = 0, cumVol = 0;
+
+    for (const c of todayCandles) {
+      const tp = (c.high + c.low + c.close) / 3; // Typical Price
+      cumTPV += tp * c.volume;
+      cumVol += c.volume;
+    }
+
+    if (cumVol === 0) return null;
+    const vwap = cumTPV / cumVol;
+
+    // Standard deviation of typical prices from VWAP (for bands)
+    let sumSqDev = 0;
+    for (const c of todayCandles) {
+      const tp = (c.high + c.low + c.close) / 3;
+      sumSqDev += c.volume * Math.pow(tp - vwap, 2);
+    }
+    const sigma = Math.sqrt(sumSqDev / cumVol);
+
+    const currentClose = candles[candles.length - 1].close;
+    const pctFromVWAP = ((currentClose - vwap) / vwap) * 100;
+
+    return {
+      vwap: +vwap.toFixed(2),
+      upper1: +(vwap + sigma).toFixed(2),
+      lower1: +(vwap - sigma).toFixed(2),
+      upper2: +(vwap + 2 * sigma).toFixed(2),
+      lower2: +(vwap - 2 * sigma).toFixed(2),
+      sigma: +sigma.toFixed(2),
+      pctFromVWAP: +pctFromVWAP.toFixed(3),
+      candleCount: todayCandles.length
+    };
+  }
+
+  // ─── Candle Pattern ──────────────────────────────────────────────────────────
+
+  /**
+   * Detects the last two candles for high-probability price-action patterns.
+   * Returns { pattern, direction, score } where score is ±1 or ±2.
+   */
+  static CandlePattern(candles) {
+    if (!candles || candles.length < 2) {
+      return { pattern: 'NONE', direction: 'NEUTRAL', score: 0 };
+    }
+
+    const curr = candles[candles.length - 1];
+    const prev = candles[candles.length - 2];
+    const currRange = curr.high - curr.low;
+    if (currRange === 0) return { pattern: 'NONE', direction: 'NEUTRAL', score: 0 };
+
+    const currBody  = Math.abs(curr.close - curr.open);
+    const prevBody  = Math.abs(prev.close - prev.open);
+    const upperWick = curr.high - Math.max(curr.close, curr.open);
+    const lowerWick = Math.min(curr.close, curr.open) - curr.low;
+    const currBull  = curr.close > curr.open;
+    const prevBull  = prev.close > prev.open;
+
+    // Bullish Engulfing: current bullish body completely wraps prior bearish body
+    if (currBull && !prevBull &&
+        curr.close >= prev.open && curr.open <= prev.close &&
+        currBody >= prevBody * 0.8) {
+      return { pattern: 'BULLISH_ENGULFING', direction: 'BULLISH', score: 2 };
+    }
+
+    // Bearish Engulfing: current bearish body completely wraps prior bullish body
+    if (!currBull && prevBull &&
+        curr.close <= prev.open && curr.open >= prev.close &&
+        currBody >= prevBody * 0.8) {
+      return { pattern: 'BEARISH_ENGULFING', direction: 'BEARISH', score: -2 };
+    }
+
+    // Bullish Pin Bar (Hammer): long lower wick rejecting downside, close in upper half
+    if (lowerWick >= currBody * 2 &&
+        upperWick <= currBody * 1.2 &&
+        currBody >= currRange * 0.1 &&                   // not a doji
+        (curr.close - curr.low) / currRange >= 0.55) {
+      return { pattern: 'BULLISH_PIN_BAR', direction: 'BULLISH', score: 1 };
+    }
+
+    // Bearish Pin Bar (Shooting Star): long upper wick rejecting upside, close in lower half
+    if (upperWick >= currBody * 2 &&
+        lowerWick <= currBody * 1.2 &&
+        currBody >= currRange * 0.1 &&
+        (curr.high - curr.close) / currRange >= 0.55) {
+      return { pattern: 'BEARISH_PIN_BAR', direction: 'BEARISH', score: -1 };
+    }
+
+    return { pattern: 'NONE', direction: 'NEUTRAL', score: 0 };
   }
 }
 

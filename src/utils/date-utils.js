@@ -6,8 +6,8 @@ const IST_OFFSET = 5.5 * 60 * 60 * 1000; // +5:30 in ms
 
 /** Get current IST Date */
 export function nowIST() {
-  const now = new Date();
-  return new Date(now.getTime() + (IST_OFFSET - now.getTimezoneOffset() * 60000));
+  // Use locale-aware conversion to always get correct IST regardless of system timezone
+  return new Date(new Date().toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
 }
 
 /** Format date as YYYY-MM-DD */

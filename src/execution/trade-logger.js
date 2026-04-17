@@ -41,7 +41,7 @@ export class TradeLogger {
     const entry = {
       id: `T${Date.now()}`,
       type: 'ENTRY',
-      timestamp: new Date().toISOString(),
+      timestamp: trade.timestamp || new Date().toISOString(),
       symbol: trade.symbol,
       optionType: trade.optionType,
       strike: trade.strike,
@@ -74,13 +74,14 @@ export class TradeLogger {
       return;
     }
 
+    const exitTime = exitData.timestamp ? new Date(exitData.timestamp) : new Date();
     trade.exit = {
-      timestamp: new Date().toISOString(),
+      timestamp: exitTime.toISOString(),
       exitPrice: exitData.exitPrice,
-      exitReason: exitData.reason, // 'target', 'stoploss', 'trailing', 'manual', 'expiry'
+      exitReason: exitData.reason,
       pnl: (exitData.exitPrice - trade.premium) * trade.quantity,
       pnlPct: ((exitData.exitPrice - trade.premium) / trade.premium * 100).toFixed(1),
-      holdingMinutes: Math.round((Date.now() - new Date(trade.timestamp).getTime()) / 60000)
+      holdingMinutes: Math.round((exitTime.getTime() - new Date(trade.timestamp).getTime()) / 60000)
     };
     trade.status = 'CLOSED';
 

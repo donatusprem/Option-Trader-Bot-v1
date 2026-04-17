@@ -43,7 +43,7 @@ export class OptionsChainBuilder {
 
     // Define strike range: ATM ± 10 strikes (50-point intervals)
     const atmStrike = Math.round(spot / 50) * 50;
-    const strikeRange = 10;
+    const strikeRange = 20;
     const strikes = [];
     for (let i = -strikeRange; i <= strikeRange; i++) {
       strikes.push(atmStrike + i * 50);
@@ -64,7 +64,8 @@ export class OptionsChainBuilder {
     // Fetch quotes in batches of 200 (Kite limit ~500)
     const quotes = await this.marketData.fetchOptionQuotes(instrumentsToQuote);
 
-    // Build the chain with Greeks
+    // Keep previous chain for OI Buildup detection
+    const prevChain = new Map(this.chain);
     this.chain.clear();
     this.currentExpiry = expiry;
 
@@ -83,6 +84,21 @@ export class OptionsChainBuilder {
         continue;
       }
 
+      const prevOption = prevChain.get(strike)?.[type];
+      let oiChange = 0;
+      let priceChange = 0;
+      let buildup = 'Neutral';
+
+      if (prevOption) {
+          oiChange = (quoteData.oi || 0) - (prevOption.oi || 0);
+          priceChange = optionPrice - prevOption.price;
+          
+          if (priceChange > 0 && oiChange > 0) buildup = 'Long Buildup';
+          else if (priceChange < 0 && oiChange > 0) buildup = 'Short Build';
+          else if (priceChange < 0 && oiChange < 0) buildup = 'Long Unwinding';
+          else if (priceChange > 0 && oiChange < 0) buildup = 'Short Covering';
+      }
+
       // Compute IV and Greeks
       const iv = impliedVolatility(type, optionPrice, spot, strike, T, RISK_FREE_RATE);
       const delta = iv ? bsmDelta(type, spot, strike, T, RISK_FREE_RATE, iv) : null;
@@ -98,6 +114,8 @@ export class OptionsChainBuilder {
         spread: quoteData.askPrice - quoteData.bidPrice,
         oi: quoteData.oi,
         volume: quoteData.volume,
+        oiChange,
+        buildup,
         iv: iv ? (iv * 100).toFixed(1) : null,
         delta: delta?.toFixed(3),
         gamma: gamma?.toFixed(5),
@@ -205,6 +223,49 @@ export class OptionsChainBuilder {
         ? (parseFloat(data.CE.iv) + parseFloat(data.PE.iv)) / 2
         : null
     };
+  }
+
+  /** Calculate Put-Call Ratio across the tracked chain strikes */
+  getPCR() {
+    let totalCE = 0;
+    let totalPE = 0;
+    for (const [_, data] of this.chain) {
+      totalCE += (data.CE?.oi || 0);
+      totalPE += (data.PE?.oi || 0);
+    }
+    if (totalCE === 0) return 1;
+    return totalPE / totalCE;
+  }
+
+  /** Calculate the Max Pain Strike */
+  getMaxPain() {
+    if (this.chain.size === 0) return null;
+    let minPain = Infinity;
+    let maxPainStrike = null;
+
+    // Check intrinsic loss for Seller at every evaluated strike
+    for (const [evalStrike, _] of this.chain) {
+      let painAtStrike = 0;
+
+      for (const [actStrike, data] of this.chain) {
+          // CE Buyer intrinsic value (loss to CE seller)
+          if (data.CE?.oi) {
+             const intrinsicCE = Math.max(0, evalStrike - actStrike);
+             painAtStrike += intrinsicCE * data.CE.oi;
+          }
+          // PE Buyer intrinsic value (loss to PE seller)
+          if (data.PE?.oi) {
+             const intrinsicPE = Math.max(0, actStrike - evalStrike);
+             painAtStrike += intrinsicPE * data.PE.oi;
+          }
+      }
+
+      if (painAtStrike < minPain) {
+          minPain = painAtStrike;
+          maxPainStrike = evalStrike;
+      }
+    }
+    return maxPainStrike;
   }
 }
 

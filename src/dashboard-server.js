@@ -7,6 +7,7 @@ import { WebSocketServer } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
 import { createLogger } from './utils/logger.js';
+import { BacktestEngine } from './analytics/backtest.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const log = createLogger('Dashboard');
@@ -15,6 +16,8 @@ export function startDashboard(system) {
   const app = express();
   const HTTP_PORT = process.env.DASHBOARD_PORT || 3000;
   const WS_PORT = process.env.WS_PORT || 3001;
+
+  app.use(express.json());
 
   // Serve static dashboard files
   app.use(express.static(path.resolve(__dirname, '../dashboard')));
@@ -41,6 +44,150 @@ export function startDashboard(system) {
 
   app.get('/api/chain', (req, res) => {
     res.json(system.optionsChain.getChainArray());
+  });
+
+  // Live / Paper mode toggle
+  app.post('/api/mode', (req, res) => {
+    const { mode } = req.body || {};
+    if (!mode || !['paper', 'live'].includes(mode)) {
+      return res.status(400).json({ error: 'mode must be "paper" or "live"' });
+    }
+    const ok = system.setMode(mode);
+    if (ok) {
+      res.json({ mode, message: `Switched to ${mode.toUpperCase()} mode` });
+    } else {
+      res.status(500).json({ error: 'Mode switch failed' });
+    }
+  });
+
+  // Inject manual paper trade / webhook
+  app.post('/api/trade/inject', async (req, res) => {
+    try {
+      const payload = req.body;
+      if (!payload || !payload.symbol || !payload.premium) {
+        return res.status(400).json({ error: 'Missing symbol or premium' });
+      }
+
+      // Build mock trade taking defaults where missing
+      const trade = {
+        action: payload.action || 'BUY',
+        optionType: payload.optionType || (payload.symbol.endsWith('CE') ? 'CE' : 'PE'),
+        symbol: payload.symbol,
+        strike: payload.strike || parseInt(payload.symbol.match(/\d+(CE|PE)$/)?.[0].replace(/(CE|PE)/, '') || 0),
+        premium: payload.premium,
+        lotSize: 65,
+        lots: payload.lots || 1,
+        quantity: (payload.lots || 1) * 65,
+        totalCost: payload.premium * (payload.lots || 1) * 65,
+        capitalRiskPct: 0,
+        kellyFraction: payload.kellyFraction || 0,
+        stopLoss: payload.stopLoss || +(payload.premium * 0.6).toFixed(2),
+        target: payload.target || +(payload.premium * 1.6).toFixed(2),
+        iv: payload.iv || 0,
+        delta: payload.delta || 0,
+        signal: { direction: 'MANUAL', score: 99, confidence: 100 },
+        spot: system.marketData.data.niftySpot || 0,
+        vix: system.marketData.data.indiaVIX || 0,
+        timestamp: payload.timestamp || new Date().toISOString()
+      };
+
+      const tradeId = system.tradeLogger.logEntry(trade);
+      system.riskManager.addPosition(trade);
+      system._broadcastDashboard('paper-trade', { ...trade, tradeId });
+      await system._notifyWebhook('paper-trade', { ...trade, tradeId });
+      res.json({ success: true, tradeId, trade });
+    } catch (e) {
+      log.error('Inject trade failed', { error: e.message });
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Close/exit a trade (for simulation)
+  app.post('/api/trade/exit', async (req, res) => {
+    try {
+      const { tradeId, exitPrice, reason, timestamp } = req.body || {};
+      if (!tradeId || !exitPrice) {
+        return res.status(400).json({ error: 'Missing tradeId or exitPrice' });
+      }
+      const closed = system.tradeLogger.logExit(tradeId, { exitPrice, reason: reason || 'manual', timestamp });
+      if (!closed) return res.status(404).json({ error: 'Trade not found' });
+      system.riskManager.closePosition(closed.symbol, closed.exit.pnl);
+      system._broadcastDashboard('trade-closed', closed);
+      res.json({ success: true, trade: closed });
+    } catch (e) {
+      log.error('Exit trade failed', { error: e.message });
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Backtest endpoint
+  app.post('/api/backtest', async (req, res) => {
+    try {
+      const engine  = new BacktestEngine(system.kite);
+      const results = await engine.run(req.body || {});
+      res.json(results);
+    } catch (e) {
+      log.error('Backtest failed', { error: e.message });
+      res.status(500).json({ error: e.message });
+    }
+  });
+
+  // Multi-timeframe candles for chart panel
+  app.get('/api/candles', async (req, res) => {
+    try {
+      const interval = req.query.interval || 'day';
+      const validIntervals = ['minute', '3minute', '5minute', '15minute', '30minute', '60minute', '75minute', 'day'];
+      if (!validIntervals.includes(interval)) return res.status(400).json({ error: 'Invalid interval' });
+
+      // 75minute is built server-side from 15minute candles
+      const fetchInterval = interval === '75minute' ? '15minute' : interval;
+
+      const lookbackMap = {
+        minute: 1, '3minute': 2, '5minute': 5, '15minute': 10,
+        '30minute': 15, '60minute': 20, '75minute': 20, day: 90
+      };
+      const days = lookbackMap[interval] || 5;
+
+      const to = new Date();
+      const from = new Date();
+      from.setDate(from.getDate() - days);
+      const fromStr = from.toISOString().split('T')[0] + ' 00:00:00';
+      const toStr = to.toISOString().split('T')[0] + ' 23:59:59';
+
+      const result = await system.kite.getHistoricalData(256265, fetchInterval, fromStr, toStr);
+      let candles = (result?.candles || []).map(c => ({
+        time: Math.floor(new Date(c[0]).getTime() / 1000),
+        open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
+      }));
+
+      // Aggregate 15min -> 75min (every 5 candles)
+      if (interval === '75minute' && candles.length > 0) {
+        const aggregated = [];
+        // Group by 75min buckets: floor(timestamp / 75*60) * 75*60
+        const bucketSec = 75 * 60;
+        const groups = {};
+        for (const c of candles) {
+          const bucket = Math.floor(c.time / bucketSec) * bucketSec;
+          if (!groups[bucket]) groups[bucket] = [];
+          groups[bucket].push(c);
+        }
+        for (const [bucket, grp] of Object.entries(groups).sort((a, b) => a[0] - b[0])) {
+          aggregated.push({
+            time: parseInt(bucket),
+            open:   grp[0].open,
+            high:   Math.max(...grp.map(c => c.high)),
+            low:    Math.min(...grp.map(c => c.low)),
+            close:  grp[grp.length - 1].close,
+            volume: grp.reduce((s, c) => s + c.volume, 0)
+          });
+        }
+        candles = aggregated;
+      }
+
+      res.json(candles);
+    } catch (e) {
+      res.status(500).json({ error: e.message });
+    }
   });
 
   // Start HTTP server

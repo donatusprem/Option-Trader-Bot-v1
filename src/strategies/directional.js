@@ -27,10 +27,19 @@ export class DirectionalStrategy {
    * @param {Array} candles - recent OHLCV candles
    * @returns {object|null} trade recommendation
    */
-  async evaluate(candles) {
+  async evaluate(candles, regime = null) {
+    const vix         = this.marketData.data.indiaVIX;
+    const adaptations = regime?.adaptations || null;
+
+    // Build context for the signal generator
+    const context = {
+      pcr:       regime?.pcr,
+      fiiBias:   regime?.fiiBias,
+      threshold: adaptations?.signalThreshold || cfg.entryRules.minSignalScore
+    };
+
     // 1. Generate signal
-    const vix = this.marketData.data.indiaVIX;
-    const signal = SignalGenerator.generate(candles, vix);
+    const signal = SignalGenerator.generate(candles, vix, context);
     this.lastSignal = signal;
 
     log.info(`Signal: ${signal.direction} | Score: ${signal.score} | Confidence: ${signal.confidence}%`);

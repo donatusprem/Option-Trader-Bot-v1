@@ -21,7 +21,6 @@ import TradeAnalyzer from './analytics/trade-analyzer.js';
 import ParameterOptimizer from './analytics/parameter-optimizer.js';
 import KiteAuthenticator from './auth/auto-login.js';
 import { startDashboard } from './dashboard-server.js';
-import config from '../config/default.json' with { type: 'json' };
 
 const log = createLogger('Main');
 
@@ -68,11 +67,21 @@ class TradingSystem {
       }
 
       const margins = await this.kite.getMargins();
-      const available = margins.net || margins.available?.cash || 0;
+      
+      let available = margins.net || margins.available?.cash || 0;
+      if (this.mode === 'paper') {
+         available = 12000;
+         log.info('Notice: Overriding Paper Trading starting capital to ₹12000 for simulation.');
+      }
+      
       this.riskManager.startingCapital = available;
       log.info(`Available margin: ₹${available.toFixed(2)}`);
     } catch (e) {
       log.warn('Could not connect to Kite API — running in offline/demo mode', { error: e.message });
+      if (this.mode === 'paper') {
+        this.riskManager.startingCapital = 12000;
+        log.info('Paper mode offline: defaulting capital to ₹12,000');
+      }
     }
 
     // Load learned parameters if available
@@ -85,6 +94,14 @@ class TradingSystem {
     const weights = this.tradeAnalyzer.getIndicatorWeights();
     if (weights.version > 0) {
       log.info(`Loaded learned indicator weights v${weights.version}`);
+    }
+
+    // Fetch latest overnight FII data for the RegimeDetector to use
+    log.info('Fetching latest Macro FII Data...');
+    try {
+      await this.regimeDetector.fiiTracker.fetchLatestData();
+    } catch (e) {
+      log.warn('FII Scraper skipped/failed inline', { error: e.message });
     }
 
     // Start market data feeds
@@ -102,6 +119,26 @@ class TradingSystem {
 
     // Start strategy evaluation loop (every 60 seconds during market hours)
     this.evalInterval = setInterval(() => this._evaluationLoop(), 60000);
+
+    // Fast chain refresh every 15s — keeps LTPs current on dashboard
+    this.chainInterval = setInterval(async () => {
+      if (!this.running || !isMarketOpen()) return;
+      try {
+        await this.optionsChain.buildChain();
+        const pcr = this.optionsChain.getPCR();
+        const maxPain = this.optionsChain.getMaxPain();
+        this._broadcastDashboard('chain', this._centeredChainSlice());
+        // Re-broadcast regime with fresh PCR/MaxPain without re-running full strategy
+        this._broadcastDashboard('regime', {
+          regime: this.regimeDetector.currentRegime,
+          pcr,
+          maxPain,
+          fiiBias: this.regimeDetector.fiiTracker.getBias()
+        });
+      } catch (e) {
+        log.debug('Chain refresh error', { error: e.message });
+      }
+    }, 15000);
 
     // Initial evaluation after 10s (let data load)
     setTimeout(() => this._evaluationLoop(), 10000);
@@ -138,21 +175,26 @@ class TradingSystem {
         return;
       }
 
-      // ─── 1. Detect Market Regime ─────────────────────────────────
+      // ─── 1. Build Options Chain ──────────────────────────────────
+      await this.optionsChain.buildChain();
+      const pcr = this.optionsChain.getPCR();
+      const maxPain = this.optionsChain.getMaxPain();
+
+      // ─── 2. Detect Market Regime ─────────────────────────────────
       const vix = this.marketData.data.indiaVIX;
-      const regime = this.regimeDetector.detect(candles, vix);
+      const regime = this.regimeDetector.detect(candles, vix, pcr);
+      
+      // Inject Max Pain for the dashboard
+      regime.maxPain = maxPain;
       this._broadcastDashboard('regime', regime);
 
-      // ─── 2. Build Options Chain ──────────────────────────────────
-      await this.optionsChain.buildChain();
-
       // ─── 3. Evaluate Strategy (with regime adaptations) ──────────
-      const recommendation = await this.strategy.evaluate(candles, regime.adaptations);
+      const recommendation = await this.strategy.evaluate(candles, regime);
 
       // Broadcast signal to dashboard regardless
       const signal = this.strategy.getLastSignal();
       this._broadcastDashboard('signal', signal);
-      this._broadcastDashboard('chain', this.optionsChain.getChainArray().slice(5, 16));
+      this._broadcastDashboard('chain', this._centeredChainSlice());
 
       if (!recommendation) return;
 
@@ -197,6 +239,7 @@ class TradingSystem {
         log.info(`📋 PAPER TRADE: ${recommendation.symbol} @ ₹${recommendation.premium}`);
         const tradeId = this.tradeLogger.logEntry(recommendation);
         this._broadcastDashboard('paper-trade', { ...recommendation, tradeId });
+        await this._notifyWebhook('paper-trade', { ...recommendation, tradeId });
       }
 
     } catch (e) {
@@ -260,6 +303,7 @@ class TradingSystem {
 
       this.riskManager.addPosition(trade);
       this._broadcastDashboard('trade-executed', { ...trade, tradeId });
+      await this._notifyWebhook('trade-executed', { ...trade, tradeId });
 
     } catch (e) {
       log.error('Trade execution failed', { error: e.message });
@@ -310,6 +354,44 @@ class TradingSystem {
 
     // 4. Reset daily risk counters
     this.riskManager.resetDaily();
+  }
+
+  /** Returns chain rows centered on ATM (±8 strikes = 17 rows) */
+  _centeredChainSlice() {
+    const arr = this.optionsChain.getChainArray(); // sorted ascending by strike
+    const spot = this.marketData.data.niftySpot || 0;
+    const atm = Math.round(spot / 50) * 50;
+    const atmIdx = arr.findIndex(r => r.strike >= atm);
+    if (atmIdx < 0) return arr.slice(0, 17);
+    const start = Math.max(0, atmIdx - 8);
+    const end   = Math.min(arr.length, atmIdx + 9);
+    return arr.slice(start, end);
+  }
+
+  /** Switch trading mode at runtime */
+  setMode(mode) {
+    if (mode !== 'paper' && mode !== 'live') return false;
+    const prev = this.mode;
+    this.mode = mode;
+    log.info(`Mode changed: ${prev.toUpperCase()} → ${mode.toUpperCase()}`);
+    this._broadcastDashboard('mode-change', { mode, prev });
+    return true;
+  }
+
+  /** POST trade event to external webhook URL if configured */
+  async _notifyWebhook(event, trade) {
+    const url = process.env.WEBHOOK_URL;
+    if (!url) return;
+    try {
+      await fetch(url, {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({ event, trade, time: new Date().toISOString() })
+      });
+      log.info(`Webhook notified: ${event} → ${url}`);
+    } catch (e) {
+      log.warn('Webhook notification failed', { error: e.message });
+    }
   }
 
   /** WebSocket broadcast to dashboard */
