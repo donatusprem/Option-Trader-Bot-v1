@@ -70,7 +70,8 @@ export class BacktestEngine {
     };
 
     // ── Fetch candles with warmup buffer ───────────────────────────────────
-    const warmupDays  = interval === 'day' ? WARMUP + 10 : 60;
+    // WARMUP=60 trading days ≈ 90 calendar days (weekends + holidays)
+    const warmupDays  = interval === 'day' ? Math.ceil(WARMUP * 1.6) : 90;
     const fetchFrom   = new Date(fromDate);
     fetchFrom.setDate(fetchFrom.getDate() - warmupDays);
     const fromStr = fetchFrom.toISOString().split('T')[0] + ' 00:00:00';
@@ -85,8 +86,11 @@ export class BacktestEngine {
 
     // ── Find start index (first bar on or after fromDate) ──────────────────
     const startIdx = candles.findIndex(c => this._dateStr(c.date) >= fromDate);
+    if (startIdx < 0) {
+      throw new Error(`No candles found on or after ${fromDate}. Check your date range.`);
+    }
     if (startIdx < WARMUP) {
-      throw new Error('Warmup period exceeds available data before fromDate. Choose an earlier fromDate or longer lookback.');
+      log.warn(`Only ${startIdx} warmup bars available (need ${WARMUP}). Using what we have.`);
     }
 
     log.info(`Warmup: ${startIdx} bars | Backtest bars: ${candles.length - startIdx}`);

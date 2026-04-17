@@ -4,7 +4,8 @@
       "Bash(awk '{print $5}')",
       "Bash(xargs -I{} taskkill //PID {} //F)",
       "Bash(python -c ' *)",
-      "Bash(curl -s -X POST http://localhost:3000/api/trade/exit -H 'Content-Type: application/json' -d '{\"tradeId\":\"T1776425392566\",\"exitPrice\":85,\"reason\":\"cancelled-test\",\"timestamp\":\"2026-04-17T11:29:52.566Z\"}')"
+      "Bash(curl -s -X POST http://localhost:3000/api/trade/exit -H 'Content-Type: application/json' -d '{\"tradeId\":\"T1776425392566\",\"exitPrice\":85,\"reason\":\"cancelled-test\",\"timestamp\":\"2026-04-17T11:29:52.566Z\"}')",
+      "Bash(curl -s -X POST http://localhost:3000/api/backtest -H 'Content-Type: application/json' -d '{}')"
     ]
   }
 }
