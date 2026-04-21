@@ -68,7 +68,7 @@
   <!-- ═══════════════════════════════════════════════════════ LIVE DASHBOARD -->
   <main class="dashboard-grid" id="liveView">
 
-    <!-- Live Chart -->
+    <!-- 1. CHART (Front & Center Focus) -->
     <section class="panel chart-panel" id="chartPanel">
       <div class="panel-header">
         <h2>NIFTY 50 — Live Chart</h2>
@@ -82,66 +82,7 @@
       <div id="chartContainer"></div>
     </section>
 
-    <!-- Signal -->
-    <section class="panel signal-panel" id="signalPanel">
-      <div class="panel-header">
-        <h2>Signal</h2>
-        <span class="signal-badge" id="signalBadge">NEUTRAL</span>
-      </div>
-      <div class="signal-score-ring" id="signalScoreRing">
-        <svg viewBox="0 0 120 120">
-          <circle class="ring-bg" cx="60" cy="60" r="50"/>
-          <circle class="ring-fill" id="ringFill" cx="60" cy="60" r="50"/>
-        </svg>
-        <div class="ring-text">
-          <span class="ring-value" id="signalScoreValue">0</span>
-          <span class="ring-label">SCORE</span>
-        </div>
-      </div>
-      <div class="signal-indicators" id="signalIndicators"></div>
-    </section>
-
-    <!-- Trade Recommendation -->
-    <section class="panel trade-panel" id="tradePanel">
-      <div class="panel-header">
-        <h2>Trade</h2>
-        <span class="trade-status" id="tradeStatus">No Signal</span>
-      </div>
-      <div class="trade-content" id="tradeContent">
-        <div class="trade-empty">
-          <span class="trade-empty-icon">⏳</span>
-          <p>Waiting for signal...</p>
-        </div>
-      </div>
-    </section>
-
-    <!-- Risk -->
-    <section class="panel risk-panel" id="riskPanel">
-      <div class="panel-header">
-        <h2>Risk</h2>
-        <span class="risk-status" id="riskStatus">OK</span>
-      </div>
-      <div class="risk-meters" id="riskMeters">
-        <div class="meter">
-          <label>Daily P&L <span class="meter-value" id="dailyPnlValue">₹0</span></label>
-          <div class="meter-bar"><div class="meter-fill" id="dailyPnlBar" style="width:0%"></div></div>
-        </div>
-        <div class="meter">
-          <label>Positions <span class="meter-value" id="positionsValue">0/3</span></label>
-          <div class="meter-bar"><div class="meter-fill" id="positionsBar" style="width:0%"></div></div>
-        </div>
-        <div class="meter">
-          <label>Capital Used <span class="meter-value" id="capitalValue">0%</span></label>
-          <div class="meter-bar"><div class="meter-fill" id="capitalBar" style="width:0%"></div></div>
-        </div>
-        <div class="meter">
-          <label>Consec. Losses <span class="meter-value" id="lossesValue">0/3</span></label>
-          <div class="meter-bar"><div class="meter-fill" id="lossesBar" style="width:0%"></div></div>
-        </div>
-      </div>
-    </section>
-
-    <!-- Options Chain -->
+    <!-- 2. OPTIONS CHAIN (Front & Center Focus) -->
     <section class="panel chain-panel" id="chainPanel">
       <div class="panel-header">
         <h2>Options Chain</h2>
@@ -151,9 +92,9 @@
         <table class="chain-table" id="chainTable">
           <thead>
             <tr>
-              <th class="oi-th ce-th">CE OI</th><th>CE IV</th><th>CE LTP</th>
+              <th class="oi-th ce-th">CE OI</th><th>IV</th><th>LTP</th>
               <th class="strike-col">Strike</th>
-              <th>PE LTP</th><th>PE IV</th><th class="oi-th pe-th">PE OI</th>
+              <th>LTP</th><th>IV</th><th class="oi-th pe-th">PE OI</th>
             </tr>
           </thead>
           <tbody id="chainBody">
@@ -163,7 +104,7 @@
       </div>
     </section>
 
-    <!-- Net Positions -->
+    <!-- 3. NET POSITIONS (Real-time monitoring) -->
     <section class="panel positions-panel" id="positionsPanel">
       <div class="panel-header">
         <h2>Net Positions</h2>
@@ -188,7 +129,45 @@
       </div>
     </section>
 
-    <!-- Trade Log -->
+    <!-- 4. OPERATIONAL SIDEBAR (Signal & Risk) -->
+    <div class="ops-sidebar">
+      <section class="panel signal-panel" id="signalPanel">
+        <div class="panel-header">
+          <h2>Signal</h2>
+          <span class="signal-badge" id="signalBadge">NEUTRAL</span>
+        </div>
+        <div class="signal-score-ring" id="signalScoreRing">
+          <svg viewBox="0 0 120 120">
+            <circle class="ring-bg" cx="60" cy="60" r="50"/>
+            <circle class="ring-fill" id="ringFill" cx="60" cy="60" r="50"/>
+          </svg>
+          <div class="ring-text">
+            <span class="ring-value" id="signalScoreValue">0</span>
+            <span class="ring-label">SCORE</span>
+          </div>
+        </div>
+        <div class="signal-indicators" id="signalIndicators"></div>
+      </section>
+
+      <section class="panel risk-panel" id="riskPanel">
+        <div class="panel-header">
+          <h2>Risk</h2>
+          <span class="risk-status" id="riskStatus">OK</span>
+        </div>
+        <div class="risk-meters" id="riskMeters">
+          <div class="meter">
+            <label>Daily P&L <span class="meter-value" id="dailyPnlValue">₹0</span></label>
+            <div class="meter-bar"><div class="meter-fill" id="dailyPnlBar" style="width:0%"></div></div>
+          </div>
+          <div class="meter">
+            <label>Positions <span class="meter-value" id="positionsValue">0/3</span></label>
+            <div class="meter-bar"><div class="meter-fill" id="positionsBar" style="width:0%"></div></div>
+          </div>
+        </div>
+      </section>
+    </div>
+
+    <!-- 5. TRADE LOG (Historical Context) -->
     <section class="panel log-panel" id="logPanel">
       <div class="panel-header">
         <h2>Trade Log</h2>

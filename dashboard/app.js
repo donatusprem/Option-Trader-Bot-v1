@@ -255,14 +255,24 @@ function updateSignal(signal) {
 function updateChain(chainData) {
   if (!chainData || chainData.length === 0) return;
 
-  // Scale OI bars relative to peak OI in this chain snapshot
+  // 1. Identify the single absolute ATM strike
+  let minDistance = Infinity;
+  let atmStrike = null;
+  for (const row of chainData) {
+    const dist = Math.abs(row.distancePct || 0);
+    if (dist < minDistance) {
+      minDistance = dist;
+      atmStrike = row.strike;
+    }
+  }
+
+  // 2. Scale OI relative to peak in snapshot
   let maxCEOI = 1, maxPEOI = 1;
   for (const row of chainData) {
     if ((row.CE?.oi || 0) > maxCEOI) maxCEOI = row.CE.oi;
     if ((row.PE?.oi || 0) > maxPEOI) maxPEOI = row.PE.oi;
   }
 
-  // Format OI compactly: 1,23,456 → 1.2L
   const fmtOI = v => {
     if (!v) return '—';
     if (v >= 1e5) return `${(v / 1e5).toFixed(1)}L`;
@@ -274,33 +284,29 @@ function updateChain(chainData) {
   body.innerHTML = chainData.map(row => {
     const ce = row.CE || {};
     const pe = row.PE || {};
-    // ATM = closest strike to spot (distancePct near 0)
-    const isATM = Math.abs(row.distancePct || 0) < 0.3;
+    const isATM = row.strike === atmStrike;
     const ceItm = ce.moneyness === 'ITM';
     const peItm = pe.moneyness === 'ITM';
 
-    // OI bar widths as % of max (clamp to 2–100)
-    const cePct = ce.oi ? Math.max(2, Math.round(ce.oi / maxCEOI * 100)) : 0;
-    const pePct = pe.oi ? Math.max(2, Math.round(pe.oi / maxPEOI * 100)) : 0;
-
-    // CE bar grows from right edge (near strike) leftward — green
-    const ceBarBg = cePct
-      ? `background:linear-gradient(to left,rgba(16,185,129,.22) ${cePct}%,transparent ${cePct}%)`
-      : '';
-    // PE bar grows from left edge (near strike) rightward — red
-    const peBarBg = pePct
-      ? `background:linear-gradient(to right,rgba(239,68,68,.22) ${pePct}%,transparent ${pePct}%)`
-      : '';
+    // OI bar widths as % of max
+    const cePct = ce.oi ? Math.min(100, (ce.oi / maxCEOI) * 100) : 0;
+    const pePct = pe.oi ? Math.min(100, (pe.oi / maxPEOI) * 100) : 0;
 
     return `
       <tr class="${isATM ? 'atm-row' : ''}">
-        <td class="oi-ce-cell${ceItm ? ' itm' : ''}" style="${ceBarBg}">${fmtOI(ce.oi)}</td>
+        <td class="oi-ce-cell ${ceItm ? 'itm' : ''}">
+          <div class="oi-bar ce-bar" style="width:${cePct}%"></div>
+          <span class="oi-val">${fmtOI(ce.oi)}</span>
+        </td>
         <td class="${ceItm ? 'itm' : ''}">${ce.iv || '—'}</td>
-        <td class="${ceItm ? 'itm' : ''}" style="color:${ce.price > 0 ? '#e2e8f0' : '#64748b'}">${ce.price || '—'}</td>
-        <td class="strike-col">${row.strike}</td>
-        <td class="${peItm ? 'itm' : ''}" style="color:${pe.price > 0 ? '#e2e8f0' : '#64748b'}">${pe.price || '—'}</td>
+        <td class="ltp-cell ${ceItm ? 'itm' : ''}">${ce.price || '—'}</td>
+        <td class="strike-col ${isATM ? 'atm' : ''}">${row.strike}</td>
+        <td class="ltp-cell ${peItm ? 'itm' : ''}">${pe.price || '—'}</td>
         <td class="${peItm ? 'itm' : ''}">${pe.iv || '—'}</td>
-        <td class="oi-pe-cell${peItm ? ' itm' : ''}" style="${peBarBg}">${fmtOI(pe.oi)}</td>
+        <td class="oi-pe-cell ${peItm ? 'itm' : ''}">
+          <div class="oi-bar pe-bar" style="width:${pePct}%"></div>
+          <span class="oi-val">${fmtOI(pe.oi)}</span>
+        </td>
       </tr>`;
   }).join('');
 }

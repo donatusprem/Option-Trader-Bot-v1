@@ -444,29 +444,28 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-secondary);
 }
 
-/* ─── DASHBOARD GRID ─────────────────────────────────────────────────────── */
+/* ─── DASHBOARD GRID (ANALYSIS-FIRST LAYOUT) ────────────────────────── */
 
 .dashboard-grid {
   display: grid;
-  grid-template-columns: 320px 1fr 340px;
-  grid-template-rows: 220px 220px 1fr;
+  grid-template-columns: 1fr 390px;
+  grid-template-rows: minmax(500px, 1fr) auto auto;
   grid-template-areas:
-    "signal    chart     chain"
-    "trade     chart     chain"
-    "risk      positions log";
+    "chart     chain"
+    "positions sidebar"
+    "logs      logs";
   gap: 16px;
   padding: 16px 20px 20px;
   height: calc(100vh - 65px);
   overflow: hidden;
 }
 
-.chart-panel  { grid-area: chart; }
-.signal-panel { grid-area: signal; }
-.trade-panel  { grid-area: trade; }
-.risk-panel   { grid-area: risk; }
-.chain-panel  { grid-area: chain; }
-.log-panel    { grid-area: log; }
+/* Area Assignment */
+.chart-panel     { grid-area: chart; }
+.chain-panel     { grid-area: chain; }
 .positions-panel { grid-area: positions; }
+.ops-sidebar     { grid-area: sidebar; display: flex; flex-direction: column; gap: 16px; }
+.log-panel       { grid-area: logs; overflow: hidden; }
 
 /* ─── PANELS ─────────────────────────────────────────────────────────────── */
 
@@ -785,79 +784,115 @@ input[type="range"]::-webkit-slider-thumb {
   color: var(--text-muted);
 }
 
-/* ─── CHAIN TABLE ────────────────────────────────────────────────────────── */
+/* ─── CHAIN TABLE (KITE-STYLE OVERHAUL) ────────────────────────── */
 
 .chain-table-wrap {
   flex: 1;
   overflow-y: auto;
+  border-radius: var(--radius-sm);
+  background: var(--bg-card);
 }
 
 .chain-table {
   width: 100%;
   border-collapse: collapse;
-  font-size: 12px;
+  font-size: 11px;
 }
 
 .chain-table thead {
   position: sticky;
   top: 0;
-  background: var(--bg-card);
-  z-index: 1;
+  background: #0f172a;
+  z-index: 10;
+  box-shadow: 0 1px 0 var(--border);
 }
 
 .chain-table th {
   font-size: 10px;
   font-weight: 700;
-  letter-spacing: 1px;
   color: var(--text-muted);
   text-transform: uppercase;
-  padding: 10px 8px;
+  padding: 12px 6px;
   text-align: center;
-  border-bottom: 1px solid var(--border);
 }
 
 .chain-table td {
   font-family: var(--font-mono);
-  font-size: 11px;
-  padding: 7px 8px;
+  padding: 8px 10px;
   text-align: center;
   border-bottom: 1px solid rgba(255,255,255,0.03);
-  transition: background 0.15s;
+  position: relative;
+}
+
+/* ITM Background - Kite Style subtle gold */
+.chain-table td.itm {
+  background: rgba(245, 158, 11, 0.04);
+}
+
+/* Strike Center Column */
+.strike-col {
+  background: #0f172a !important;
+  color: var(--text-secondary);
+  font-weight: 700 !important;
+  font-size: 12px !important;
+  border-left: 1px solid var(--border);
+  border-right: 1px solid var(--border);
+  min-width: 80px;
+}
+
+/* ATM Spotlight - Single Strike */
+.strike-col.atm {
+  background: rgba(6, 182, 212, 0.15) !important;
+  color: var(--accent-cyan) !important;
+  box-shadow: inset 0 0 10px rgba(6, 182, 212, 0.2);
+}
+
+/* LTP Styling */
+.ltp-cell {
+  font-weight: 600;
+  color: #e2e8f0;
+}
+
+/* OI Bar Logic - Growing from Center (Strike) outwards */
+.oi-ce-cell, .oi-pe-cell {
+  min-width: 110px;
+  position: relative;
+}
+
+.oi-ce-cell { text-align: right !important; }
+.oi-pe-cell { text-align: left !important; }
+
+.oi-bar {
+  position: absolute;
+  top: 25%;
+  height: 50%;
+  z-index: 1;
+  border-radius: 2px;
+  pointer-events: none;
+}
+
+/* CE OI - Red/Magenta (growing left from strike) */
+.ce-bar {
+  right: 0;
+  background: rgba(244, 63, 94, 0.25);
+  border-right: 2px solid rgba(244, 63, 94, 0.5);
+}
+
+/* PE OI - Green (growing right from strike) */
+.pe-bar {
+  left: 0;
+  background: rgba(16, 185, 129, 0.25);
+  border-left: 2px solid rgba(16, 185, 129, 0.5);
+}
+
+.oi-val {
+  position: relative;
+  z-index: 2;
+  font-weight: 500;
 }
 
 .chain-table tr:hover td {
-  background: rgba(255,255,255,0.03);
-}
-
-.strike-col {
-  font-weight: 700 !important;
-  color: var(--accent-cyan) !important;
-  background: rgba(6, 182, 212, 0.05);
-}
-
-.chain-table td.strike-col {
-  font-size: 12px;
-  font-weight: 700;
-  color: var(--accent-cyan);
-  background: rgba(6, 182, 212, 0.05);
-}
-
-.chain-table td.itm {
-  background: rgba(59, 130, 246, 0.05);
-}
-
-/* ATM row — spot strike highlight */
-.chain-table tr.atm-row td {
-  background-color: rgba(6,182,212,0.07) !important;
-}
-.chain-table tr.atm-row td.itm {
-  background-color: rgba(59,130,246,0.08) !important;
-}
-.chain-table tr.atm-row td.strike-col {
-  background: rgba(6,182,212,0.18) !important;
-  color: #fff !important;
-  font-size: 12px;
-  box-shadow: inset 0 0 0 1px rgba(6,182,212,0.45);
+  background: rgba(255,255,255,0.05) !important;
 }
 .chain-table tr.atm-row {
   outline: 1px solid rgba(6,182,212,0.25);
