@@ -267,6 +267,29 @@ export class OptionsChainBuilder {
     }
     return maxPainStrike;
   }
+
+  /** Identify major support and resistance zones from OI clusters */
+  getSupportResistance() {
+    const arr = this.getChainArray();
+    if (arr.length === 0) return null;
+
+    const resistance = arr
+      .map(s => ({ strike: s.strike, oi: s.CE?.oi || 0 }))
+      .sort((a, b) => b.oi - a.oi)
+      .slice(0, 3);
+
+    const support = arr
+      .map(s => ({ strike: s.strike, oi: s.PE?.oi || 0 }))
+      .sort((a, b) => b.oi - a.oi)
+      .slice(0, 3);
+
+    return {
+      resistance: resistance[0], // Main wall
+      support: support[0],       // Main floor
+      resistanceZones: resistance,
+      supportZones: support
+    };
+  }
 }
 
 export default OptionsChainBuilder;

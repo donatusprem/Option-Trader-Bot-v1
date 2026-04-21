@@ -20,7 +20,15 @@ export class RiskManager {
     this.haltReason = null;
     this.cooldownUntil = null;
     this.tradeLog = [];
-    this.startingCapital = 8777; // TODO: dynamic
+    this.startingCapital = 12000; // Updated to match user's default
+  }
+
+  /** Calculate current free margin (Total - Deployed) */
+  getAvailableMargin() {
+    const deployed = this.openPositions.reduce((s, p) => s + p.cost, 0);
+    // Realized equity = Starting + Daily PnL
+    const totalEquity = this.startingCapital + this.dailyPnL;
+    return Math.max(0, totalEquity - deployed);
   }
 
   /**

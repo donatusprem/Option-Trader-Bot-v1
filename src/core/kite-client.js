@@ -153,6 +153,22 @@ export class KiteClient {
     );
   }
 
+  async getInstrumentsCsv(exchange = null) {
+    const endpoint = exchange ? `/instruments/${exchange}` : '/instruments';
+    const res = await fetch(`${KITE_BASE}${endpoint}`, {
+      headers: {
+        'X-Kite-Version': '3',
+        'Authorization': `token ${this.apiKey}:${this.accessToken}`
+      }
+    });
+
+    const text = await res.text();
+    if (!res.ok) {
+      throw new Error(`Kite instruments fetch failed: ${text}`);
+    }
+    return text;
+  }
+
   // ─── Instruments ───────────────────────────────────────────────────────────
 
   async searchInstruments(query, exchange = 'NFO') {

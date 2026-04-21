@@ -1,7 +1,13 @@
 node_modules/
-data/historical/
-data/trades/
-data/backtest-results/
-*.log
+.env
+.env.example
+.DS_Store
+.vscode/
 
+data/
+logs/
+temp/
+coverage/
+
+*.log
 data/.kite-token

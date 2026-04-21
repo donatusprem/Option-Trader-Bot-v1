@@ -1,0 +1,11 @@
+node_modules
+npm-debug.log
+.DS_Store
+.git
+.env
+Dockerfile
+docker-compose.yml
+dashboard/node_modules
+logs/*.log
+temp/
+tests/

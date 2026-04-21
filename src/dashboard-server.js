@@ -102,6 +102,18 @@ export function startDashboard(system) {
     }
   });
 
+  app.post('/api/trade/liquidate', async (req, res) => {
+    try {
+      const { tradeId } = req.body || {};
+      if (!tradeId) return res.status(400).json({ error: 'Missing tradeId' });
+      const result = await system.liquidateTrade(tradeId);
+      res.json(result);
+    } catch (e) {
+      log.error('Liquidation failed', { error: e.message });
+      res.status(500).json({ error: e.message });
+    }
+  });
+
   // Close/exit a trade (for simulation)
   app.post('/api/trade/exit', async (req, res) => {
     try {

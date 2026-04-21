@@ -3,6 +3,7 @@
  */
 
 const IST_OFFSET = 5.5 * 60 * 60 * 1000; // +5:30 in ms
+export const DAY_MAP = { 'Monday': 1, 'Tuesday': 2, 'Wednesday': 3, 'Thursday': 4, 'Friday': 5 };
 
 /** Get current IST Date */
 export function nowIST() {
@@ -55,38 +56,41 @@ export function isLastHour() {
 }
 
 /**
- * Get the next Tuesday (Nifty weekly expiry day).
- * If today is Tuesday, returns today (if market hasn't closed) or next Tuesday.
+ * Get the next weekly expiry day (defaults to Tuesday per user config).
  * @param {Date} [from] - starting date, defaults to now
+ * @param {number} [targetDayOfWeek] - 1=Mon, 2=Tue, 3=Wed, 4=Thu, 5=Fri
  * @returns {Date}
  */
-export function getNextWeeklyExpiry(from = null) {
+export function getNextWeeklyExpiry(from = null, targetDayOfWeek = 2) {
   const d = from ? new Date(from) : nowIST();
-  const day = d.getDay();
-  const daysUntilTuesday = (2 - day + 7) % 7 || 7;
+  const day = d.getDay(); // Sun=0, Mon=1, Tue=2, Wed=3, Thu=4, Fri=5, Sat=6
+  
+  const daysUntilTarget = (targetDayOfWeek - day + 7) % 7 || 7;
 
-  // If it's Tuesday and market is still open, this is the expiry
-  if (day === 2) {
+  // If it's the target day and market hasn't closed, this is today's expiry
+  if (day === targetDayOfWeek) {
     const timeMinutes = d.getHours() * 60 + d.getMinutes();
     if (timeMinutes <= 15 * 60 + 30) {
       return new Date(d.getFullYear(), d.getMonth(), d.getDate());
     }
+    // If market closed, next expiry is in 7 days
+    const nextWeek = new Date(d);
+    nextWeek.setDate(d.getDate() + 7);
+    return new Date(nextWeek.getFullYear(), nextWeek.getMonth(), nextWeek.getDate());
   }
 
   const expiry = new Date(d);
-  expiry.setDate(d.getDate() + (day === 2 ? 7 : daysUntilTuesday));
+  expiry.setDate(d.getDate() + daysUntilTarget);
   return new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate());
 }
 
 /**
- * Get the last Tuesday of a given month (monthly expiry).
- * @param {number} year
- * @param {number} month - 0-indexed
+ * Get the monthly expiry (last target day of the month).
  */
-export function getMonthlyExpiry(year, month) {
+export function getMonthlyExpiry(year, month, targetDayOfWeek = 2) {
   const lastDay = new Date(year, month + 1, 0);
   const day = lastDay.getDay();
-  const diff = (day - 2 + 7) % 7; // days back to last Tuesday
+  const diff = (day - targetDayOfWeek + 7) % 7; 
   lastDay.setDate(lastDay.getDate() - diff);
   return lastDay;
 }

@@ -3,24 +3,24 @@
     "enabled": true,
     "description": "Naked call/put buying based on technical signals",
     "entryRules": {
-      "minSignalScore": 7,
-      "requiredConfirmations": 3,
-      "minVolumeMultiple": 1.2,
-      "avoidExpiryDay": true,
-      "avoidFirstHour": true,
+      "minSignalScore": 4,
+      "requiredConfirmations": 2,
+      "minVolumeMultiple": 0.9,
+      "avoidExpiryDay": false,
+      "avoidFirstHour": false,
       "avoidLastHour": false
     },
     "strikeSelection": {
-      "mode": "OTM",
-      "otmOffset": 1,
+      "mode": "ITM",
+      "otmOffset": 3,
       "minOI": 100000,
-      "maxIVPercentile": 80,
-      "preferredDTE": { "min": 2, "max": 7 }
+      "maxIVPercentile": 90,
+      "preferredDTE": { "min": 0, "max": 7 }
     },
     "exitRules": {
-      "targetProfitPct": 60,
-      "stopLossPct": 40,
-      "trailingStopPct": 25,
+      "targetProfitPct": 200,
+      "stopLossPct": 20,
+      "trailingStopPct": 15,
       "timeDecayExitDTE": 1,
       "forceExitOnExpiryDay": true
     },
@@ -31,7 +31,8 @@
       "ema": { "fast": 9, "medium": 21, "slow": 50 },
       "atr": { "period": 14 },
       "vwap": { "enabled": true },
-      "supertrend": { "period": 10, "multiplier": 3 }
+      "supertrend": { "period": 10, "multiplier": 3 },
+      "adx": { "period": 14, "threshold": 12 }
     }
   },
   "debitSpread": {

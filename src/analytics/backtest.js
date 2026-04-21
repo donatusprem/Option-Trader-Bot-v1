@@ -10,8 +10,9 @@
  */
 
 import { bsmPrice, historicalVolatility } from '../utils/math.js';
-import { getNextWeeklyExpiry }             from '../utils/date-utils.js';
+import { getNextWeeklyExpiry, DAY_MAP }      from '../utils/date-utils.js';
 import SignalGenerator                     from './signals.js';
+import TechnicalIndicators                 from './indicators.js';
 import { createLogger }                    from '../utils/logger.js';
 
 const log        = createLogger('Backtest');
@@ -43,9 +44,12 @@ export class BacktestEngine {
       strikeMode           = 'OTM',   // 'ATM' | 'OTM' | 'ITM'
       capital              = 12000,
       positionPct          = 15,      // % of capital per trade
+      maxLots              = 1,
       assumedIV            = 0,       // 0 = auto from rolling hist-vol
       avoidFirstHour       = true,
       avoidLastHour        = true,
+      maxVwapDist          = 0.4,
+      adxThreshold         = 22,
       // Indicator param overrides
       supertrendPeriod     = 10,
       supertrendMultiplier = 3,
@@ -56,7 +60,10 @@ export class BacktestEngine {
       macdFast             = 12,
       macdSlow             = 26,
       macdSignal           = 9,
+      weeklyExpiry         = 'Tuesday'
     } = p;
+
+    const targetDayNum = DAY_MAP[weeklyExpiry] || 4;
 
     // ── Build custom indicator params so the UI overrides take effect ──────
     const indicatorParams = {
@@ -67,6 +74,7 @@ export class BacktestEngine {
       atr:        { period: 14 },
       vwap:       { enabled: true },
       supertrend: { period: supertrendPeriod, multiplier: supertrendMultiplier },
+      adx:        { period: 14, threshold: adxThreshold },
     };
 
     // ── Fetch candles with warmup buffer ───────────────────────────────────
@@ -106,15 +114,30 @@ export class BacktestEngine {
       // ── 1. Check open position exit on this bar ─────────────────────────
       if (openTrade) {
         const t      = openTrade;
+        const barDt  = new Date(bar.date);
+        const hour   = barDt.getHours();
+        const min    = barDt.getMinutes();
+        const timeVal = hour * 100 + min;
+
         const expiry = new Date(t.expiry);
-        const barDt  = new Date(barDate);
-        const dteNow = Math.max(0, (expiry - barDt) / 864e5); // calendar days
+        const dteNow = Math.max(0, (expiry - barDt) / 864e5);
         const T      = dteNow / 365;
         const type   = t.optionType;
         const strike = t.strike;
         const iv     = t.iv;
 
-        // Force exit on or after expiry — use intrinsic value
+        // Sniper Rule 1: STRICT Intraday Exit (3:20 PM)
+        if (timeVal >= 1520) {
+          const intrinsic = type === 'CE'
+            ? Math.max(bar.close - strike, 0)
+            : Math.max(strike - bar.close, 0);
+          const exitPrice = Math.max(intrinsic, 0.05);
+          trades.push(this._closeTrade(t, exitPrice, barDate, 'INTRADAY_CUTOFF', i - t._entryIdx));
+          openTrade = null;
+          continue;
+        }
+
+        // Force exit on or after expiry
         if (dteNow <= 0) {
           const intrinsic = type === 'CE'
             ? Math.max(bar.close - strike, 0)
@@ -134,6 +157,34 @@ export class BacktestEngine {
 
         const slPrice  = +(t.entryPrice * (1 - stopLossPct    / 100)).toFixed(2);
         const tpPrice  = +(t.entryPrice * (1 + targetProfitPct / 100)).toFixed(2);
+
+        // Institutional Rule: Hard SL on Spot Level (Pivot Break)
+        if (t.slPriceSpot) {
+          const pivotBroken = type === 'CE' ? bar.low <= t.slPriceSpot : bar.high >= t.slPriceSpot;
+          if (pivotBroken) {
+            const intrinsic = type === 'CE' ? Math.max(bar.close - strike, 0) : Math.max(strike - bar.close, 0);
+            const exitPrice = Math.max(intrinsic, 0.05);
+            trades.push(this._closeTrade(t, exitPrice, barDate, 'SPOT_PIVOT_BREAK', i - t._entryIdx));
+            openTrade = null;
+            continue;
+          }
+        }
+
+
+
+        // Dynamic Trailing SL logic
+        t.peakPrice = Math.max(t.peakPrice || 0, optBest);
+        const unrealizedPnlPct = ((optBest - t.entryPrice) / t.entryPrice) * 100;
+        
+        // If we are up 5% or more, start trailing strictly at 10% from peak
+        if (unrealizedPnlPct > 5) {
+          const trailingSL = +(t.peakPrice * 0.90).toFixed(2);
+          if (optWorst <= trailingSL) {
+             trades.push(this._closeTrade(t, trailingSL, barDate, 'TRAILING_SL', i - t._entryIdx));
+             openTrade = null;
+             continue;
+          }
+        }
 
         if (optWorst <= slPrice) {
           trades.push(this._closeTrade(t, slPrice, barDate, 'STOP_LOSS', i - t._entryIdx));
@@ -167,6 +218,9 @@ export class BacktestEngine {
         ? assumedIV / 100
         : Math.min(0.65, Math.max(0.08, historicalVolatility(closes.slice(-20), 252)));
 
+      // Institutional Context
+      const candles75 = TechnicalIndicators.resample(window, 15);
+
       // Signal
       const context = {
         backtestMode: true,
@@ -174,6 +228,8 @@ export class BacktestEngine {
         threshold:    signalThreshold,
         pcr:          null,    // no historical PCR data
         fiiBias:      null,    // no historical FII data
+        candles75,
+        maxVwapDist
       };
       const sig = SignalGenerator.generate(window, null, context);
 
@@ -185,28 +241,34 @@ export class BacktestEngine {
       const volOk = sig.indicators.volumeRatio
         ? parseFloat(sig.indicators.volumeRatio) >= minVolumeMultiple
         : true;
-      // (don't block on volume — it's a confirmation, not a gate)
+      if (!volOk) continue;
 
-      // Strike
+      // DTE Check
+      const expiry    = getNextWeeklyExpiry(new Date(barDate), targetDayNum);
+      const expiryStr = expiry.toISOString().split('T')[0];
+      const dte       = Math.max(0.5, (expiry - new Date(barDate)) / 864e5);
+      const T         = dte / 365;
+
       const spot      = bar.close;
       const atm       = Math.round(spot / 50) * 50;
       const type      = sig.direction === 'BUY_CALL' ? 'CE' : 'PE';
       let   strike;
       if      (strikeMode === 'ATM') strike = atm;
       else if (strikeMode === 'OTM') strike = type === 'CE' ? atm + otmOffset * 50 : atm - otmOffset * 50;
-      else                           strike = type === 'CE' ? atm - otmOffset * 50 : atm + otmOffset * 50; // ITM
-
-      // DTE to next weekly expiry from this bar's date
-      const expiry    = getNextWeeklyExpiry(new Date(barDate));
-      const expiryStr = expiry.toISOString().split('T')[0];
-      const dte       = Math.max(0.5, (expiry - new Date(barDate)) / 864e5);
-      const T         = dte / 365;
+      else                           strike = type === 'CE' ? atm - otmOffset * 50 : atm + otmOffset * 50;
 
       const entryPrice = bsmPrice(type, spot, strike, T, RISK_FREE, iv);
-      if (!entryPrice || entryPrice < 0.50) continue; // skip near-zero premium
+      if (!entryPrice || entryPrice < 0.50) continue; 
 
-      const maxCapital = capital * (positionPct / 100);
-      const lots       = Math.max(1, Math.min(2, Math.floor(maxCapital / (entryPrice * LOT_SIZE))));
+      const currentEquity = capital + trades.reduce((sum, t) => sum + t.pnl, 0);
+      const costPerLot = entryPrice * LOT_SIZE;
+      
+      if (costPerLot > currentEquity * (positionPct / 100)) continue;
+      if (costPerLot > currentEquity) continue;
+
+      const maxCapital = currentEquity * (positionPct / 100);
+      const lots       = Math.min(maxLots, Math.floor(maxCapital / costPerLot));
+      if (lots < 1) continue;
 
       openTrade = {
         entryDate:  barDate,
@@ -221,6 +283,7 @@ export class BacktestEngine {
         signal:     sig.direction,
         score:      sig.score,
         confirmations: sig.confirmations,
+        slPriceSpot: sig.suggestedSLPrice,
         iv:         +iv.toFixed(4),
         _entryIdx:  i, // internal: for duration calc
       };
@@ -238,7 +301,11 @@ export class BacktestEngine {
     const metrics     = this._computeMetrics(trades, capital);
     const equityCurve = this._buildEquityCurve(trades, capital);
 
-    log.info(`Backtest complete: ${trades.length} trades | PnL: ₹${metrics.totalPnl} | WinRate: ${metrics.winRate}%`);
+    if (trades.length === 0) {
+      log.info(`Backtest complete: 0 trades | ${metrics.message}`);
+    } else {
+      log.info(`Backtest complete: ${trades.length} trades | PnL: ₹${metrics.totalPnl} | WinRate: ${metrics.winRate}%`);
+    }
 
     return {
       trades:       trades.map(t => { const { _entryIdx, ...rest } = t; return rest; }),
@@ -252,9 +319,18 @@ export class BacktestEngine {
   // ─── Helpers ───────────────────────────────────────────────────────────────
 
   _closeTrade(open, exitPrice, exitDate, exitReason, durationBars) {
-    const pnl = +((exitPrice - open.entryPrice) * open.quantity).toFixed(0);
-    const pnlPct = +(((exitPrice - open.entryPrice) / open.entryPrice) * 100).toFixed(1);
-    return { ...open, exitPrice, exitDate, exitReason, pnl, pnlPct, durationBars };
+    const COMMISSION_PER_LOT = 60; // Flat brokerage + taxes per trade
+    const SLIPPAGE_PCT       = 0.5; // Estimated execution slippage on market orders
+
+    // Apply slippage to exitPrice (pessimistic)
+    const effectiveExit = exitPrice * (1 - SLIPPAGE_PCT / 100);
+    
+    // Revenue - Cost - Commission
+    const grossPnl = (effectiveExit - open.entryPrice) * open.quantity;
+    const finalPnl = +(grossPnl - (COMMISSION_PER_LOT * open.lots)).toFixed(0);
+    
+    const pnlPct = +(((effectiveExit - open.entryPrice) / open.entryPrice) * 100).toFixed(1);
+    return { ...open, exitPrice: effectiveExit, exitDate, exitReason, pnl: finalPnl, pnlPct, durationBars };
   }
 
   _dateStr(dateVal) {
@@ -264,17 +340,39 @@ export class BacktestEngine {
   async _fetchCandles(interval, from, to) {
     // For 75-minute, build from 15-minute candles (same as live chart endpoint)
     const fetchInterval = interval === '75minute' ? '15minute' : interval;
-    const result = await this.kite.getHistoricalData(256265, fetchInterval, from, to);
-    if (!result?.candles) return [];
-
-    let candles = result.candles.map(c => ({
-      date: c[0], open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
-    }));
+    
+    // Kite API has limits on how much historical data can be fetched in one call
+    // (e.g. 5minute is usually limited to ~100 days)
+    // We'll chunk the request if needed
+    const start = new Date(from);
+    const end = new Date(to);
+    const allCandles = [];
+    
+    let currentStart = new Date(start);
+    while (currentStart < end) {
+      let currentEnd = new Date(currentStart);
+      currentEnd.setDate(currentEnd.getDate() + 60); // 60 day chunks
+      if (currentEnd > end) currentEnd = end;
+      
+      const fromStr = currentStart.toISOString().split('T')[0] + ' 00:00:00';
+      const toStr = currentEnd.toISOString().split('T')[0] + ' 23:59:59';
+      
+      log.debug(`Fetching chunk: ${fromStr} to ${toStr}`);
+      const result = await this.kite.getHistoricalData(256265, fetchInterval, fromStr, toStr);
+      
+      if (result?.candles) {
+        allCandles.push(...result.candles.map(c => ({
+          date: c[0], open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
+        })));
+      }
+      
+      currentStart.setDate(currentStart.getDate() + 61);
+    }
 
     if (interval === '75minute') {
-      candles = this._aggregate75min(candles);
+      return this._aggregate75min(allCandles);
     }
-    return candles;
+    return allCandles;
   }
 
   _aggregate75min(candles) {

@@ -53,20 +53,20 @@ export class SignalGenerator {
     const signals    = [];
     let   totalScore = 0;
 
-    // ─── 1. Supertrend (Primary — ±2, bonus +1 on fresh flip) ───────────
+    // ─── 1. Supertrend (Primary — ±4, bonus +2 on fresh flip) ───────────
     const st = indicators.supertrend;
     if (st) {
-      const base  = st.trend === 'UP' ? 2 : -2;
-      const bonus = st.flipped ? (base > 0 ? 1 : -1) : 0; // fresh reversal = stronger
+      const base  = st.trend === 'UP' ? 4 : -4;
+      const bonus = st.flipped ? (base > 0 ? 2 : -2) : 0; // fresh reversal = stronger
       const score = base + bonus;
       const label = st.flipped ? `${st.trend} ⚡FLIP` : st.trend;
       signals.push({
         name:      'Supertrend',
         value:     label,
         direction: st.trend === 'UP' ? 'BULLISH' : 'BEARISH',
-        score,
+        score:     Math.abs(score),
         reason:    st.flipped
-          ? `Supertrend just flipped ${st.trend} — high-conviction reversal`
+          ? `Supertrend just flipped ${st.trend} — high-conviction trend pulse`
           : `Supertrend ${st.trend} (support: ${st.value})`
       });
       totalScore += score;
@@ -128,8 +128,6 @@ export class SignalGenerator {
     }
 
     // ─── 4. RSI — Momentum Mode (NOT reversal) ───────────────────────────
-    // RSI > 55 means bullish momentum is strong. RSI < 45 = bearish momentum.
-    // We do NOT buy calls on oversold (that's catching a falling knife).
     const rsi = indicators.rsi;
     if (rsi !== null) {
       if (rsi > 65) {
@@ -150,8 +148,6 @@ export class SignalGenerator {
     }
 
     // ─── 5. MACD — Crossover + Zone (noise-filtered) ────────────────────
-    // Only score on actual crossovers (high conviction) or clear zone position.
-    // Histogram divergence alone is too noisy on daily/75min candles.
     const macd = indicators.macd;
     if (macd) {
       if (macd.crossover) {
@@ -207,8 +203,6 @@ export class SignalGenerator {
     }
 
     // ─── 8. PCR — Options Sentiment Proxy (±1) ──────────────────────────
-    // High PCR (>1.2): retail fear / hedging → contrarian bullish (smart money accumulates)
-    // Low PCR (<0.8):  retail euphoria / call buying → contrarian bearish
     const pcr = context.pcr;
     if (pcr !== undefined && pcr !== null) {
       const pcrNum = Number(pcr);
@@ -223,25 +217,94 @@ export class SignalGenerator {
       }
     }
 
-    // ─── 9. Volume Confirmation (±1) ────────────────────────────────────
+    // ─── 9. Volume Confirmation (±2 — HIGHER PRIORITY) ──────────────────
     if (indicators.volumeRatio > cfg.entryRules.minVolumeMultiple) {
-      const volScore = totalScore > 0 ? 1 : totalScore < 0 ? -1 : 0;
+      const volScore = totalScore > 0 ? 2 : totalScore < 0 ? -2 : 0;
       if (volScore !== 0) {
         signals.push({
           name:      'Volume',
           value:     `${indicators.volumeRatio.toFixed(1)}x`,
           direction: volScore > 0 ? 'BULLISH' : 'BEARISH',
-          score:     volScore,
-          reason:    `Volume ${indicators.volumeRatio.toFixed(1)}x avg — confirms the move`
+          score:     Math.abs(volScore),
+          reason:    `Volume ${indicators.volumeRatio.toFixed(1)}x avg — high-conviction confirmation surge`
         });
         totalScore += volScore;
       }
     }
 
+    // ─── 10. OI Wall Awareness (Resistance/Support) ────────────────────
+    const suppRes = context.suppRes;
+    if (suppRes && suppRes.resistance && suppRes.support) {
+      const distToRes = suppRes.resistance.strike - spot;
+      const distToSupp = spot - suppRes.support.strike;
+
+      // Penalize buying CALLs into a heavy resistance wall
+      if (totalScore > 0 && distToRes > 0 && distToRes < 40) {
+        signals.push({ name: 'OI Wall', value: `R:${suppRes.resistance.strike}`, direction: 'BEARISH', score: -2, reason: `Approaching major Call Writing wall at ${suppRes.resistance.strike} (Dist: ${distToRes.toFixed(0)})` });
+        totalScore -= 2;
+      }
+      // Penalize buying PUTs into a heavy support floor
+      if (totalScore < 0 && distToSupp > 0 && distToSupp < 40) {
+        signals.push({ name: 'OI Wall', value: `S:${suppRes.support.strike}`, direction: 'BULLISH', score: 2, reason: `Approaching major Put Writing floor at ${suppRes.support.strike} (Dist: ${distToSupp.toFixed(0)})` });
+        totalScore += 2;
+      }
+      
+      // Bonus for actual breakout/breakdown
+      if (totalScore > 3 && spot > (suppRes.resistance.strike + 10)) {
+        signals.push({ name: 'Breakout', value: 'CE WALL', direction: 'BULLISH', score: 1, reason: `Confirmed breakout above ${suppRes.resistance.strike} resistance` });
+        totalScore += 1;
+      }
+    }
+
+    // ─── 11. Anti-Trap Layered Verification (Cross-Checks) ────────────────
+    
+    // Trap A: Low Volume Breakout (The "Manipulation" Trap)
+    if (Math.abs(totalScore) > 3 && (indicators.volumeRatio || 0) < 0.8) {
+        signals.push({ name: 'Trap Check', value: 'LOW_VOL', direction: 'NEUTRAL', score: -3, reason: `Momentum lacks volume support (${indicators.volumeRatio}) — Possible Fakeout` });
+        totalScore += (totalScore > 0 ? -3 : 3);
+    }
+
+    // Trap B: RSI Divergence (The "Exhaustion" Trap)
+    if (candles.length > 5) {
+        const prevPrice = candles[candles.length - 6].close;
+        const prevRsi   = indicators.rsi_prev || 50; // Assume we passed rsi_prev from computeAll
+        
+        const priceRising = spot > prevPrice;
+        const rsiFalling  = (indicators.rsi || 0) < prevRsi;
+        const rsiRising   = (indicators.rsi || 0) > prevRsi;
+        const priceFalling = spot < prevPrice;
+
+        if (totalScore > 3 && priceRising && rsiFalling) {
+            signals.push({ name: 'Trap Check', value: 'DIV_BEAR', direction: 'BEARISH', score: -4, reason: 'Bearish RSI Divergence — Exhaustion detected' });
+            totalScore -= 4;
+        } else if (totalScore < -3 && priceFalling && rsiRising) {
+            signals.push({ name: 'Trap Check', value: 'DIV_BULL', direction: 'BULLISH', score: 4, reason: 'Bullish RSI Divergence — Fake breakdown' });
+            totalScore += 4;
+        }
+    }
+
     // ─── Compile Result ──────────────────────────────────────────────────
-    const absScore   = Math.abs(totalScore);
-    const threshold  = context.threshold || cfg.entryRules.minSignalScore;
-    const direction  = totalScore >=  threshold ? 'BUY_CALL'
+    let threshold  = context.threshold || cfg.entryRules.minSignalScore;
+    
+    // VIX Adaptation (Institutional Rule)
+    if (vix) {
+      if (vix < 14) {
+        threshold += 1; // Slight tightening in complacent markets
+      } else if (vix > 24) {
+        threshold += 2; // High conviction needed for wild swings
+      }
+    }
+
+    // ─── Trap C: Institution Neutralization (Veto Repair) ───────────
+    // If volume is high (>1.3x), we ignore macro divergence penalties
+    const volumeRatio = context.volumeRatio || (indicators.volumeRatio || 1.0);
+    if (Math.abs(totalScore) > 3 && volumeRatio > 1.3) {
+        signals.push({ name: 'Volume Force', value: 'INSTITUTIONAL', direction: 'NEUTRAL', score: 2, reason: `High Volume (${volumeRatio.toFixed(2)}x) overrides macro doubt — Follow the Big Money.` });
+        totalScore += (totalScore > 0 ? 2 : -2);
+    }
+
+    const absScore = Math.abs(totalScore);
+    let direction  = totalScore >=  threshold ? 'BUY_CALL'
                      : totalScore <= -threshold ? 'BUY_PUT'
                      : 'NEUTRAL';
 
@@ -250,8 +313,45 @@ export class SignalGenerator {
     const confirmations  = direction === 'BUY_CALL' ? bullishCount
                          : direction === 'BUY_PUT'  ? bearishCount : 0;
 
-    // Time filters — skipped in backtest mode (engine handles per-bar time checks)
-    let timeFilter = null;
+    // ─── Institutional Filters ───────────────────────────────────────────
+    let filterReason = null;
+
+    // 1. 75-Minute Trend Filter
+    if (direction !== 'NEUTRAL' && context.candles75?.length >= 50) {
+      const ema75 = TechnicalIndicators.computeAll(context.candles75, params)?.ema;
+      if (ema75 && ema75.fast && ema75.medium) {
+        const trend75 = ema75.fast > ema75.medium ? 'BULLISH' : 'BEARISH';
+        if ((direction === 'BUY_CALL' && trend75 !== 'BULLISH') || 
+            (direction === 'BUY_PUT' && trend75 !== 'BEARISH')) {
+          filterReason = `75m Trend mismatch (${trend75}) — Institutional Anchor Filter`;
+          direction = 'NEUTRAL';
+        }
+      }
+    }
+
+    // 2. VWAP Proximity (Avoid Buying the Peak)
+    if (direction !== 'NEUTRAL' && indicators.vwap) {
+      const vwapDist = Math.abs(indicators.vwap.pctFromVWAP);
+      const maxDist  = context.maxVwapDist || 0.6;
+      if (vwapDist > maxDist) {
+        filterReason = `Overextended from VWAP (${vwapDist.toFixed(2)}% > ${maxDist}%) — Reversion Risk`;
+        direction = 'NEUTRAL';
+      }
+    }
+
+    // 3. ADX Choppiness Filter
+    if (direction !== 'NEUTRAL' && indicators.adx !== null) {
+      const adxThreshold = 20; 
+      const isVolumeForce = (context.volumeRatio || 1.0) >= 1.3;
+
+      if (indicators.adx < adxThreshold && !isVolumeForce) {
+        filterReason = `Market too choppy (ADX: ${indicators.adx.toFixed(1)} < ${adxThreshold}) and no Volume Force`;
+        direction = 'NEUTRAL';
+      }
+    }
+
+    // Time filters
+    let timeFilter = filterReason;
     if (!context.backtestMode) {
       if (cfg.entryRules.avoidFirstHour && isFirstHour()) {
         timeFilter = 'Avoiding first hour of trading';
@@ -261,16 +361,27 @@ export class SignalGenerator {
       }
     }
 
-    const MAX_SCORE = 17; // theoretical max: Supertrend±3 + EMA±2 + VWAP±2 + RSI±2 + MACD±2 + Pattern±2 + FII±2 + PCR±1 + Vol±1
+    const MAX_SCORE = 17;
     const confidence = Math.min(100, (absScore / MAX_SCORE) * 100);
+
+    // ─── Pivot Points (SL Targets) ──────────────────────────────────
+    const pivots = TechnicalIndicators.findPivots(candles);
+    let slSuggest = null;
+    if (direction === 'BUY_CALL' && pivots?.pivotLow) {
+      slSuggest = pivots.pivotLow - (spot * 0.0005); // slight buffer below pivot
+    } else if (direction === 'BUY_PUT' && pivots?.pivotHigh) {
+      slSuggest = pivots.pivotHigh + (spot * 0.0005); // slight buffer above pivot
+    }
 
     return {
       direction,
       score: totalScore,
       absScore,
+      threshold,
       confidence:    confidence.toFixed(0),
       confirmations,
       signals,
+      suggestedSLPrice: slSuggest,
       indicators: {
         rsi:         indicators.rsi?.toFixed(1),
         macd:        indicators.macd?.histogram?.toFixed(2),
@@ -279,6 +390,7 @@ export class SignalGenerator {
         vwap:        indicators.vwap?.vwap,
         vwapPct:     indicators.vwap?.pctFromVWAP?.toFixed(3),
         atr:         indicators.atr?.toFixed(1),
+        adx:         indicators.adx?.toFixed(1),
         pattern:     indicators.candlePattern?.pattern,
         volumeRatio: indicators.volumeRatio?.toFixed(1)
       },

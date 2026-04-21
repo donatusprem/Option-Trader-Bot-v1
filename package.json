@@ -8,9 +8,11 @@
     "start": "node src/index.js",
     "dashboard": "node src/dashboard-server.js",
     "dev": "node --watch src/index.js",
-    "backtest": "node src/backtest.js",
+    "backtest": "node scripts/run-backtest.js",
     "download-history": "node scripts/download-history.js",
-    "test": "node --test tests/"
+    "collect:daily": "node scripts/download-history.js",
+    "backtest-real": "node scripts/backtest-real-pack.js",
+    "test": "node --test \"tests/*.test.js\""
   },
   "dependencies": {
     "axios": "^1.15.0",

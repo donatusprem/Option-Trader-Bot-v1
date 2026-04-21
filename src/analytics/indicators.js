@@ -26,17 +26,18 @@ export class TechnicalIndicators {
     const volumes = candles.map(c => c.volume);
 
     const result = {
-      rsi: this.RSI(closes, params.rsi.period),
-      macd: this.MACD(closes, params.macd.fast, params.macd.slow, params.macd.signal),
-      bollinger: this.BollingerBands(closes, params.bollinger.period, params.bollinger.stdDev),
-      ema: {
+      rsi: params.rsi ? this.RSI(closes, params.rsi.period) : null,
+      macd: params.macd ? this.MACD(closes, params.macd.fast, params.macd.slow, params.macd.signal) : null,
+      bollinger: params.bollinger ? this.BollingerBands(closes, params.bollinger.period, params.bollinger.stdDev) : null,
+      ema: params.ema ? {
         fast: this.EMA(closes, params.ema.fast),
         medium: this.EMA(closes, params.ema.medium),
         slow: this.EMA(closes, params.ema.slow)
-      },
-      atr: this.ATR(highs, lows, closes, params.atr.period),
-      supertrend: this.Supertrend(highs, lows, closes, params.supertrend.period, params.supertrend.multiplier),
-      vwap: this.VWAP(candles),
+      } : null,
+      atr: params.atr ? this.ATR(highs, lows, closes, params.atr.period) : null,
+      adx: params.adx ? this.ADX(highs, lows, closes, params.adx.period) : null,
+      supertrend: params.supertrend ? this.Supertrend(highs, lows, closes, params.supertrend.period, params.supertrend.multiplier) : null,
+      vwap: params.vwap?.enabled ? this.VWAP(candles) : null,
       candlePattern: this.CandlePattern(candles),
       volumeAvg: this.SMA(volumes, 20),
       currentVolume: volumes[volumes.length - 1],
@@ -45,37 +46,82 @@ export class TechnicalIndicators {
       timestamp: candles[candles.length - 1].date
     };
 
-    result.volumeRatio = result.volumeAvg > 0
-      ? result.currentVolume / result.volumeAvg
-      : 0;
+    const rsis = params.rsi ? this.RSISeries(closes, params.rsi.period) : [];
+    
+    result.rsi = rsis[rsis.length - 1] || null;
+    result.rsi_prev = rsis[rsis.length - 6] || null; // Compare against 5 bars ago for divergence
 
+    result.volumeRatio = (result.volumeAvg > 0 && result.currentVolume > 0)
+      ? result.currentVolume / result.volumeAvg
+      : 1.0; // Default to neutral if volume is missing (e.g. Spot Indices)
+    
     return result;
+  }
+
+  /**
+   * Resample candles from a smaller timeframe to a larger one.
+   * e.g., 5m -> 75m
+   * @param {Array} candles - source candles
+   * @param {number} multiplier - e.g., 15 for 5m -> 75m
+   */
+  static resample(candles, multiplier) {
+    if (!candles || candles.length < multiplier) return [];
+    
+    const resampled = [];
+    for (let i = 0; i < candles.length; i += multiplier) {
+      const chunk = candles.slice(i, i + multiplier);
+      if (chunk.length === 0) break;
+      
+      const first = chunk[0];
+      const last = chunk[chunk.length - 1];
+      
+      resampled.push({
+        date: first.date,
+        open: first.open,
+        high: Math.max(...chunk.map(c => c.high)),
+        low: Math.min(...chunk.map(c => c.low)),
+        close: last.close,
+        volume: chunk.reduce((sum, c) => sum + (c.volume || 0), 0)
+      });
+    }
+    return resampled;
   }
 
   // ─── RSI ────────────────────────────────────────────────────────────────────
 
   static RSI(closes, period = 14) {
-    if (closes.length < period + 1) return null;
+    const rsis = this.RSISeries(closes, period);
+    return rsis.length > 0 ? rsis[rsis.length - 1] : null;
+  }
 
-    let gainSum = 0, lossSum = 0;
-    for (let i = 1; i <= period; i++) {
-      const change = closes[i] - closes[i - 1];
-      if (change > 0) gainSum += change;
-      else lossSum += Math.abs(change);
+  static RSISeries(closes, period = 14) {
+    if (closes.length < period + 1) return [];
+
+    const gains = [];
+    const losses = [];
+
+    for (let i = 1; i < closes.length; i++) {
+        const diff = closes[i] - closes[i - 1];
+        gains.push(diff > 0 ? diff : 0);
+        losses.push(diff < 0 ? Math.abs(diff) : 0);
     }
 
-    let avgGain = gainSum / period;
-    let avgLoss = lossSum / period;
+    let avgGain = gains.slice(0, period).reduce((a, b) => a + b, 0) / period;
+    let avgLoss = losses.slice(0, period).reduce((a, b) => a + b, 0) / period;
 
-    for (let i = period + 1; i < closes.length; i++) {
-      const change = closes[i] - closes[i - 1];
-      avgGain = (avgGain * (period - 1) + (change > 0 ? change : 0)) / period;
-      avgLoss = (avgLoss * (period - 1) + (change < 0 ? Math.abs(change) : 0)) / period;
+    const rsi = new Array(period).fill(null);
+    
+    let rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+    rsi.push(100 - (100 / (1 + rs)));
+
+    for (let i = period; i < gains.length; i++) {
+        avgGain = (avgGain * (period - 1) + gains[i]) / period;
+        avgLoss = (avgLoss * (period - 1) + losses[i]) / period;
+        rs = avgLoss === 0 ? 100 : avgGain / avgLoss;
+        rsi.push(100 - (100 / (1 + rs)));
     }
 
-    if (avgLoss === 0) return 100;
-    const rs = avgGain / avgLoss;
-    return 100 - (100 / (1 + rs));
+    return rsi;
   }
 
   // ─── MACD ───────────────────────────────────────────────────────────────────
@@ -173,6 +219,62 @@ export class TechnicalIndicators {
       atr = (atr * (period - 1) + trs[i]) / period;
     }
     return atr;
+  }
+
+  // ─── ADX (Average Directional Index) ───────────────────────────────────────
+
+  /**
+   * Average Directional Index — measures trend strength (0-100).
+   * > 25 = trending, < 20 = rangebound/choppy.
+   */
+  static ADX(highs, lows, closes, period = 14) {
+    if (highs.length < period * 2 + 1) return null;
+
+    const n = highs.length;
+    const plusDM = new Array(n).fill(0);
+    const minusDM = new Array(n).fill(0);
+    const tr = new Array(n).fill(0);
+
+    for (let i = 1; i < n; i++) {
+      const upMove = highs[i] - highs[i - 1];
+      const downMove = lows[i - 1] - lows[i];
+
+      if (upMove > downMove && upMove > 0) plusDM[i] = upMove;
+      if (downMove > upMove && downMove > 0) minusDM[i] = downMove;
+
+      tr[i] = Math.max(
+        highs[i] - lows[i],
+        Math.abs(highs[i] - closes[i - 1]),
+        Math.abs(lows[i] - closes[i - 1])
+      );
+    }
+
+    // Wilder's Smoothing
+    const smooth = (data, p) => {
+      const smoothed = new Array(data.length).fill(0);
+      let sum = 0;
+      for (let i = 1; i <= p; i++) sum += data[i];
+      smoothed[p] = sum;
+      for (let i = p + 1; i < data.length; i++) {
+        smoothed[i] = smoothed[i - 1] - (smoothed[i - 1] / p) + data[i];
+      }
+      return smoothed;
+    };
+
+    const sTR = smooth(tr, period);
+    const sPlusDM = smooth(plusDM, period);
+    const sMinusDM = smooth(minusDM, period);
+
+    const dx = new Array(n).fill(0);
+    for (let i = period; i < n; i++) {
+      const plusDI = (sPlusDM[i] / sTR[i]) * 100;
+      const minusDI = (sMinusDM[i] / sTR[i]) * 100;
+      dx[i] = Math.abs(plusDI - minusDI) / (plusDI + minusDI) * 100;
+    }
+
+    let adxSum = 0;
+    for (let i = n - period; i < n; i++) adxSum += dx[i];
+    return adxSum / period;
   }
 
   // ─── Supertrend ─────────────────────────────────────────────────────────────
@@ -363,6 +465,42 @@ export class TechnicalIndicators {
     }
 
     return { pattern: 'NONE', direction: 'NEUTRAL', score: 0 };
+  }
+
+  /**
+   * Find recent swing highs and lows (Pivots).
+   * @param {Array} candles
+   * @param {number} leftBars - bars to left of pivot
+   * @param {number} rightBars - bars to right
+   */
+  static findPivots(candles, leftBars = 2, rightBars = 1) {
+    if (candles.length < leftBars + rightBars + 1) return null;
+    const highs = candles.map(c => c.high);
+    const lows = candles.map(c => c.low);
+    const n = candles.length;
+
+    let pivotHigh = null;
+    let pivotLow = null;
+
+    // Scan backwards for latest high pivot
+    for (let i = n - 1 - rightBars; i >= leftBars; i--) {
+      const val = highs[i];
+      let isPivot = true;
+      for (let l = 1; l <= leftBars; l++) if (highs[i - l] >= val) { isPivot = false; break; }
+      for (let r = 1; r <= rightBars; r++) if (highs[i + r] > val) { isPivot = false; break; }
+      if (isPivot) { pivotHigh = val; break; }
+    }
+
+    // Scan backwards for latest low pivot
+    for (let i = n - 1 - rightBars; i >= leftBars; i--) {
+      const val = lows[i];
+      let isPivot = true;
+      for (let l = 1; l <= leftBars; l++) if (lows[i - l] <= val) { isPivot = false; break; }
+      for (let r = 1; r <= rightBars; r++) if (lows[i + r] < val) { isPivot = false; break; }
+      if (isPivot) { pivotLow = val; break; }
+    }
+
+    return { pivotHigh, pivotLow };
   }
 }
 

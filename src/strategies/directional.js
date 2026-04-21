@@ -5,6 +5,7 @@
 
 import { createLogger } from '../utils/logger.js';
 import SignalGenerator from '../analytics/signals.js';
+import TechnicalIndicators from '../analytics/indicators.js';
 import { fractionalKelly } from '../utils/math.js';
 import { getDTE } from '../utils/date-utils.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
@@ -20,6 +21,7 @@ export class DirectionalStrategy {
     this.marketData = marketData;
     this.lastSignal = null;
     this.tradeHistory = [];
+    this.capital = Number(process.env.PAPER_CAPITAL || 12000);
   }
 
   /**
@@ -32,17 +34,21 @@ export class DirectionalStrategy {
     const adaptations = regime?.adaptations || null;
 
     // Build context for the signal generator
+    const candles75 = TechnicalIndicators.resample(candles, 15); // 15 * 5m = 75m
+
     const context = {
       pcr:       regime?.pcr,
       fiiBias:   regime?.fiiBias,
-      threshold: adaptations?.signalThreshold || cfg.entryRules.minSignalScore
+      threshold: adaptations?.signalThreshold || cfg.entryRules.minSignalScore,
+      candles75,
+      maxVwapDist: 1.0 // hyper-active intraday entry (max 1.0% from VWAP)
     };
 
     // 1. Generate signal
     const signal = SignalGenerator.generate(candles, vix, context);
     this.lastSignal = signal;
 
-    log.info(`Signal: ${signal.direction} | Score: ${signal.score} | Confidence: ${signal.confidence}%`);
+    log.info(`Signal: ${signal.direction} | Score: ${signal.score} | Confidence: ${signal.confidence}% ${signal.timeFilter ? `[Filter: ${signal.timeFilter}]` : ''}`);
 
     // No signal — skip
     if (signal.direction === 'NEUTRAL') {
@@ -82,6 +88,11 @@ export class DirectionalStrategy {
 
     // 4. Position sizing via Kelly Criterion
     const sizing = this._calculatePositionSize(selectedStrike.price);
+    
+    if (!sizing || sizing.lots <= 0) {
+      log.info(`Skipping trade: Insufficient capital for ${selectedStrike.symbol} @ ₹${selectedStrike.price}`);
+      return null;
+    }
 
     // 5. Build trade recommendation
     const trade = {
@@ -146,7 +157,7 @@ export class DirectionalStrategy {
    */
   _calculatePositionSize(premium) {
     // Get available capital
-    const capital = 8777; // TODO: fetch from kite margins dynamically
+    const capital = this.capital;
 
     // Calculate Kelly fraction from trade history
     let winRate = risk.kelly.defaultWinRate;
@@ -177,11 +188,16 @@ export class DirectionalStrategy {
     const cappedFraction = Math.min(kellyFraction, risk.kelly.maxPositionPct / 100);
     const effectiveFraction = Math.max(cappedFraction, risk.kelly.minPositionPct / 100);
 
-    // Calculate lots
+    // Calculate lots (do not force 1 if unaffordable)
     const maxCapitalForTrade = capital * effectiveFraction;
     const costPerLot = premium * 65; // lot size = 65
     const maxLots = Math.floor(maxCapitalForTrade / costPerLot);
-    const lots = Math.max(1, Math.min(maxLots, risk.positionLimits.maxLotsPerTrade));
+    const lots = Math.min(maxLots, risk.positionLimits.maxLotsPerTrade);
+
+    if (lots <= 0) {
+      log.debug('Capital insufficient for even 1 lot at this premium');
+      return { lots: 0, capitalRiskPct: 0, kellyFraction: effectiveFraction };
+    }
 
     const capitalRiskPct = ((lots * costPerLot) / capital * 100);
 
@@ -201,6 +217,13 @@ export class DirectionalStrategy {
   /** Record a completed trade for Kelly recalibration */
   recordTrade(trade) {
     this.tradeHistory.push(trade);
+  }
+
+  /** Keep sizing aligned with current account/margin state. */
+  setCapital(capital) {
+    if (Number.isFinite(capital) && capital > 0) {
+      this.capital = capital;
+    }
   }
 
   /** Get the last generated signal */

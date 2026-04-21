@@ -23,35 +23,35 @@ export class RegimeDetector {
     this.fiiTracker = new FIISentimentTracker();
     this.regimeAdaptations = {
       TRENDING_UP: {
-        signalThreshold: 5,       // lower bar — go with the trend
-        stopLossPct: 35,          // tighter stops in trends
-        targetProfitPct: 80,      // let winners run
+        signalThreshold: 3,       // Extremely aggressive in trends
+        stopLossPct: 35,
+        targetProfitPct: 80,
         preferredOption: 'CE',
-        kellyMultiplier: 0.6      // slightly more aggressive
+        kellyMultiplier: 0.6
       },
       TRENDING_DOWN: {
-        signalThreshold: 5,
+        signalThreshold: 3,
         stopLossPct: 35,
         targetProfitPct: 80,
         preferredOption: 'PE',
         kellyMultiplier: 0.6
       },
       RANGEBOUND: {
-        signalThreshold: 8,       // higher bar — need strong conviction
-        stopLossPct: 30,          // tight stops, mean reversion
-        targetProfitPct: 50,      // take profits quickly
-        preferredOption: null,    // either direction
-        kellyMultiplier: 0.4     // conservative
+        signalThreshold: 4,       // Unlocked for intraday scalping
+        stopLossPct: 30,
+        targetProfitPct: 50,
+        preferredOption: null,
+        kellyMultiplier: 0.4
       },
       HIGH_VOLATILE: {
-        signalThreshold: 9,       // very high bar
-        stopLossPct: 50,          // wider stops to avoid whipsaw
-        targetProfitPct: 100,     // bigger moves possible
+        signalThreshold: 5,       // Conviction needed but still active
+        stopLossPct: 50,
+        targetProfitPct: 100,
         preferredOption: null,
-        kellyMultiplier: 0.3     // very conservative sizing
+        kellyMultiplier: 0.3
       },
       BREAKOUT: {
-        signalThreshold: 6,
+        signalThreshold: 4,
         stopLossPct: 40,
         targetProfitPct: 100,
         preferredOption: null,
@@ -76,8 +76,9 @@ export class RegimeDetector {
     const highs = candles.map(c => c.high);
     const lows = candles.map(c => c.low);
 
-    // 1. Trend strength via ADX-like calculation
-    const trendStrength = this._calcTrendStrength(closes);
+    // 1. Trend strength via proper ADX calculation
+    const adxValue = TechnicalIndicators.ADX(highs, lows, closes, 14);
+    const trendStrength = adxValue || 0;
 
     // 2. Volatility regime from ATR ratio
     const atrShort = TechnicalIndicators.ATR(highs, lows, closes, 5);
@@ -126,36 +127,49 @@ export class RegimeDetector {
       confidence = 40;
     }
 
-    // ─── 6. FII & PCR Synergy Overrides ──────────────────────────────
-    const fiiBias = this.fiiTracker.getBias();
-    let synergyMultiplier = 1.0;
+    // ─── 6. Volume Force Protection ──────────────────────────────────
+    const volumes = candles.map(c => c.volume || 0);
+    const volShort = TechnicalIndicators.SMA(volumes, 5) || 0;
+    const volLong = TechnicalIndicators.SMA(volumes, 20) || 1;
+    const volumeRatio = volShort / volLong;
 
-    // Bearish Magnet Synergy
-    if (fiiBias.sentiment.includes('Bearish') && pcr < 0.85) {
-        log.info('🐻 FII & PCR Bearish Synergy Detected (Multiplier: 1.5x)');
-        regime = 'TRENDING_DOWN'; // Force bias
-        confidence = Math.min(95, confidence + 20);
-        synergyMultiplier = 1.5;
-    } 
-    // Bullish Magnet Synergy
-    else if (fiiBias.sentiment.includes('Bullish') && pcr > 1.15) {
-        log.info('🐂 FII & PCR Bullish Synergy Detected (Multiplier: 1.5x)');
-        regime = 'TRENDING_UP'; // Force bias
-        confidence = Math.min(95, confidence + 20);
-        synergyMultiplier = 1.5;
+    // ─── 7. FII & PCR Weightage Cues (Reference, not Veto) ────────────────
+    const fiiBias = this.fiiTracker.getBias();
+    let cueWeight = 0;
+
+    // FII Cue
+    if (fiiBias.sentiment.includes('Bullish')) cueWeight += 1;
+    else if (fiiBias.sentiment.includes('Bearish')) cueWeight -= 1;
+
+    // PCR Cue
+    if (pcr > 1.15) cueWeight += 1;
+    else if (pcr < 0.85) cueWeight -= 1;
+
+    // Volume Multiplier (Priority)
+    let synergyMultiplier = 1.0;
+    if (volumeRatio > 1.2) {
+        log.info(`🔥 High Volume Surge Detected (Ratio: ${volumeRatio.toFixed(2)}). Increasing Confidence.`);
+        synergyMultiplier = 1.3;
+        confidence = Math.min(98, confidence + 10);
     }
-    // Divergence Dampener
-    else if ((fiiBias.sentiment.includes('Bearish') && pcr > 1.2) || 
-             (fiiBias.sentiment.includes('Bullish') && pcr < 0.8)) {
-        log.warn('⚠️ MACRO DIVERGENCE: FII opposes Intraday PCR. Halting momentum trades.');
-        regime = 'RANGEBOUND';
-        confidence = Math.min(confidence, 50);
-        synergyMultiplier = 0.5;
+
+    // Cue Alignment Bonus
+    if (regime === 'TRENDING_UP' && cueWeight >= 1) {
+        synergyMultiplier *= 1.2; 
+    } else if (regime === 'TRENDING_DOWN' && cueWeight <= -1) {
+        synergyMultiplier *= 1.2;
+    }
+    
+    // Macro Divergence (Penalty, not Veto)
+    if (cueWeight === 0 && Math.abs(emaSlope) > 0.5) {
+       log.warn('⚠️ MACRO DIVERGENCE: Market moving despite split sentiment. Following Price Action (Penalty: 0.9x)');
+       synergyMultiplier *= 0.9;
     }
 
     // Clone adaptations so we don't mutate the base map
     const finalAdaptations = { ...this.regimeAdaptations[regime] };
     finalAdaptations.kellyMultiplier = (finalAdaptations.kellyMultiplier || 0.5) * synergyMultiplier;
+    finalAdaptations.volumeRatio = volumeRatio; // Pass to signal generator
 
     // Track regime changes
     if (regime !== this.currentRegime) {

@@ -9,6 +9,31 @@ let ws = null;
 let state = {};
 let reconnectTimer = null;
 
+// ─── VIEW NAVIGATION ───────────────────────────────────────────────────────
+
+function switchTab(view) {
+    const live = document.getElementById('liveView');
+    const backtest = document.getElementById('backtestView');
+    const tabLive = document.getElementById('tabLive');
+    const tabBacktest = document.getElementById('tabBacktest');
+
+    if (!live || !backtest) return;
+
+    if (view === 'live') {
+        live.style.display = 'grid';
+        backtest.style.display = 'none';
+        tabLive.classList.add('active');
+        tabBacktest.classList.remove('active');
+    } else {
+        live.style.display = 'none';
+        backtest.style.display = 'grid';
+        tabLive.classList.remove('active');
+        tabBacktest.classList.add('active');
+        // Initialize backtest defaults if needed
+        if (typeof initBacktestTab === 'function') initBacktestTab();
+    }
+}
+
 // ─── WebSocket Connection ──────────────────────────────────────────────────
 
 function connect() {
@@ -66,6 +91,17 @@ function handleMessage(msg) {
       break;
     case 'paper-trade':
     case 'trade-executed':
+    case 'trade-entry':
+      if (msg.data) addPosition(msg.data);
+      addTradeEntry(msg.data);
+      break;
+    case 'paper-position-update':
+      updatePositionLtp(msg.data);
+      break;
+    case 'paper-trade-closed':
+    case 'trade-liquidated':
+    case 'trade-exit':
+      removePosition(msg.data.id || msg.data.tradeId);
       addTradeEntry(msg.data);
       break;
     case 'trade-rejected':
@@ -107,6 +143,7 @@ function renderAll() {
   if (state.risk) updateRisk(state.risk);
   if (state.trades) updateTradeStats(state.trades);
   if (state.todayTrades) renderTradeLog(state.todayTrades);
+  if (state.openTrades) renderPositions(state.openTrades);
   if (state.chain) updateChain(state.chain);
 }
 
@@ -115,13 +152,13 @@ function updateRegime(regime) {
   
   if (regime.fiiBias) {
       const fii = regime.fiiBias;
-      let color = '#e2e8f0';
+      let color = '#94a3b8';
       if (fii.sentiment.includes('Bullish')) color = '#10b981';
-      else if (fii.sentiment.includes('Bearish')) color = '#ef4444';
+      else if (fii.sentiment.includes('Bearish')) color = '#f43f5e';
       
       const el = document.getElementById('fiiValue');
       if (el) {
-          el.textContent = `${fii.sentiment} (${(fii.ratio*100).toFixed(0)}% L)`;
+          el.textContent = fii.sentiment;
           el.style.color = color;
       }
   }
@@ -131,13 +168,21 @@ function updateRegime(regime) {
       const el = document.getElementById('pcrValue');
       if (el) {
           el.textContent = pcr.toFixed(2);
-          el.style.color = pcr < 0.85 ? '#ef4444' : (pcr > 1.15 ? '#10b981' : '#e2e8f0');
+          el.style.color = pcr < 0.85 ? '#f43f5e' : (pcr > 1.15 ? '#10b981' : '#cbd5e1');
       }
   }
 
-  if (regime.maxPain !== undefined) {
-      const el = document.getElementById('maxPainValue');
-      if (el) el.textContent = regime.maxPain;
+  // Volume Ratio Alpha Updates
+  const adaptations = regime.adaptations || {};
+  if (adaptations.volumeRatio !== undefined) {
+      const vr = Number(adaptations.volumeRatio);
+      document.getElementById('volRatioValue').textContent = `${vr.toFixed(1)}x`;
+      const fill = document.getElementById('volRatioBar');
+      if (fill) {
+          const pct = Math.min(100, Math.max(10, (vr / 2.0) * 100));
+          fill.style.width = `${pct}%`;
+          fill.style.background = vr > 1.3 ? 'var(--accent-cyan)' : 'var(--text-muted)';
+      }
   }
 }
 
@@ -624,3 +669,86 @@ function updateChartLivePrice(price) {
 window.addEventListener('load', () => {
   setTimeout(initChart, 500); // slight delay to let LightweightCharts CDN load
 });
+
+// ─── POSITION MANAGEMENT ──────────────────────────────────────────────────
+
+function addPosition(trade) {
+    if (!state.openTrades) state.openTrades = [];
+    if (!state.openTrades.find(t => t.id === trade.id)) {
+        state.openTrades.push({...trade, ltp: trade.premium});
+        renderPositions(state.openTrades);
+    }
+}
+
+function updatePositionLtp(data) {
+    if (!state.openTrades) return;
+    const trade = state.openTrades.find(t => t.id === data.tradeId || (t.symbol === data.symbol && t.status === 'OPEN'));
+    if (trade) {
+        const prevLtp = trade.ltp;
+        trade.ltp = data.ltp;
+        
+        // Flash effect on LTP cell if it changed
+        const el = document.getElementById(`ltp-${trade.id}`);
+        if (el && prevLtp !== data.ltp) {
+            const flashClass = data.ltp > prevLtp ? 'price-flash-up' : 'price-flash-down';
+            el.classList.add(flashClass);
+            setTimeout(() => el.classList.remove(flashClass), 500);
+        }
+        
+        renderPositions(state.openTrades);
+    }
+}
+
+function removePosition(tradeId) {
+    if (!state.openTrades) return;
+    state.openTrades = state.openTrades.filter(t => t.id !== tradeId);
+    renderPositions(state.openTrades);
+}
+
+function renderPositions(positions) {
+    const body = document.getElementById('positionsBody');
+    const badge = document.getElementById('positionsCountBadge');
+    if (!body) return;
+
+    if (!positions || positions.length === 0) {
+        body.innerHTML = '<tr><td colspan="6" class="positions-empty">No active positions</td></tr>';
+        if (badge) badge.textContent = '0 Active';
+        return;
+    }
+
+    if (badge) badge.textContent = `${positions.length} Active`;
+
+    body.innerHTML = positions.map(pos => {
+        const entry = pos.premium || pos.entryPrice || 0;
+        const ltp = pos.ltp || entry;
+        const pnl = (ltp - entry) * pos.quantity;
+        const pnlPct = entry > 0 ? ((ltp - entry) / entry * 100).toFixed(1) : '0';
+        const pnlClass = pnl >= 0 ? 'up' : 'down';
+        
+        return `
+            <tr>
+                <td class="pos-symbol">${pos.symbol.replace('NFO:', '')}</td>
+                <td class="pos-qty">${pos.quantity}</td>
+                <td class="pos-entry">₹${entry.toFixed(2)}</td>
+                <td class="pos-ltp" id="ltp-${pos.id}">₹${ltp.toFixed(2)}</td>
+                <td class="pos-pnl ${pnlClass}">₹${pnl.toFixed(0)} (${pnlPct}%)</td>
+                <td><button class="exit-btn" onclick="liquidate('${pos.id}')">EXIT</button></td>
+            </tr>`;
+    }).join('');
+}
+
+window.liquidate = async (id) => {
+    if (!confirm('Liquidate this position?')) return;
+    try {
+        const res = await fetch(`${API_URL}/trade/liquidate`, {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ tradeId: id })
+        });
+        const result = await res.json();
+        if (!res.ok) alert(`Liquidation failed: ${result.error}`);
+    } catch (e) {
+        console.error('Liquidation error:', e);
+        alert('Network error during liquidation');
+    }
+};

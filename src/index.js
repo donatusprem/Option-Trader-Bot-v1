@@ -16,6 +16,7 @@ import OptionsChainBuilder from './core/options-chain.js';
 import DirectionalStrategy from './strategies/directional.js';
 import RiskManager from './risk/risk-manager.js';
 import TradeLogger from './execution/trade-logger.js';
+import PaperPositionMonitor from './execution/paper-position-monitor.js';
 import RegimeDetector from './analytics/regime-detector.js';
 import TradeAnalyzer from './analytics/trade-analyzer.js';
 import ParameterOptimizer from './analytics/parameter-optimizer.js';
@@ -32,6 +33,12 @@ class TradingSystem {
     this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
     this.riskManager = new RiskManager();
     this.tradeLogger = new TradeLogger();
+    this.paperMonitor = new PaperPositionMonitor({
+      kite: this.kite,
+      tradeLogger: this.tradeLogger,
+      riskManager: this.riskManager,
+      broadcast: (event, data) => this._broadcastDashboard(event, data)
+    });
 
     // Self-improvement modules
     this.regimeDetector = new RegimeDetector();
@@ -46,6 +53,8 @@ class TradingSystem {
   }
 
   async start() {
+    this._assertLiveTradingAllowed();
+
     log.info('═══════════════════════════════════════════════');
     log.info('  NIFTY OPTIONS TRADER v2.0 — ADAPTIVE');
     log.info(`  Mode: ${this.mode.toUpperCase()}`);
@@ -70,17 +79,20 @@ class TradingSystem {
       
       let available = margins.net || margins.available?.cash || 0;
       if (this.mode === 'paper') {
-         available = 12000;
-         log.info('Notice: Overriding Paper Trading starting capital to ₹12000 for simulation.');
+         available = process.env.PAPER_CAPITAL ? parseFloat(process.env.PAPER_CAPITAL) : 12000;
+         log.info(`Notice: Overriding Paper Trading starting capital to ₹${available} for simulation.`);
       }
       
       this.riskManager.startingCapital = available;
+      this.strategy.setCapital(available);
       log.info(`Available margin: ₹${available.toFixed(2)}`);
     } catch (e) {
       log.warn('Could not connect to Kite API — running in offline/demo mode', { error: e.message });
       if (this.mode === 'paper') {
-        this.riskManager.startingCapital = 12000;
-        log.info('Paper mode offline: defaulting capital to ₹12,000');
+        const capital = process.env.PAPER_CAPITAL ? parseFloat(process.env.PAPER_CAPITAL) : 12000;
+        this.riskManager.startingCapital = capital;
+        this.strategy.setCapital(capital);
+        log.info(`Paper mode offline: defaulting capital to ₹${capital}`);
       }
     }
 
@@ -146,6 +158,10 @@ class TradingSystem {
     // Start dashboard
     this.dashboardServer = startDashboard(this);
 
+    if (this.mode === 'paper') {
+      this.paperMonitor.start();
+    }
+
     log.info('System started. Waiting for market data...');
   }
 
@@ -154,7 +170,13 @@ class TradingSystem {
     this.evalCount++;
 
     try {
-      const marketOpen = isMarketOpen();
+      const now = nowIST();
+      const mins = now.getHours() * 60 + now.getMinutes();
+      if (isMarketOpen() && mins >= 15 * 60 + 20) {
+        log.debug('Skipping evaluation — intraday cutoff reached (15:20)');
+        return;
+      }
+
       if (!marketOpen) {
         // End-of-day: run optimization if we haven't today
         if (this.evalCount % 60 === 0) { // check once an hour
@@ -182,14 +204,16 @@ class TradingSystem {
 
       // ─── 2. Detect Market Regime ─────────────────────────────────
       const vix = this.marketData.data.indiaVIX;
+      const suppRes = this.optionsChain.getSupportResistance();
       const regime = this.regimeDetector.detect(candles, vix, pcr);
       
       // Inject Max Pain for the dashboard
       regime.maxPain = maxPain;
+      regime.suppRes = suppRes;
       this._broadcastDashboard('regime', regime);
 
       // ─── 3. Evaluate Strategy (with regime adaptations) ──────────
-      const recommendation = await this.strategy.evaluate(candles, regime);
+      const recommendation = await this.strategy.evaluate(candles, { ...regime, suppRes });
 
       // Broadcast signal to dashboard regardless
       const signal = this.strategy.getLastSignal();
@@ -216,7 +240,19 @@ class TradingSystem {
       }
 
       // ─── 5. Risk Gate ────────────────────────────────────────────
-      const available = this.riskManager.startingCapital;
+      // Refresh margins if in live mode to keep sizing accurate
+      if (this.mode === 'live' && this.evalCount % 5 === 0) {
+        try {
+          const margins = await this.kite.getMargins();
+          const liveAvailable = margins.net || margins.available?.cash || 0;
+          this.riskManager.startingCapital = liveAvailable - this.riskManager.dailyPnL; // calibrate back to start-of-day
+          this.strategy.setCapital(liveAvailable);
+        } catch (e) {
+          log.warn('Could not refresh live margins', { error: e.message });
+        }
+      }
+
+      const available = this.riskManager.getAvailableMargin();
       const riskCheck = this.riskManager.validate(recommendation, available, vix);
       this._broadcastDashboard('risk-check', riskCheck);
 
@@ -238,6 +274,7 @@ class TradingSystem {
       } else {
         log.info(`📋 PAPER TRADE: ${recommendation.symbol} @ ₹${recommendation.premium}`);
         const tradeId = this.tradeLogger.logEntry(recommendation);
+        this.riskManager.addPosition({ ...recommendation, orderId: tradeId });
         this._broadcastDashboard('paper-trade', { ...recommendation, tradeId });
         await this._notifyWebhook('paper-trade', { ...recommendation, tradeId });
       }
@@ -371,11 +408,27 @@ class TradingSystem {
   /** Switch trading mode at runtime */
   setMode(mode) {
     if (mode !== 'paper' && mode !== 'live') return false;
+    if (mode === 'live' && !this._isLiveTradingAcknowledged()) {
+      log.warn('Live mode rejected: LIVE_TRADING_ACK is not set');
+      return false;
+    }
     const prev = this.mode;
     this.mode = mode;
+    if (mode === 'paper') this.paperMonitor.start();
+    if (mode === 'live') this.paperMonitor.stop();
     log.info(`Mode changed: ${prev.toUpperCase()} → ${mode.toUpperCase()}`);
     this._broadcastDashboard('mode-change', { mode, prev });
     return true;
+  }
+
+  _assertLiveTradingAllowed() {
+    if (this.mode === 'live' && !this._isLiveTradingAcknowledged()) {
+      throw new Error('Live trading blocked. Set LIVE_TRADING_ACK=I_UNDERSTAND_OPTIONS_RISK only after paper validation.');
+    }
+  }
+
+  _isLiveTradingAcknowledged() {
+    return process.env.LIVE_TRADING_ACK === 'I_UNDERSTAND_OPTIONS_RISK';
   }
 
   /** POST trade event to external webhook URL if configured */
@@ -420,9 +473,48 @@ class TradingSystem {
     };
   }
 
+  /** Manual liquidation of an open trade */
+  async liquidateTrade(tradeId) {
+    const trade = this.tradeLogger.trades.find(t => t.id === tradeId);
+    if (!trade || trade.status !== 'OPEN') {
+      throw new Error('Trade not found or already closed');
+    }
+
+    log.info(`Manual liquidation requested for ${tradeId} (${trade.symbol})`);
+    
+    // Get live price
+    const quotes = await this.kite.getQuotes([trade.symbol]);
+    const ltp = quotes[trade.symbol]?.last_price || trade.premium;
+
+    if (this.mode === 'live') {
+      await this.kite.placeOrder({
+        exchange: 'NFO',
+        tradingsymbol: trade.symbol.replace('NFO:', ''),
+        transactionType: 'SELL',
+        quantity: trade.quantity,
+        product: 'NRML',
+        orderType: 'MARKET',
+        tag: 'LIQUIDATE'
+      });
+    }
+
+    const closed = this.tradeLogger.logExit(tradeId, {
+      exitPrice: ltp,
+      reason: 'manual-liquidation',
+      timestamp: new Date().toISOString()
+    });
+
+    this.riskManager.closePosition(trade.symbol, closed.exit.pnl);
+    this._broadcastDashboard('trade-exit', closed);
+    
+    return { success: true, trade: closed };
+  }
+
   stop() {
     this.running = false;
     if (this.evalInterval) clearInterval(this.evalInterval);
+    if (this.chainInterval) clearInterval(this.chainInterval);
+    this.paperMonitor.stop();
     this.marketData.stop();
     // Run final analysis before shutdown
     this._endOfDayAnalysis();

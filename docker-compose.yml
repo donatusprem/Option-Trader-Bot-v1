@@ -1,0 +1,22 @@
+version: '3.8'
+
+services:
+  nifty-trader:
+    build: .
+    container_name: nifty-trader
+    # Restart automatically if the PC reboots or the bot crashes
+    restart: always
+    env_file: .env
+    ports:
+      - "3000:3000" # Dashboard API
+      - "3001:3001" # WebSocket
+    volumes:
+      # Persist configuration and logs so they aren't lost on restart
+      - ./config:/app/config
+      - ./logs:/app/logs
+      - ./data:/app/data
+    logging:
+      driver: "json-file"
+      options:
+        max-size: "10mb"
+        max-file: "5"
