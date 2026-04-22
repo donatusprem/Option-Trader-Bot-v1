@@ -4,7 +4,7 @@
  */
 
 import { createLogger } from '../utils/logger.js';
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import path from 'path';
 import { fileURLToPath } from 'url';
 
@@ -40,7 +40,7 @@ export class KiteClient {
     try {
       const dir = path.dirname(this.tokenFile);
       if (!existsSync(dir)) {
-        import('fs').then(fs => fs.mkdirSync(dir, { recursive: true }));
+        mkdirSync(dir, { recursive: true });
       }
       writeFileSync(this.tokenFile, JSON.stringify({
         accessToken: this.accessToken,

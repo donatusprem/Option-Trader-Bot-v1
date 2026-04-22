@@ -37,6 +37,7 @@ class TradingSystem {
       kite: this.kite,
       tradeLogger: this.tradeLogger,
       riskManager: this.riskManager,
+      tradeAnalyzer: this.tradeAnalyzer,
       broadcast: (event, data) => this._broadcastDashboard(event, data)
     });
 
@@ -56,7 +57,7 @@ class TradingSystem {
     this._assertLiveTradingAllowed();
 
     log.info('═══════════════════════════════════════════════');
-    log.info('  NIFTY OPTIONS TRADER v2.0 — ADAPTIVE');
+    log.info('  NIFTY OPTIONS TRADER v2.1 — NAD SNIPER');
     log.info(`  Mode: ${this.mode.toUpperCase()}`);
     log.info(`  Time: ${formatDateTime(nowIST())}`);
     log.info(`  Trade memory: ${this.tradeAnalyzer.getTradeCount()} trades`);
@@ -169,15 +170,35 @@ class TradingSystem {
     if (!this.running) return;
     this.evalCount++;
 
+    // Check for weekly/monthly resets
+    this.riskManager.checkPeriodicResets();
+
     try {
       const now = nowIST();
       const mins = now.getHours() * 60 + now.getMinutes();
-      if (isMarketOpen() && mins >= 15 * 60 + 20) {
-        log.debug('Skipping evaluation — intraday cutoff reached (15:20)');
+
+      // v2.1 Rule: 14:45 Hard Intraday Cutoff
+      if (isMarketOpen() && mins >= 14 * 60 + 45) {
+        log.debug('Skipping evaluation — intraday cutoff reached (14:45)');
         return;
       }
 
-      if (!marketOpen) {
+      // v2.1 Rule: 1 Trade Per Day Max
+      const todayTrades = this.tradeLogger.getTodayTrades();
+      if (todayTrades.length >= 1) {
+        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/1)`);
+        return;
+      }
+
+      // v2.1 Rule: 3-Loss Session Lockout
+      const recentTrades = this.tradeLogger.getSummary().lastTrades || [];
+      const consecutiveLosses = recentTrades.slice(0, 3).filter(t => t.pnl < 0).length;
+      if (consecutiveLosses >= 3) {
+        log.warn('SESSION LOCKOUT: 3 consecutive losses detected. Trading disabled for protection.');
+        return;
+      }
+
+      if (!isMarketOpen()) {
         // End-of-day: run optimization if we haven't today
         if (this.evalCount % 60 === 0) { // check once an hour
           this._endOfDayAnalysis();
@@ -213,7 +234,7 @@ class TradingSystem {
       this._broadcastDashboard('regime', regime);
 
       // ─── 3. Evaluate Strategy (with regime adaptations) ──────────
-      const recommendation = await this.strategy.evaluate(candles, { ...regime, suppRes });
+      const recommendation = await this.strategy.evaluate(candles, { ...regime, suppRes, volumeRatio: regime.adaptations?.volumeRatio });
 
       // Broadcast signal to dashboard regardless
       const signal = this.strategy.getLastSignal();

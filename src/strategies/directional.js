@@ -10,6 +10,7 @@ import { fractionalKelly } from '../utils/math.js';
 import { getDTE } from '../utils/date-utils.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
+import defaultConfig from '../../config/default.json' with { type: 'json' };
 
 const log = createLogger('DirectionalStrategy');
 const cfg = strategyConfig.directional;
@@ -22,6 +23,7 @@ export class DirectionalStrategy {
     this.lastSignal = null;
     this.tradeHistory = [];
     this.capital = Number(process.env.PAPER_CAPITAL || 12000);
+    this.lotSize = Number(process.env.NIFTY_LOT_SIZE || defaultConfig.instrument.lotSize);
   }
 
   /**
@@ -33,15 +35,34 @@ export class DirectionalStrategy {
     const vix         = this.marketData.data.indiaVIX;
     const adaptations = regime?.adaptations || null;
 
+    // 1. Time-of-day filter (v2.1 Hard Rule)
+    const now = new Date();
+    const hours = now.getHours();
+    const minutes = now.getMinutes();
+    const currentTimeMinutes = hours * 60 + minutes;
+
+    // Block 09:15 - 09:45 (Opening Noise)
+    if (currentTimeMinutes >= 555 && currentTimeMinutes <= 585) {
+      log.info('Blocked Window: 09:15 - 09:45 (Opening Noise)');
+      return null;
+    }
+    // Block 14:30 - 15:20 (Late Theta Acceleration)
+    if (currentTimeMinutes >= 870 && currentTimeMinutes <= 920) {
+      log.info('Blocked Window: 14:30 - 15:20 (Late Theta Acceleration)');
+      return null;
+    }
+
     // Build context for the signal generator
     const candles75 = TechnicalIndicators.resample(candles, 15); // 15 * 5m = 75m
 
     const context = {
-      pcr:       regime?.pcr,
-      fiiBias:   regime?.fiiBias,
-      threshold: adaptations?.signalThreshold || cfg.entryRules.minSignalScore,
+      pcr:          regime?.pcr,
+      fiiBias:      regime?.fiiBias,
+      ivRank:       this.marketData.data.ivRank || 0,
+      niftyFutures: this.marketData.data.niftyFutures,
+      threshold:    adaptations?.signalThreshold || cfg.entryRules.minSignalScore,
       candles75,
-      maxVwapDist: 1.0 // hyper-active intraday entry (max 1.0% from VWAP)
+      maxVwapDist:  1.0 // v2.1 limit
     };
 
     // 1. Generate signal
@@ -86,6 +107,8 @@ export class DirectionalStrategy {
       return null;
     }
 
+    const lotSize = this.lotSize;
+
     // 4. Position sizing via Kelly Criterion
     const sizing = this._calculatePositionSize(selectedStrike.price);
     
@@ -101,10 +124,10 @@ export class DirectionalStrategy {
       symbol: selectedStrike.symbol,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
-      lotSize: 65,
+      lotSize,
       lots: sizing.lots,
-      quantity: sizing.lots * 65,
-      totalCost: selectedStrike.price * sizing.lots * 65,
+      quantity: sizing.lots * lotSize,
+      totalCost: selectedStrike.price * sizing.lots * lotSize,
       capitalRiskPct: sizing.capitalRiskPct,
       kellyFraction: sizing.kellyFraction,
 
@@ -190,7 +213,8 @@ export class DirectionalStrategy {
 
     // Calculate lots (do not force 1 if unaffordable)
     const maxCapitalForTrade = capital * effectiveFraction;
-    const costPerLot = premium * 65; // lot size = 65
+    const lotSize = this.lotSize;
+    const costPerLot = premium * lotSize;
     const maxLots = Math.floor(maxCapitalForTrade / costPerLot);
     const lots = Math.min(maxLots, risk.positionLimits.maxLotsPerTrade);
 

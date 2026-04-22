@@ -17,6 +17,7 @@ export class MarketDataEngine extends EventEmitter {
     this.data = {
       niftySpot: null,
       niftyOHLC: null,
+      niftyToken: config.instrument.indexToken,
       indiaVIX: null,
       optionsQuotes: new Map(),
       historicalCandles: [],

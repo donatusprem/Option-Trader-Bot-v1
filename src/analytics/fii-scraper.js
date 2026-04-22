@@ -204,11 +204,19 @@ export class FIISentimentTracker {
       return true;
     }
 
-    // Layer 1: live NSE Trade API
-    if (await this._fetchFromTradeAPI()) return true;
+    try {
+      // Layer 1: live NSE Trade API
+      if (await this._fetchFromTradeAPI()) return true;
+    } catch (e) {
+      log.debug('NSE Trade API failed:', e.message);
+    }
 
-    // Layer 2: participant OI CSV
-    if (await this._fetchFromParticipantCSV()) return true;
+    try {
+      // Layer 2: participant OI CSV
+      if (await this._fetchFromParticipantCSV()) return true;
+    } catch (e) {
+      log.debug('NSE Participant CSV failed:', e.message);
+    }
 
     log.warn('All FII data sources failed. Tip: set FII_BIAS=BEARISH in .env to override manually.');
     return false;

@@ -68,6 +68,16 @@ export function startDashboard(system) {
         return res.status(400).json({ error: 'Missing symbol or premium' });
       }
 
+      // Validate inputs
+      if (payload.premium <= 0) {
+        return res.status(400).json({ error: 'Premium must be positive' });
+      }
+      if (payload.lots && (payload.lots < 1 || payload.lots > 10)) {
+        return res.status(400).json({ error: 'Lots must be between 1 and 10' });
+      }
+
+      const lotSize = system.optionsChain?.currentLotSize || 65;
+
       // Build mock trade taking defaults where missing
       const trade = {
         action: payload.action || 'BUY',
@@ -75,10 +85,10 @@ export function startDashboard(system) {
         symbol: payload.symbol,
         strike: payload.strike || parseInt(payload.symbol.match(/\d+(CE|PE)$/)?.[0].replace(/(CE|PE)/, '') || 0),
         premium: payload.premium,
-        lotSize: 65,
+        lotSize: lotSize,
         lots: payload.lots || 1,
-        quantity: (payload.lots || 1) * 65,
-        totalCost: payload.premium * (payload.lots || 1) * 65,
+        quantity: (payload.lots || 1) * lotSize,
+        totalCost: payload.premium * (payload.lots || 1) * lotSize,
         capitalRiskPct: 0,
         kellyFraction: payload.kellyFraction || 0,
         stopLoss: payload.stopLoss || +(payload.premium * 0.6).toFixed(2),
@@ -166,7 +176,7 @@ export function startDashboard(system) {
       const fromStr = from.toISOString().split('T')[0] + ' 00:00:00';
       const toStr = to.toISOString().split('T')[0] + ' 23:59:59';
 
-      const result = await system.kite.getHistoricalData(256265, fetchInterval, fromStr, toStr);
+      const result = await system.kite.getHistoricalData(system.marketData.data.niftyToken || 256265, fetchInterval, fromStr, toStr);
       let candles = (result?.candles || []).map(c => ({
         time: Math.floor(new Date(c[0]).getTime() / 1000),
         open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
@@ -237,14 +247,21 @@ export function startDashboard(system) {
 
   return {
     broadcast(message) {
+      const deadClients = new Set();
       for (const client of clients) {
         if (client.readyState === 1) { // OPEN
           try {
             client.send(message);
           } catch (e) {
-            clients.delete(client);
+            deadClients.add(client);
           }
+        } else if (client.readyState === 2 || client.readyState === 3) { // CLOSING or CLOSED
+          deadClients.add(client);
         }
+      }
+      // Clean up dead clients after iteration to avoid modifying set during iteration
+      for (const dead of deadClients) {
+        clients.delete(dead);
       }
     },
     httpServer,

@@ -4,10 +4,11 @@ import { isMarketOpen, nowIST } from '../utils/date-utils.js';
 const log = createLogger('PaperMonitor');
 
 export class PaperPositionMonitor {
-  constructor({ kite, tradeLogger, riskManager, broadcast = () => {} }) {
+  constructor({ kite, tradeLogger, riskManager, tradeAnalyzer, broadcast = () => {} }) {
     this.kite = kite;
     this.tradeLogger = tradeLogger;
     this.riskManager = riskManager;
+    this.tradeAnalyzer = tradeAnalyzer;
     this.broadcast = broadcast;
     this.interval = null;
     this.intervalMs = Number(process.env.PAPER_MONITOR_INTERVAL_MS || 15000);
@@ -55,6 +56,17 @@ export class PaperPositionMonitor {
       if (closedTrade?.exit) {
         this.riskManager.closePosition(trade.symbol, closedTrade.exit.pnl);
         this.broadcast('paper-trade-closed', closedTrade);
+        // Record trade for learning/analysis
+        if (this.tradeAnalyzer) {
+          this.tradeAnalyzer.recordTrade({
+            ...trade,
+            exitPrice: closedTrade.exit.exitPrice,
+            pnl: closedTrade.exit.pnl,
+            pnlPct: parseFloat(closedTrade.exit.pnlPct),
+            holdingMinutes: closedTrade.exit.holdingMinutes,
+            exitReason: closedTrade.exit.exitReason
+          });
+        }
         closed.push(closedTrade);
       }
     }

@@ -27,28 +27,31 @@ async function run() {
     const engine = new BacktestEngine(kite);
 
     // 3. Define Scenarios
+    const daysArg = process.argv.find(arg => arg.startsWith('--days='));
+    const days = daysArg ? parseInt(daysArg.split('=')[1]) : 30; // default 30 days for faster check
+
     const today = new Date().toISOString().split('T')[0];
-    const threeMonthsAgo = new Date();
-    threeMonthsAgo.setMonth(threeMonthsAgo.getMonth() - 3);
-    const fromDate = threeMonthsAgo.toISOString().split('T')[0];
+    const startDate = new Date();
+    startDate.setDate(startDate.getDate() - days);
+    const fromDate = startDate.toISOString().split('T')[0];
 
     const scenarios = [
       {
-        name: 'Resilient Sniper (Score 7.5, ADX 22, OTM, 40% Position)',
+        name: 'NAD Sniper v2.1 (Score 8, ITM-3, SL 8%, TP 25%)',
         params: {
           fromDate,
           toDate: today,
           interval: '5minute', 
-          signalThreshold: 7.5,
-          adxThreshold: 22,
+          signalThreshold: 8,
+          adxThreshold: 20,
           requiredConfirmations: 3,
-          strikeMode: 'OTM',
-          otmOffset: 1,
+          strikeMode: 'ITM',
+          otmOffset: 3,
           capital: 12000,
-          positionPct: 40,
+          positionPct: 15,
           maxLots: 1,
-          stopLossPct: 30,
-          targetProfitPct: 50
+          stopLossPct: 8,
+          targetProfitPct: 25
         }
       }
     ];

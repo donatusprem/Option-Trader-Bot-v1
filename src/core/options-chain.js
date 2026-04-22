@@ -19,6 +19,7 @@ export class OptionsChainBuilder {
     this.chain = new Map(); // strike -> { CE: {...}, PE: {...} }
     this.instruments = []; // cached instrument list for current expiry
     this.currentExpiry = null;
+    this.currentLotSize = config.instrument.lotSize;
   }
 
   /**

@@ -9,7 +9,7 @@
     "lotSize": 65,
     "tickSize": 0.05,
     "freezeQty": 1801,
-    "weeklyExpiry": "Tuesday"
+    "weeklyExpiry": "Thursday"
   },
   "marketHours": {
     "preOpen": "09:00",

@@ -21,6 +21,26 @@ export class RiskManager {
     this.cooldownUntil = null;
     this.tradeLog = [];
     this.startingCapital = 12000; // Updated to match user's default
+    this.lastWeeklyReset = new Date().toISOString().split('T')[0];
+    this.lastMonthlyReset = new Date().toISOString().split('T')[0];
+  }
+
+  /** Check and perform periodic resets */
+  checkPeriodicResets() {
+    const now = new Date();
+    const today = now.toISOString().split('T')[0];
+
+    // Weekly reset: Check if it's Monday and we haven't reset this week
+    if (now.getDay() === 1 && this.lastWeeklyReset !== today) {
+      this.resetWeekly();
+      this.lastWeeklyReset = today;
+    }
+
+    // Monthly reset: Check if it's the 1st of the month
+    if (now.getDate() === 1 && this.lastMonthlyReset !== today) {
+      this.resetMonthly();
+      this.lastMonthlyReset = today;
+    }
   }
 
   /** Calculate current free margin (Total - Deployed) */
@@ -186,6 +206,15 @@ export class RiskManager {
       this.resume();
     }
     log.info('Weekly counters reset');
+  }
+
+  /** Reset monthly counters (call on 1st of month) */
+  resetMonthly() {
+    this.monthlyPnL = 0;
+    if (this.halted && this.haltReason?.includes('Monthly')) {
+      this.resume();
+    }
+    log.info('Monthly counters reset');
   }
 
   /** Get risk dashboard data */

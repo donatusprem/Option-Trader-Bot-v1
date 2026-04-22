@@ -1,0 +1,196 @@
+{
+  "_meta": {
+    "strategy": "Nifty Adaptive Directional Sniper",
+    "version": "2.1.0",
+    "changelog": [
+      "P0: Added time-based exit (90min stale + 2:45PM hard cutoff)",
+      "P0: Tightened SL from -12% to -8%",
+      "P0: Raised score threshold to 7 (from 4/7 ambiguity)",
+      "P1: Blocked opening noise window 9:15-9:45",
+      "P1: Replaced stale FII daily data with live Futures Premium proxy",
+      "P1: Strike changed to ATM or 1-strike ITM (from 3-strike deep ITM)",
+      "P1: PCR score weight raised to ±2 (from ±1)",
+      "P2: Added IV Rank filter — only buy when IV_Rank < 30",
+      "P2: Added VIX Regime filter — reduce size or block on high VIX",
+      "P2: Added consecutive loss lockout rule"
+    ]
+  },
+
+  "scoring": {
+    "threshold": {
+      "strict": 7,
+      "high_activity": 5,
+      "_note": "Default always strict=7. Use high_activity=5 ONLY on confirmed high-volume event days (budget, RBI, expiry week with gap-up/gap-down open)."
+    },
+    "max_possible_score": 17,
+    "weights": {
+      "trend": {
+        "supertrend_flip": 3,
+        "ema_stack_9_21_50": 3,
+        "_total": "±6"
+      },
+      "institutional": {
+        "futures_premium_proxy": 2,
+        "_note": "FII T+1 data removed. Use Nifty Futures Premium as live smart-money proxy. Bull: premium > +30pts. Bear: premium < -20pts.",
+        "_total": "±2"
+      },
+      "sentiment": {
+        "pcr": 2,
+        "_note": "Weight raised from ±1 to ±2. PCR < 0.8 = bearish (sell calls). PCR > 1.2 = bullish (sell puts). PCR 0.8-1.2 = neutral = 0 score.",
+        "_total": "±2"
+      },
+      "anchor": {
+        "vwap_position": 2,
+        "_total": "±2"
+      },
+      "momentum": {
+        "rsi": 2,
+        "macd_crossover": 2,
+        "_total": "±4"
+      },
+      "confirmation": {
+        "volume_surge": 2,
+        "_note": "Volume surge threshold raised to 1.3x average (was 0.9x). 0.9x is not a surge.",
+        "_total": "±2"
+      }
+    }
+  },
+
+  "entry_filters": {
+    "hard_veto_rules": {
+      "trend_75m_alignment": true,
+      "vwap_overextension_pct": 1.0,
+      "adx_minimum": 20,
+      "iv_rank_maximum": 30,
+      "_iv_note": "NEW P2. Do NOT buy options when IV_Rank > 30. You are buying overpriced premium. IV_Rank < 30 means options are cheap — expansion likely.",
+      "futures_premium_bull_minimum": 30,
+      "futures_premium_bear_maximum": -20
+    },
+    "time_of_day": {
+      "blocked_windows": [
+        { "from": "09:15", "to": "09:45", "reason": "Opening noise — price discovery incomplete, wide spreads, fake moves." },
+        { "from": "14:30", "to": "15:20", "reason": "Late-day theta acceleration — option value decays fastest in last 60min." }
+      ],
+      "preferred_windows": [
+        { "from": "10:00", "to": "12:30", "quality": "PRIMARY" },
+        { "from": "13:15", "to": "14:15", "quality": "SECONDARY" }
+      ]
+    },
+    "vix_regime": {
+      "normal_max": 15,
+      "caution_range": [15, 18],
+      "caution_action": "reduce_position_size_50pct",
+      "avoid_range": [18, 22],
+      "avoid_action": "raise_threshold_to_9",
+      "no_trade_above": 22,
+      "_note": "NEW P2. High VIX = expensive options + erratic moves. VIX > 22 = skip the day."
+    }
+  },
+
+  "strike_selection": {
+    "mode": "ATM_OR_1_ITM",
+    "preferred": "ATM",
+    "fallback": "1_STRIKE_ITM",
+    "old_mode_removed": "3_STRIKE_ITM",
+    "_rationale": "ATM delta ~0.50 gives better reward-multiple. Deep 3-strike ITM has high premium cost, making +25% TP hard to achieve. ATM cheaper entry, better % gain on winning move.",
+    "delta_target_range": [0.45, 0.55],
+    "vix_adaptation": {
+      "enabled": true,
+      "_note": "High VIX inflates strike widths. Always cross-check actual delta, not just strike count."
+    }
+  },
+
+  "exit_rules": {
+    "take_profit_pct": 25,
+    "stop_loss_pct": -8,
+    "_sl_note": "P0 FIX: Tightened from -12% to -8%. On ATM option, -8% loss means spot moved against you meaningfully. Do not ride losers.",
+
+    "trailing_stop": {
+      "activation_gain_pct": 5,
+      "trail_behind_peak_pct": 10,
+      "_note": "Trail tightened from 15% to 10% behind peak. Protect gains faster."
+    },
+
+    "spot_pivot_break": {
+      "enabled": true,
+      "definition": {
+        "pivot_candle_timeframe": "5m",
+        "pivot_low_lookback_candles": 3,
+        "pivot_high_lookback_candles": 3,
+        "_note": "Pivot = lowest low of previous 3 completed 5m candles at time of entry. Use 5m close, not wick, for break confirmation."
+      },
+      "for_calls": "exit if spot closes below pivot_low on 5m candle",
+      "for_puts": "exit if spot closes above pivot_high on 5m candle"
+    },
+
+    "time_based_exits": {
+      "_note": "P0 FIX: THE MURDER WEAPON. Implement all three layers.",
+      "stale_trade_exit": {
+        "enabled": true,
+        "condition": "trade_age_minutes >= 90 AND pnl_pct < 5",
+        "action": "EXIT_MARKET",
+        "reason": "Trade not working in 90min. Theta accelerating. Cut and reset."
+      },
+      "loss_early_exit": {
+        "enabled": true,
+        "condition": "trade_age_minutes >= 60 AND pnl_pct < 0",
+        "action": "EXIT_MARKET",
+        "reason": "Still negative after 1 hour. Directional thesis failed. Exit before theta compounds."
+      },
+      "hard_cutoff": {
+        "time": "14:45",
+        "action": "EXIT_ALL_POSITIONS_MARKET",
+        "reason": "P0 FIX: Moved from 3:20 PM to 2:45 PM. Last 35min = theta graveyard for buyers."
+      }
+    },
+
+    "exit_priority_order": [
+      "1_stop_loss_-8pct",
+      "2_spot_pivot_break",
+      "3_time_based_loss_exit_60min",
+      "4_time_based_stale_exit_90min",
+      "5_trailing_stop_10pct",
+      "6_take_profit_25pct",
+      "7_hard_cutoff_1445"
+    ]
+  },
+
+  "risk_management": {
+    "max_trades_per_day": 1,
+    "_note": "One trade per session. Always. No exceptions.",
+    "consecutive_loss_lockout": {
+      "enabled": true,
+      "losses_before_cooldown": 2,
+      "cooldown_minutes": 45,
+      "max_losses_per_day": 3,
+      "max_loss_action": "SESSION_OVER_NO_MORE_TRADES",
+      "_note": "NEW P2. 2 losses → 45min cooldown. 3 losses → close laptop. Revenge trading kills accounts."
+    },
+    "position_sizing": {
+      "base_lots": 1,
+      "vix_caution_lots": 1,
+      "vix_caution_note": "Even in caution zone, max 1 lot. Just reduce expectation, not add lots to 'recover'."
+    }
+  },
+
+  "signal_sources": {
+    "primary_chart": "5m",
+    "trend_filter_chart": "75m",
+    "futures_premium_instrument": "NIFTY_NEAR_FUTURES",
+    "futures_premium_calc": "futures_price - spot_price",
+    "pcr_source": "NSE_OPTIONS_CHAIN",
+    "iv_rank_lookback_days": 52,
+    "volume_average_lookback_candles": 20
+  },
+
+  "morning_protocol": {
+    "steps": [
+      "08:30 — Check GIFT Nifty direction + US Dow Futures + US VIX",
+      "09:00 — Check India VIX level → determine regime (normal/caution/no-trade)",
+      "09:05 — Pull PCR from NSE options chain",
+      "09:10 — Calculate IV Rank (if > 30 → today is watch-only day)",
+      "09:15 — Market opens. DO NOT TRADE. Observe.",
+      "09:45 — First valid entry window opens. Check score. Only enter if ≥ 7."
+    ]
+  }
+}
