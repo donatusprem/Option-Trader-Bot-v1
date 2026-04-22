@@ -69,7 +69,8 @@ export class DirectionalStrategy {
     const signal = SignalGenerator.generate(candles, vix, context);
     this.lastSignal = signal;
 
-    log.info(`Signal: ${signal.direction} | Score: ${signal.score} | Confidence: ${signal.confidence}% ${signal.timeFilter ? `[Filter: ${signal.timeFilter}]` : ''}`);
+    const signalStr = signal.signals.map(s => `${s.name}:${s.direction === 'BULLISH' ? '+' : '-'}${s.score}`).join(' ');
+    log.info(`Signal: ${signal.direction} | Score: ${signal.score} | Confidence: ${signal.confidence}% | [${signalStr}] | Reason: ${signal.reason}`);
 
     // No signal — skip
     if (signal.direction === 'NEUTRAL') {
@@ -98,22 +99,50 @@ export class DirectionalStrategy {
       }
     }
 
-    // 3. Select the best strike
+    // 3. Select the best strike (v2.2 Alpha Intelligence)
     const optionType = signal.direction === 'BUY_CALL' ? 'CE' : 'PE';
-    const selectedStrike = this.optionsChain.selectStrike(optionType, cfg.strikeSelection);
-
-    if (!selectedStrike) {
-      log.warn('No suitable strike found');
-      return null;
+    let selectedStrike = this.optionsChain.selectStrike(optionType, cfg.strikeSelection);
+    
+    // Check for A+ Setup (Conviction Override)
+    const isAPlusSetup = signal.score >= 9 || (signal.score >= 8 && signal.indicators.volumeRatio >= 1.5);
+    if (isAPlusSetup) {
+      log.info(`🔥 A+ SETUP DETECTED (Score: ${signal.score}). Activating High-Conviction Aggression.`);
     }
 
-    const lotSize = this.lotSize;
+    let sizing = selectedStrike ? this._calculatePositionSize(selectedStrike.price, isAPlusSetup) : null;
 
-    // 4. Position sizing via Kelly Criterion
-    const sizing = this._calculatePositionSize(selectedStrike.price);
+    // If unaffordable or delta is too low, hunt for OTM alternatives
+    const MIN_DELTA = 0.30; // v2.2 Delta Guard: ensure OTM trade moves with index
     
-    if (!sizing || sizing.lots <= 0) {
-      log.info(`Skipping trade: Insufficient capital for ${selectedStrike.symbol} @ ₹${selectedStrike.price}`);
+    if (selectedStrike && (!sizing || sizing.lots <= 0 || Math.abs(selectedStrike.delta) < MIN_DELTA)) {
+      log.info(`Preferred strike ${selectedStrike.symbol} (@₹${selectedStrike.price}, Delta: ${selectedStrike.delta}) rejected. Hunting for affordable high-delta OTM alternatives...`);
+      
+      const adaptiveCriteria = { ...cfg.strikeSelection, mode: 'OTM' };
+      const startOffset = cfg.strikeSelection.mode === 'OTM' ? cfg.strikeSelection.otmOffset + 1 : 1;
+
+      for (let offset = startOffset; offset <= 10; offset++) {
+        adaptiveCriteria.otmOffset = offset;
+        const candidate = this.optionsChain.selectStrike(optionType, adaptiveCriteria);
+        if (!candidate) continue;
+
+        // Delta Guard: Don't pick worthless far OTMs
+        if (Math.abs(candidate.delta) < MIN_DELTA) {
+          log.debug(`Skipping ${candidate.symbol}: Delta ${candidate.delta} < ${MIN_DELTA}`);
+          continue;
+        }
+
+        const candidateSizing = this._calculatePositionSize(candidate.price, isAPlusSetup);
+        if (candidateSizing && candidateSizing.lots > 0) {
+          selectedStrike = candidate;
+          sizing = candidateSizing;
+          log.info(`Adaptive Hunt SUCCESS: Found affordable strike ${selectedStrike.symbol} (@₹${selectedStrike.price}, Delta: ${selectedStrike.delta}) at OTM offset ${offset}`);
+          break;
+        }
+      }
+    }
+
+    if (!selectedStrike || !sizing || sizing.lots <= 0) {
+      log.info(`Skipping trade: No affordable strikes found with minimum delta ${MIN_DELTA}.`);
       return null;
     }
 
@@ -135,6 +164,7 @@ export class DirectionalStrategy {
       stopLoss: +(selectedStrike.price * (1 - cfg.exitRules.stopLossPct / 100)).toFixed(2),
       target: +(selectedStrike.price * (1 + cfg.exitRules.targetProfitPct / 100)).toFixed(2),
       trailingStop: cfg.exitRules.trailingStopPct,
+      trailingActivationPct: cfg.exitRules.trailingActivationPct,
 
       // Greeks at entry
       iv: selectedStrike.iv,
@@ -178,7 +208,7 @@ export class DirectionalStrategy {
    * @param {number} premium - option premium per unit
    * @returns {object} { lots, capitalRiskPct, kellyFraction }
    */
-  _calculatePositionSize(premium) {
+  _calculatePositionSize(premium, isAPlusSetup = false) {
     // Get available capital
     const capital = this.capital;
 
@@ -209,17 +239,33 @@ export class DirectionalStrategy {
 
     // Cap at configured max
     const cappedFraction = Math.min(kellyFraction, risk.kelly.maxPositionPct / 100);
-    const effectiveFraction = Math.max(cappedFraction, risk.kelly.minPositionPct / 100);
+    let effectiveFraction = Math.max(cappedFraction, risk.kelly.minPositionPct / 100);
 
-    // Calculate lots (do not force 1 if unaffordable)
-    const maxCapitalForTrade = capital * effectiveFraction;
-    const lotSize = this.lotSize;
-    const costPerLot = premium * lotSize;
+    // v2.2 Conviction Boost
+    if (isAPlusSetup) {
+      const boosted = effectiveFraction * 1.5;
+      effectiveFraction = Math.min(boosted, 0.90);
+      log.debug(`A+ Setup: Boosting allocation from ${(boosted/1.5*100).toFixed(0)}% to ${(effectiveFraction*100).toFixed(0)}%`);
+    }
+
+    // Calculate lots
+    const costPerLot = premium * this.lotSize;
+    let maxCapitalForTrade = capital * effectiveFraction;
+
+    // v2.1 Small Account Optimization: 
+    // If 1 lot is unaffordable at the Kelly fraction but we have enough total margin, 
+    // allow buying 1 lot to prevent being 'locked out' of trades.
+    const maxGlobalLimit = capital * (risk.positionLimits.maxCapitalDeployedPct / 100);
+    if (maxCapitalForTrade < costPerLot && costPerLot <= maxGlobalLimit) {
+      log.info(`Small account detected: Overriding Kelly fraction (${(effectiveFraction*100).toFixed(1)}%) to allow 1 lot (Cost: ₹${costPerLot.toFixed(0)})`);
+      maxCapitalForTrade = costPerLot;
+    }
+
     const maxLots = Math.floor(maxCapitalForTrade / costPerLot);
     const lots = Math.min(maxLots, risk.positionLimits.maxLotsPerTrade);
 
     if (lots <= 0) {
-      log.debug('Capital insufficient for even 1 lot at this premium');
+      log.info(`Skipping trade: Insufficient capital for even 1 lot (Lot cost: ₹${costPerLot.toFixed(0)}, Total available: ₹${capital.toFixed(0)})`);
       return { lots: 0, capitalRiskPct: 0, kellyFraction: effectiveFraction };
     }
 

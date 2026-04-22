@@ -20,7 +20,7 @@ export class RiskManager {
     this.haltReason = null;
     this.cooldownUntil = null;
     this.tradeLog = [];
-    this.startingCapital = 12000; // Updated to match user's default
+    this.startingCapital = 15000; // Realistic base for low-capital scalping
     this.lastWeeklyReset = new Date().toISOString().split('T')[0];
     this.lastMonthlyReset = new Date().toISOString().split('T')[0];
   }

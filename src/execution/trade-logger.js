@@ -51,6 +51,8 @@ export class TradeLogger {
       totalCost: trade.totalCost,
       stopLoss: trade.stopLoss,
       target: trade.target,
+      trailingStop: trade.trailingStop,
+      trailingActivationPct: trade.trailingActivationPct,
       signal: trade.signal,
       spot: trade.spot,
       vix: trade.vix,
@@ -87,6 +89,15 @@ export class TradeLogger {
 
     this._save();
     log.info(`📝 Trade closed: ${tradeId} — PnL: ₹${trade.exit.pnl.toFixed(0)} (${trade.exit.pnlPct}%)`);
+    return trade;
+  }
+
+  /** Update a trade in memory and on disk */
+  updateTrade(tradeId, updates) {
+    const trade = this.trades.find(t => t.id === tradeId);
+    if (!trade) return null;
+    Object.assign(trade, updates);
+    this._save();
     return trade;
   }
 

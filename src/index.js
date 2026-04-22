@@ -22,6 +22,7 @@ import TradeAnalyzer from './analytics/trade-analyzer.js';
 import ParameterOptimizer from './analytics/parameter-optimizer.js';
 import KiteAuthenticator from './auth/auto-login.js';
 import { startDashboard } from './dashboard-server.js';
+import defaultConfig from '../config/default.json' with { type: 'json' };
 
 const log = createLogger('Main');
 
@@ -130,8 +131,9 @@ class TradingSystem {
       this._broadcastDashboard('vix', data);
     });
 
-    // Start strategy evaluation loop (every 60 seconds during market hours)
-    this.evalInterval = setInterval(() => this._evaluationLoop(), 60000);
+    // Start strategy evaluation loop
+    const evalInterval = defaultConfig.dataRefresh.evaluationInterval || 60000;
+    this.evalInterval = setInterval(() => this._evaluationLoop(), evalInterval);
 
     // Fast chain refresh every 15s — keeps LTPs current on dashboard
     this.chainInterval = setInterval(async () => {

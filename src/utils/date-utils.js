@@ -125,14 +125,14 @@ export function dteToYears(dte) {
  * Note: Kite uses a compressed format, this is approximate.
  * We'll rely on the instrument search API for exact symbols.
  */
-export function getNiftyExpiryPrefix(expiryDate) {
+export function getNiftyExpiryPrefix(expiryDate, targetDayOfWeek = 2) {
   const d = new Date(expiryDate);
   const yy = String(d.getFullYear()).slice(2);
   const month = d.getMonth(); // 0-indexed
   const day = String(d.getDate()).padStart(2, '0');
 
   // Check if this is a monthly expiry
-  const monthlyExpiry = getMonthlyExpiry(d.getFullYear(), month);
+  const monthlyExpiry = getMonthlyExpiry(d.getFullYear(), month, targetDayOfWeek);
   const isMonthly = d.getDate() === monthlyExpiry.getDate();
 
   if (isMonthly) {

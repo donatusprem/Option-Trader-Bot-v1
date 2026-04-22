@@ -177,10 +177,14 @@ export function startDashboard(system) {
       const toStr = to.toISOString().split('T')[0] + ' 23:59:59';
 
       const result = await system.kite.getHistoricalData(system.marketData.data.niftyToken || 256265, fetchInterval, fromStr, toStr);
-      let candles = (result?.candles || []).map(c => ({
-        time: Math.floor(new Date(c[0]).getTime() / 1000),
-        open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
-      }));
+      let candles = (result?.candles || []).map(c => {
+        // Ensure date string is treated as IST to avoid timezone shifts
+        const dateStr = c[0].includes('T') ? c[0] : c[0].replace(' ', 'T') + '+05:30';
+        return {
+          time: Math.floor(new Date(dateStr).getTime() / 1000),
+          open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
+        };
+      });
 
       // Aggregate 15min -> 75min (every 5 candles)
       if (interval === '75minute' && candles.length > 0) {

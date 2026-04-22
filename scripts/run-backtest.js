@@ -18,40 +18,58 @@ async function run() {
   const authenticator = new KiteAuthenticator();
 
   try {
-    // 1. Auth
+    // 1. Auth (Try cached token first)
     log.info('Authenticating...');
-    const token = await authenticator.generateSession();
-    kite.setAccessToken(token);
+    try {
+      const cached = kite.loadAccessToken();
+      if (cached) {
+        log.info('Using cached Kite token for backtest');
+      } else {
+        const token = await authenticator.generateSession();
+        kite.setAccessToken(token);
+      }
+    } catch (e) {
+      log.warn('Auth failed, but checking if data exists in cache...');
+    }
 
     // 2. Setup Engine
     const engine = new BacktestEngine(kite);
 
-    // 3. Define Scenarios
     const daysArg = process.argv.find(arg => arg.startsWith('--days='));
-    const days = daysArg ? parseInt(daysArg.split('=')[1]) : 30; // default 30 days for faster check
-
+    const days = daysArg ? parseInt(daysArg.split('=')[1]) : 30; // default 30 days
     const today = new Date().toISOString().split('T')[0];
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
     const fromDate = startDate.toISOString().split('T')[0];
 
+    // 3. Define Scenarios
     const scenarios = [
       {
-        name: 'NAD Sniper v2.1 (Score 8, ITM-3, SL 8%, TP 25%)',
+        name: 'Realistic Scalper (Capital ₹15,000)',
         params: {
           fromDate,
           toDate: today,
-          interval: '5minute', 
-          signalThreshold: 8,
-          adxThreshold: 20,
-          requiredConfirmations: 3,
+          interval: '5minute',
+          capital: 15000,
+          positionPct: 90, // Allow high utilization for small account
+          signalThreshold: 6,
+          adxThreshold: 15,
+          strikeMode: 'OTM',
+          otmOffset: 1
+        }
+      },
+      {
+        name: 'Growth Scalper (Capital ₹40,000)',
+        params: {
+          fromDate,
+          toDate: today,
+          interval: '5minute',
+          capital: 40000,
+          positionPct: 50, 
+          signalThreshold: 6,
+          adxThreshold: 15,
           strikeMode: 'ITM',
-          otmOffset: 3,
-          capital: 12000,
-          positionPct: 15,
-          maxLots: 1,
-          stopLossPct: 8,
-          targetProfitPct: 25
+          otmOffset: 1
         }
       }
     ];

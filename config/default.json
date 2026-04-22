@@ -9,7 +9,7 @@
     "lotSize": 65,
     "tickSize": 0.05,
     "freezeQty": 1801,
-    "weeklyExpiry": "Thursday"
+    "weeklyExpiry": "Tuesday"
   },
   "marketHours": {
     "preOpen": "09:00",
@@ -21,7 +21,7 @@
   "dataRefresh": {
     "ltpIntervalMs": 2000,
     "optionsChainIntervalMs": 15000,
-    "indicatorIntervalMs": 60000,
+    "evaluationInterval": 30000,
     "vixIntervalMs": 30000
   },
   "historical": {

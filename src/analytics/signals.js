@@ -70,13 +70,15 @@ export class SignalGenerator {
 
     // ─── 2. EMA Structure (±3) ──────────────────────────────────────────
     const { fast: emaFast, medium: emaMedium, slow: emaSlow } = indicators.ema;
-    if (emaFast && emaMedium && emaSlow) {
-      if (spot > emaFast && emaFast > emaMedium && emaMedium > emaSlow) {
-        signals.push({ name: 'EMA', value: 'Bull Stack', direction: 'BULLISH', score: 3, reason: '9 > 21 > 50 Bullish Stack' });
-        totalScore += 3;
-      } else if (spot < emaFast && emaFast < emaMedium && emaMedium < emaSlow) {
-        signals.push({ name: 'EMA', value: 'Bear Stack', direction: 'BEARISH', score: -3, reason: '9 < 21 < 50 Bearish Stack' });
-        totalScore -= 3;
+    if (emaFast && emaMedium) {
+      if (spot > emaFast && emaFast > emaMedium) {
+        const score = (emaSlow && emaMedium > emaSlow) ? 3 : 2;
+        signals.push({ name: 'EMA', value: 'Bullish', direction: 'BULLISH', score, reason: score === 3 ? '9 > 21 > 50 Stack' : '9 > 21 Alignment' });
+        totalScore += score;
+      } else if (spot < emaFast && emaFast < emaMedium) {
+        const score = (emaSlow && emaMedium < emaSlow) ? -3 : -2;
+        signals.push({ name: 'EMA', value: 'Bearish', direction: 'BEARISH', score: Math.abs(score), reason: score === -3 ? '9 < 21 < 50 Stack' : '9 < 21 Alignment' });
+        totalScore += score;
       }
     }
 

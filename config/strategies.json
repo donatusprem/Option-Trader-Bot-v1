@@ -6,28 +6,26 @@
       "minSignalScore": 7,
       "requiredConfirmations": 2,
       "minVolumeMultiple": 1.3,
+      "adx": { "threshold": 20 },
       "avoidExpiryDay": false,
       "avoidFirstHour": true,
       "avoidLastHour": true,
-      "maxIvRank": 30
+      "maxVwapDistancePct": 0.5
     },
     "strikeSelection": {
       "mode": "ITM",
-      "otmOffset": 3,
+      "otmOffset": 1,
       "minOI": 100000,
       "maxIVPercentile": 90,
-      "preferredDTE": { "min": 0, "max": 7 }
+      "preferredDelta": 0.6
     },
     "exitRules": {
-      "targetProfitPct": 25,
-      "stopLossPct": 8,
-      "trailingStopPct": 10,
-      "trailingActivationPct": 5,
+      "targetProfitPct": 30,
+      "stopLossPct": 10,
+      "trailingStopPct": 5,
+      "trailingActivationPct": 10,
       "timeDecayExitDTE": 1,
-      "forceExitOnExpiryDay": true,
-      "hardCutoff": "14:45",
-      "staleTradeMinutes": 90,
-      "lossEarlyExitMinutes": 60
+      "intradayCutoff": "14:45"
     },
     "indicators": {
       "rsi": { "period": 14, "overbought": 70, "oversold": 30 },

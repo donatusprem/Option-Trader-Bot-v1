@@ -7,6 +7,7 @@
 
 import puppeteer from 'puppeteer';
 import { TOTP } from 'totp-generator';
+import fs from 'fs';
 import { createLogger } from '../utils/logger.js';
 import 'dotenv/config';
 
@@ -31,10 +32,17 @@ export class KiteAuthenticator {
     let browser = null;
 
     try {
-      browser = await puppeteer.launch({
+      const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+      const launchOptions = {
         headless: "new",
         args: ['--no-sandbox', '--disable-setuid-sandbox']
-      });
+      };
+      
+      if (fs.existsSync(chromePath)) {
+        launchOptions.executablePath = chromePath;
+      }
+
+      browser = await puppeteer.launch(launchOptions);
       const page = await browser.newPage();
 
       // Go to Kite Connect Login

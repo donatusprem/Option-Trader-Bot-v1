@@ -42,6 +42,13 @@ export class PaperPositionMonitor {
       if (!quote?.last_price) continue;
 
       const ltp = quote.last_price;
+      
+      // Update high water mark for trailing stop
+      if (!trade.highWaterMark || ltp > trade.highWaterMark) {
+        this.tradeLogger.updateTrade(trade.id, { highWaterMark: ltp });
+        trade.highWaterMark = ltp; // update in-memory object too
+      }
+
       const reason = this._exitReason(trade, ltp);
       this.broadcast('paper-position-update', { tradeId: trade.id, symbol: trade.symbol, ltp });
 
@@ -77,6 +84,19 @@ export class PaperPositionMonitor {
   _exitReason(trade, ltp) {
     if (trade.stopLoss && ltp <= trade.stopLoss) return 'paper-stop-loss';
     if (trade.target && ltp >= trade.target) return 'paper-target';
+
+    // Trailing Stop Loss Logic
+    if (trade.trailingStop && trade.highWaterMark) {
+      const activationPct = trade.trailingActivationPct || 5; // Default 5% profit to activate
+      const profitPct = ((trade.highWaterMark - trade.premium) / trade.premium) * 100;
+
+      if (profitPct >= activationPct) {
+        const trailingStopPrice = trade.highWaterMark * (1 - trade.trailingStop / 100);
+        if (ltp <= trailingStopPrice) {
+          return 'paper-trailing-stop';
+        }
+      }
+    }
 
     const now = nowIST();
     const mins = now.getHours() * 60 + now.getMinutes();

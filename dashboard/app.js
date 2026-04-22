@@ -554,12 +554,11 @@ function initChart() {
       borderColor: '#2a3040',
       textColor: '#94a3b8',
     },
-    timeScale: {
-      borderColor: '#2a3040',
-      timeVisible: true,
-      secondsVisible: false,
-      timezone: 'Asia/Kolkata',
-    },
+      timeScale: {
+        borderColor: '#2a3040',
+        timeVisible: true,
+        secondsVisible: false,
+      },
   });
 
   // Candlestick series

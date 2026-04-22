@@ -4,7 +4,7 @@
  */
 
 import { createLogger } from '../utils/logger.js';
-import { getNextWeeklyExpiry, getDTE, dteToYears, getNiftyExpiryPrefix } from '../utils/date-utils.js';
+import { getNextWeeklyExpiry, getDTE, dteToYears, getNiftyExpiryPrefix, DAY_MAP } from '../utils/date-utils.js';
 import { impliedVolatility, bsmDelta, bsmGamma, bsmTheta, bsmVega, roundToTick } from '../utils/math.js';
 import config from '../../config/default.json' with { type: 'json' };
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
@@ -35,10 +35,11 @@ export class OptionsChainBuilder {
       return this.chain;
     }
 
-    const expiry = getNextWeeklyExpiry();
+    const expiryDay = config.instrument.weeklyExpiry || 'Thursday';
+    const expiry = getNextWeeklyExpiry(null, DAY_MAP[expiryDay]);
     const dte = getDTE(expiry);
     const T = dteToYears(dte);
-    const prefix = getNiftyExpiryPrefix(expiry);
+    const prefix = getNiftyExpiryPrefix(expiry, DAY_MAP[expiryDay]);
 
     log.info(`Building chain: Spot=${spot}, Expiry=${expiry.toISOString().split('T')[0]}, DTE=${dte.toFixed(1)}, Prefix=${prefix}`);
 

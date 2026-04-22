@@ -39,8 +39,8 @@ export class BacktestEngine {
       signalThreshold      = 7,
       requiredConfirmations = 3,
       minVolumeMultiple    = 1.2,
-      stopLossPct          = 40,
-      targetProfitPct      = 60,
+      stopLossPct          = 20,
+      targetProfitPct      = 40,
       otmOffset            = 1,
       strikeMode           = 'OTM',   // 'ATM' | 'OTM' | 'ITM'
       capital              = 12000,
@@ -233,7 +233,7 @@ export class BacktestEngine {
       const closes = window.map(c => c.close);
       const iv = assumedIV > 0
         ? assumedIV / 100
-        : Math.min(0.65, Math.max(0.08, historicalVolatility(closes.slice(-20), 252)));
+        : Math.max(0.15, Math.min(0.65, historicalVolatility(closes.slice(-20), 252)));
 
       // Institutional Context
       const candles75 = TechnicalIndicators.resample(window, 15);
@@ -270,18 +270,47 @@ export class BacktestEngine {
       const atm       = Math.round(spot / 50) * 50;
       const type      = sig.direction === 'BUY_CALL' ? 'CE' : 'PE';
       
-      // v2.1 Deep ITM Preference (3-strike offset)
-      const effectiveOtmOffset = p.otmOffset !== undefined ? p.otmOffset : 3;
-      const effectiveStrikeMode = p.strikeMode || 'ITM';
+      // v2.1 Adaptive Strike Hunt (Backtest Version)
+      const currentEquity = capital + trades.reduce((sum, t) => sum + t.pnl, 0);
+      const maxCapitalForTrade = currentEquity * (positionPct / 100);
+      
+      let strike = null;
+      let entryPrice = 0;
+      let selectedOtmOffset = p.otmOffset !== undefined ? p.otmOffset : 1;
+      const strikeMode = p.strikeMode || 'OTM';
 
-      let   strike;
-      if (effectiveStrikeMode === 'ATM') {
-        strike = atm;
-      } else if (effectiveStrikeMode === 'OTM') {
-        strike = type === 'CE' ? atm + effectiveOtmOffset * 50 : atm - effectiveOtmOffset * 50;
-      } else { // ITM
-        strike = type === 'CE' ? atm - effectiveOtmOffset * 50 : atm + effectiveOtmOffset * 50;
+      // Hunt loop
+      for (let offset = selectedOtmOffset; offset <= 10; offset++) {
+        let candidateStrike;
+        if (strikeMode === 'ATM') {
+          candidateStrike = atm;
+        } else if (strikeMode === 'OTM') {
+          candidateStrike = type === 'CE' ? atm + offset * 50 : atm - offset * 50;
+        } else { // ITM
+          candidateStrike = type === 'CE' ? atm - offset * 50 : atm + offset * 50;
+        }
+
+        const candidatePrice = bsmPrice(type, spot, candidateStrike, T, RISK_FREE, iv);
+        const candidateCost = candidatePrice * LOT_SIZE;
+
+        if (candidateCost <= maxCapitalForTrade && candidatePrice >= 0.50) {
+          strike = candidateStrike;
+          entryPrice = candidatePrice;
+          selectedOtmOffset = offset;
+          break;
+        }
+        
+        // If we were already OTM and still too expensive, keep stepping OTM.
+        // If we were ITM/ATM, switch to OTM hunt.
+        if (offset === selectedOtmOffset && candidateCost > maxCapitalForTrade) {
+          log.debug(`Strike ${candidateStrike} too expensive (₹${candidateCost.toFixed(0)} > ₹${maxCapitalForTrade.toFixed(0)}). Hunting OTM...`);
+        }
       }
+
+      if (!strike || entryPrice < 0.50) continue; 
+
+      const costPerLot = entryPrice * LOT_SIZE;
+      if (costPerLot > currentEquity) continue;
 
       // v2.1 Spot Pivot SL (Lowest/Highest of last 3 candles)
       const last3 = window.slice(-3);
@@ -289,17 +318,8 @@ export class BacktestEngine {
         ? Math.min(...last3.map(c => c.low)) - 2  // 2 pt buffer
         : Math.max(...last3.map(c => c.high)) + 2; // 2 pt buffer
 
-      const entryPrice = bsmPrice(type, spot, strike, T, RISK_FREE, iv);
-      if (!entryPrice || entryPrice < 0.50) continue; 
-
-      const currentEquity = capital + trades.reduce((sum, t) => sum + t.pnl, 0);
-      const costPerLot = entryPrice * LOT_SIZE;
-      
-      if (costPerLot > currentEquity * (positionPct / 100)) continue;
-      if (costPerLot > currentEquity) continue;
-
       const maxCapital = currentEquity * (positionPct / 100);
-      const lots       = Math.min(maxLots, Math.floor(maxCapital / costPerLot));
+      const lots       = Math.min(maxLots, Math.floor(Math.max(maxCapital, costPerLot) / costPerLot));
       if (lots < 1) continue;
 
       openTrade = {
