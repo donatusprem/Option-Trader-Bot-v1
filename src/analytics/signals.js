@@ -1,31 +1,26 @@
 /**
- * Signal Generator — scores and aggregates technical signals into
- * actionable BUY CALL / BUY PUT recommendations.
+ * Signal Generator v2.4 — "Surgical Scalper"
  *
- * Indicator philosophy (smart money + price action):
+ * Clean architecture: STRUCTURE → TRIGGER → CONFIRM → MACRO FILTER
  *
- *   PRIMARY (trend structure)
- *   ── Supertrend (fixed stateful)  ±2  trend direction anchor
- *   ── EMA structure (price vs stack) ±2  trend alignment
- *   ── VWAP position                ±2  intraday institutional anchor
+ *   STRUCTURE (Must align)
+ *   ── Supertrend                  ±3  trend direction anchor
+ *   ── VWAP position               ±2  institutional value anchor
  *
- *   MOMENTUM CONFIRMATION
- *   ── RSI (momentum mode)          ±2  confirms trend strength, NOT reversal
- *   ── MACD (crossover + zone)      ±2  crossover = high conviction signal
+ *   TRIGGER (Momentum confirmation)
+ *   ── EMA 9/21 alignment          ±3  trend alignment + crossover
+ *   ── RSI momentum                ±2  trend strength (NOT reversal)
  *
- *   PRICE ACTION
- *   ── Candle Pattern               ±2  engulfing / pin bar at key levels
+ *   CONFIRMATION
+ *   ── Volume Surge                ±2  participation validation
+ *   ── OI Buildup                  ±2  smart money positioning
  *
- *   SMART MONEY
- *   ── FII Bias                     ±2  institutional flow direction
- *   ── PCR                          ±1  options market sentiment proxy
+ *   MACRO FILTER (Can veto)
+ *   ── FII Bias                    ±2  institutional flow direction
+ *   ── PCR                         ±2  options market sentiment
  *
- *   FILTER
- *   ── Volume                       ±1  confirms that the move has participation
- *
- *   Max theoretical score: ±16
- *   Default trigger threshold: |score| ≥ 7  (≈ 44% of max)
- *   Regime-adjusted thresholds: 5 (trending) → 9 (high-volatile)
+ *   Max theoretical score: ±18
+ *   Default trigger threshold: |score| ≥ 6
  */
 
 import TechnicalIndicators from './indicators.js';
@@ -39,7 +34,7 @@ export class SignalGenerator {
    * Generate a signal from current candle data.
    * @param {Array}  candles - OHLCV candle array
    * @param {number} vix     - current India VIX
-   * @param {object} context - { pcr, ivRank, niftyFutures, threshold }
+   * @param {object} context - { pcr, fiiBias, regime, threshold, candles75, ... }
    * @returns {object} { direction, score, signals, confidence, timestamp }
    */
   static generate(candles, vix = null, context = {}) {
@@ -54,7 +49,11 @@ export class SignalGenerator {
     let totalScore = 0;
     const spot = indicators.currentClose;
 
-    // ─── 1. Supertrend (±3) ───────────────────────────────────────────
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 1: STRUCTURE — Primary trend anchors (must align for a trade)
+    // ═══════════════════════════════════════════════════════════════════
+
+    // ─── 1a. Supertrend (±3) ─────────────────────────────────────────
     const st = indicators.supertrend;
     if (st) {
       const score = st.trend === 'UP' ? 3 : -3;
@@ -62,14 +61,32 @@ export class SignalGenerator {
         name: 'Supertrend',
         value: st.trend,
         direction: st.trend === 'UP' ? 'BULLISH' : 'BEARISH',
-        score: Math.abs(score),
-        reason: `Supertrend ${st.trend}`
+        score: 3,
+        reason: `Supertrend ${st.trend}${st.flipped ? ' (JUST FLIPPED!)' : ''}`
       });
       totalScore += score;
     }
 
-    // ─── 2. EMA Structure (±3) ──────────────────────────────────────────
-    const { fast: emaFast, medium: emaMedium, slow: emaSlow } = indicators.ema;
+    // ─── 1b. VWAP Position (±2) ──────────────────────────────────────
+    const vwap = indicators.vwap;
+    if (vwap && vwap.vwap) {
+      const vwapScore = spot > vwap.vwap ? 2 : -2;
+      signals.push({
+        name: 'VWAP',
+        value: spot > vwap.vwap ? 'Above' : 'Below',
+        direction: spot > vwap.vwap ? 'BULLISH' : 'BEARISH',
+        score: 2,
+        reason: `Price ${spot > vwap.vwap ? 'above' : 'below'} VWAP (${vwap.vwap.toFixed(0)})`
+      });
+      totalScore += vwapScore;
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 2: TRIGGER — Momentum confirmation
+    // ═══════════════════════════════════════════════════════════════════
+
+    // ─── 2a. EMA Structure (±3) ──────────────────────────────────────
+    const { fast: emaFast, medium: emaMedium, slow: emaSlow } = indicators.ema || {};
     if (emaFast && emaMedium) {
       if (spot > emaFast && emaFast > emaMedium) {
         const score = (emaSlow && emaMedium > emaSlow) ? 3 : 2;
@@ -82,180 +99,273 @@ export class SignalGenerator {
       }
     }
 
-    // ─── 3. VWAP (±2) ──────────────────────────────────────────────────
-    const vwap = indicators.vwap;
-    if (vwap) {
-      const vwapScore = spot > vwap.vwap ? 2 : -2;
-      signals.push({
-        name: 'VWAP',
-        value: spot > vwap.vwap ? 'Above' : 'Below',
-        direction: spot > vwap.vwap ? 'BULLISH' : 'BEARISH',
-        score: Math.abs(vwapScore),
-        reason: `Price ${spot > vwap.vwap ? 'above' : 'below'} VWAP`
-      });
-      totalScore += vwapScore;
-    }
-
-    // ─── 4. RSI (±2) ───────────────────────────────────────────────────
+    // ─── 2b. RSI Momentum (±2) ───────────────────────────────────────
+    // Simple momentum confirmation — NOT reversal/mean-reversion
     const rsi = indicators.rsi;
-    if (rsi !== null) {
-      if (rsi >= 55) {
-        signals.push({ name: 'RSI', value: rsi.toFixed(1), direction: 'BULLISH', score: 2, reason: 'Bullish Momentum (RSI > 55)' });
-        totalScore += 2;
-      } else if (rsi <= 45) {
-        signals.push({ name: 'RSI', value: rsi.toFixed(1), direction: 'BEARISH', score: -2, reason: 'Bearish Momentum (RSI < 45)' });
-        totalScore -= 2;
-      }
-    }
+    if (rsi !== null && rsi !== undefined) {
+      let rsiScore = 0;
+      if (rsi > 55 && rsi < 75) { rsiScore = 2; }       // Bullish momentum (not overbought)
+      else if (rsi < 45 && rsi > 25) { rsiScore = -2; }  // Bearish momentum (not oversold)
+      // Extreme RSI = exhaustion, don't add points
+      else if (rsi >= 75) { rsiScore = -1; }  // Overbought exhaustion warning
+      else if (rsi <= 25) { rsiScore = 1; }   // Oversold exhaustion warning
 
-    // ─── 5. MACD (±2) ──────────────────────────────────────────────────
-    const macd = indicators.macd;
-    if (macd) {
-      if (macd.crossover || (macd.macd > macd.signal)) {
-        signals.push({ name: 'MACD', value: 'Bull', direction: 'BULLISH', score: 2, reason: 'MACD Bullish' });
-        totalScore += 2;
-      } else if (macd.crossunder || (macd.macd < macd.signal)) {
-        signals.push({ name: 'MACD', value: 'Bear', direction: 'BEARISH', score: -2, reason: 'MACD Bearish' });
-        totalScore -= 2;
-      }
-    }
-
-    // ─── 6. Futures Premium Proxy (±2) ──────────────────────────────────
-    const futPrice = context.niftyFutures;
-    if (futPrice) {
-      const premium = futPrice - spot;
-      let fpScore = 0;
-      if (premium > 30) fpScore = 2;
-      else if (premium < -20) fpScore = -2;
-
-      if (fpScore !== 0) {
+      if (rsiScore !== 0) {
         signals.push({
-          name: 'Futures Prem',
-          value: premium.toFixed(1),
-          direction: fpScore > 0 ? 'BULLISH' : 'BEARISH',
-          score: Math.abs(fpScore),
-          reason: `Smart Money Proxy: Premium is ${premium.toFixed(1)} pts`
+          name: 'RSI',
+          value: rsi.toFixed(1),
+          direction: rsiScore > 0 ? 'BULLISH' : 'BEARISH',
+          score: Math.abs(rsiScore),
+          reason: rsi >= 75 ? 'Overbought Exhaustion' : rsi <= 25 ? 'Oversold Exhaustion' : `Momentum RSI ${rsi.toFixed(0)}`
         });
-        totalScore += fpScore;
+        totalScore += rsiScore;
       }
     }
 
-    // ─── 7. PCR (±2) ───────────────────────────────────────────────────
-    const pcrVal = context.pcr;
-    if (pcrVal !== undefined && pcrVal !== null) {
-      let pcrScore = 0;
-      if (pcrVal > 1.2) pcrScore = 2;
-      else if (pcrVal < 0.8) pcrScore = -2;
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 3: CONFIRMATION — Volume + Smart Money
+    // ═══════════════════════════════════════════════════════════════════
 
-      if (pcrScore !== 0) {
-        signals.push({ name: 'PCR', value: pcrVal.toFixed(2), direction: pcrScore > 0 ? 'BULLISH' : 'BEARISH', score: 2, reason: `Sentiment: PCR ${pcrVal.toFixed(2)}` });
-        totalScore += pcrScore;
-      }
-    }
-
-    // ─── 8. Volume Surge (±2 if > 1.3x) ──────────────────────────────────
+    // ─── 3a. Volume Surge (±2 if > 1.2x) ────────────────────────────
     const volRatio = indicators.volumeRatio || 1.0;
-    if (volRatio >= 1.3) {
+    if (volRatio >= 1.2) {
       const volScore = totalScore > 0 ? 2 : (totalScore < 0 ? -2 : 0);
       if (volScore !== 0) {
-        signals.push({ name: 'Volume Surge', value: `${volRatio.toFixed(1)}x`, direction: volScore > 0 ? 'BULLISH' : 'BEARISH', score: 2, reason: 'High Volume Confirmation (>1.3x)' });
+        signals.push({ name: 'Volume', value: `${volRatio.toFixed(1)}x`, direction: volScore > 0 ? 'BULLISH' : 'BEARISH', score: 2, reason: `Volume Surge (${volRatio.toFixed(1)}x avg)` });
         totalScore += volScore;
       }
     }
 
-    // ─── 9. Trap Check (Price Action) ──────────────────────────────────
-    const cp = indicators.candlePattern;
-    if (cp && cp.pattern !== 'NONE') {
-      signals.push({ name: 'Pattern', value: cp.pattern, direction: cp.direction, score: Math.abs(cp.score), reason: cp.pattern });
-      totalScore += cp.score;
+    // ─── 3b. OI Buildup / Smart Money (±2) ──────────────────────────
+    const buildup = context.atmBuildup;
+    if (buildup) {
+      let oiScore = 0;
+      // CE Short Build = Writers selling CE = Resistance = Bearish signal
+      if (buildup.CE?.buildup === 'Short Build') oiScore -= 2;
+      else if (buildup.CE?.buildup === 'Long Unwinding') oiScore -= 1;
+      else if (buildup.CE?.buildup === 'Short Covering') oiScore += 1;
+
+      // PE Short Build = Writers selling PE = Support = Bullish signal
+      if (buildup.PE?.buildup === 'Short Build') oiScore += 2;
+      else if (buildup.PE?.buildup === 'Long Unwinding') oiScore += 1;
+      else if (buildup.PE?.buildup === 'Short Covering') oiScore -= 1;
+
+      if (oiScore !== 0) {
+        signals.push({
+          name: 'OI Buildup',
+          value: `CE:${buildup.CE?.buildup || 'N/A'} PE:${buildup.PE?.buildup || 'N/A'}`,
+          direction: oiScore > 0 ? 'BULLISH' : 'BEARISH',
+          score: Math.abs(oiScore),
+          reason: 'Smart Money Positioning'
+        });
+        totalScore += oiScore;
+      }
     }
 
-    // ─── Compile Result & VIX Adaptation ──────────────────────────────────
-    let threshold = context.threshold || cfg.entryRules.minSignalScore;
-    const regime = vix ? (vix > 22 ? 'NO_TRADE' : (vix > 18 ? 'AVOID' : (vix > 15 ? 'CAUTION' : 'NORMAL'))) : 'NORMAL';
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 4: Institutional SMC (Smart Money Concepts) — (±8)
+    // ═══════════════════════════════════════════════════════════════════
     
-    if (regime === 'NO_TRADE') {
-      return { direction: 'NEUTRAL', score: totalScore, signals, reason: `VIX ${vix} too high (>22)` };
+    const smc = indicators.smc;
+    if (smc) {
+      // 4a. Market Structure Alignment (±4)
+      if (smc.structureAlignment !== 'MIXED') {
+        const score = smc.structureAlignment === 'BULLISH' ? 4 : -4;
+        signals.push({ 
+          name: 'Structure', 
+          value: smc.structureAlignment, 
+          direction: score > 0 ? 'BULLISH' : 'BEARISH', 
+          score: 4, 
+          reason: `MTF Structure Alignment: ${smc.structureAlignment}` 
+        });
+        totalScore += score;
+      }
+
+      // 4b. Value Zones (OB / FVG) (±3)
+      const inDemand = smc.ob?.type === 'DEMAND' && spot <= smc.ob.high * 1.002 && spot >= smc.ob.low * 0.998;
+      const inSupply = smc.ob?.type === 'SUPPLY' && spot >= smc.ob.low * 0.998 && spot <= smc.ob.high * 1.002;
+      
+      if (inDemand) {
+        signals.push({ name: 'Order Block', value: 'DEMAND', direction: 'BULLISH', score: 3, reason: 'Price in Institutional Demand Zone' });
+        totalScore += 3;
+      } else if (inSupply) {
+        signals.push({ name: 'Order Block', value: 'SUPPLY', direction: 'BEARISH', score: 3, reason: 'Price in Institutional Supply Zone' });
+        totalScore -= 3;
+      }
+
+      // 4c. Change of Character (CHoCH) (±2)
+      if (smc.choch) {
+        const score = smc.msb === 'BULLISH' ? 2 : -2;
+        signals.push({ name: 'CHoCH', value: 'Detected', direction: score > 0 ? 'BULLISH' : 'BEARISH', score: 2, reason: 'Change of Character (Trend Shift)' });
+        totalScore += score;
+      }
     }
-    if (regime === 'AVOID') {
-      threshold = 9; 
+
+    // ─── 4d. MTF Candle Confirmation (±2) ───────────────────────────
+    const mtf = indicators.mtf;
+    if (mtf && mtf.alignment !== 'MIXED') {
+      const score = mtf.alignment === 'BULLISH' ? 2 : -2;
+      signals.push({ name: 'MTF Alignment', value: mtf.alignment, direction: score > 0 ? 'BULLISH' : 'BEARISH', score: 2, reason: `Candle Alignment (1m+15m+75m): ${mtf.alignment}` });
+      totalScore += score;
     }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 5: MACRO FILTER — Institutional sentiment (±4)
+    // ═══════════════════════════════════════════════════════════════════
+
+    // ─── 4a. PCR (±2) ───────────────────────────────────────────────
+    const pcrVal = context.pcr;
+    if (pcrVal !== undefined && pcrVal !== null) {
+      let pcrScore = 0;
+      if (pcrVal > 1.2) pcrScore = 2;       // High PCR = More PE writing = Bullish
+      else if (pcrVal < 0.8) pcrScore = -2;  // Low PCR = More CE writing = Bearish
+
+      if (pcrScore !== 0) {
+        signals.push({
+          name: 'PCR',
+          value: pcrVal.toFixed(2),
+          direction: pcrScore > 0 ? 'BULLISH' : 'BEARISH',
+          score: 2,
+          reason: `PCR ${pcrVal.toFixed(2)} — ${pcrScore > 0 ? 'Bullish' : 'Bearish'} Sentiment`
+        });
+        totalScore += pcrScore;
+      }
+    }
+
+    // ─── 4b. FII Bias (±2) ──────────────────────────────────────────
+    const fiiBias = context.fiiBias;
+    if (fiiBias && fiiBias.sentiment) {
+      let fiiScore = 0;
+      const isBullishFii = fiiBias.sentiment.includes('Bullish');
+      const isBearishFii = fiiBias.sentiment.includes('Bearish');
+
+      if (isBullishFii) fiiScore = 2;
+      else if (isBearishFii) fiiScore = -2;
+
+      if (fiiScore !== 0) {
+        signals.push({
+          name: 'FII Bias',
+          value: fiiBias.sentiment,
+          direction: fiiScore > 0 ? 'BULLISH' : 'BEARISH',
+          score: 2,
+          reason: `Macro: FII ${fiiBias.sentiment}`
+        });
+        totalScore += fiiScore;
+      }
+    }
+
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 5: DECISION — Score threshold + Hard Veto Filters
+    // ═══════════════════════════════════════════════════════════════════
+
+    let threshold = context.threshold || 12; // v2.5: Increased for high-conviction SMC setups
+
+    // VIX adaptation: only bump threshold in extreme volatility
+    if (vix && vix > 25) threshold += 2;
 
     const absScore = Math.abs(totalScore);
     let direction = totalScore >= threshold ? 'BUY_CALL'
                     : totalScore <= -threshold ? 'BUY_PUT'
                     : 'NEUTRAL';
 
-    // ─── Hard Veto Filters (v2.1) ───────────────────────────────────────────
     let filterReason = null;
+    let suggestedLimitPriceSpot = null;
+    let entryType = 'MARKET';
 
-    // 1. IV Rank Filter
-    const ivRank = context.ivRank;
-    if (direction !== 'NEUTRAL' && ivRank > 30) {
-      filterReason = `IV Rank ${ivRank} > 30 (Overpriced)`;
-      direction = 'NEUTRAL';
+    // v2.6 Limit Order Logic: If we have an Order Block, use it as a Limit Entry
+    if (direction !== 'NEUTRAL' && smc && smc.ob) {
+      entryType = 'LIMIT';
+      // Entry at 50% of the Order Block (Mean Threshold)
+      suggestedLimitPriceSpot = (smc.ob.high + smc.ob.low) / 2;
     }
 
-    // 2. 75-Minute Trend Filter
-    if (direction !== 'NEUTRAL' && context.candles75?.length >= 50) {
-      const ema75 = TechnicalIndicators.computeAll(context.candles75, params)?.ema;
-      if (ema75 && ema75.fast && ema75.medium) {
-        const trend75 = ema75.fast > ema75.medium ? 'BULLISH' : 'BEARISH';
-        const isHighConviction = absScore >= 12; // Conviction Override
+    // ─── VETO 1: VWAP Overextension ─────────────────────────────────
+    if (direction !== 'NEUTRAL' && vwap && vwap.vwap) {
+      const vwapDist = Math.abs((spot - vwap.vwap) / vwap.vwap) * 100;
+      const vwapLimit = context.maxVwapDist || 0.4;
+      if (vwapDist > vwapLimit) {
+        filterReason = `VETO: Price ${vwapDist.toFixed(2)}% from VWAP (limit ${vwapLimit}%)`;
+        direction = 'NEUTRAL';
+      }
+    }
 
-        if (!isHighConviction && ((direction === 'BUY_CALL' && trend75 !== 'BULLISH') || 
-            (direction === 'BUY_PUT' && trend75 !== 'BEARISH'))) {
-          filterReason = `75m Trend mismatch (${trend75})`;
+    // ─── VETO 2: ADX Trend Strength ─────────────────────────────────
+    if (direction !== 'NEUTRAL' && indicators.adx !== null) {
+      const adxThreshold = context.adxThreshold || 18;
+      if (indicators.adx < adxThreshold && absScore < 10) {
+        filterReason = `VETO: ADX ${indicators.adx.toFixed(1)} < ${adxThreshold} (Choppy)`;
+        direction = 'NEUTRAL';
+      }
+    }
+
+    // ─── VETO 3: Macro Divergence (FII opposes signal in range) ─────
+    if (direction !== 'NEUTRAL' && fiiBias?.sentiment) {
+      const isRange = context.regime === 'RANGEBOUND' || context.regime === 'UNKNOWN';
+      const isBearishFii = fiiBias.sentiment.includes('Bearish');
+      const isBullishFii = fiiBias.sentiment.includes('Bullish');
+
+      if (isRange) {
+        if (direction === 'BUY_CALL' && isBearishFii) {
+          filterReason = 'VETO: Buying calls against Bearish FII in range';
+          direction = 'NEUTRAL';
+        }
+        if (direction === 'BUY_PUT' && isBullishFii) {
+          filterReason = 'VETO: Buying puts against Bullish FII in range';
           direction = 'NEUTRAL';
         }
       }
     }
 
-    // 3. VWAP Overextension (1.0% limit)
-    if (direction !== 'NEUTRAL' && vwap) {
-      const vwapDist = Math.abs(vwap.pctFromVWAP);
-      if (vwapDist > 1.0) {
-        filterReason = `Overextended from VWAP (${vwapDist.toFixed(2)}% > 1.0%)`;
+    // ─── VETO 4: 15m HTF Structure Alignment ────────────────────────
+    // Surgical Scalper must ONLY trade in the direction of the 15m structure
+    if (direction !== 'NEUTRAL' && smc) {
+      if (direction === 'BUY_CALL' && smc.tf15m?.msb !== 'BULLISH') {
+        filterReason = 'VETO: Signal opposes 15m HTF Structure Break';
+        direction = 'NEUTRAL';
+      }
+      if (direction === 'BUY_PUT' && smc.tf15m?.msb !== 'BEARISH') {
+        filterReason = 'VETO: Signal opposes 15m HTF Structure Break';
         direction = 'NEUTRAL';
       }
     }
 
-    // 4. ADX Filter
-    if (direction !== 'NEUTRAL' && indicators.adx !== null) {
-      const adxThreshold = context.adxThreshold || cfg.indicators.adx?.threshold || 20;
-      const isHighConviction = absScore >= 9;
-      if (indicators.adx < adxThreshold && !isHighConviction) {
-        filterReason = `ADX ${indicators.adx.toFixed(1)} < ${adxThreshold} (Choppy)`;
-        direction = 'NEUTRAL';
-      }
-    }
+    // ═══════════════════════════════════════════════════════════════════
+    // STEP 6: COMPILE RESULT
+    // ═══════════════════════════════════════════════════════════════════
 
     const bullishCount = signals.filter(s => s.direction === 'BULLISH').length;
     const bearishCount = signals.filter(s => s.direction === 'BEARISH').length;
     const confirmations = direction === 'BUY_CALL' ? bullishCount
                         : direction === 'BUY_PUT' ? bearishCount : 0;
 
-    const MAX_SCORE = 17;
+    const MAX_SCORE = 26; // v2.5: 3(ST)+2(VWAP)+3(EMA)+2(RSI)+2(VOL)+2(OI)+2(PCR)+2(FII)+4(BOS)+2(CHoCH)+2(MTF)
     const confidence = Math.min(100, (absScore / MAX_SCORE) * 100);
+
+    const signalDetails = signals.map(s => `${s.name}(${s.score})`).join(', ');
+    const reason = filterReason || (direction === 'NEUTRAL' ? `Score ${absScore} < ${threshold} [${signalDetails}]` : `Strategy Approved [${signalDetails}]`);
 
     return {
       direction,
+      entryType,
+      limitPriceSpot: suggestedLimitPriceSpot,
       score: totalScore,
       absScore,
       threshold,
       confirmations,
       confidence: confidence.toFixed(0),
       signals,
-      reason: direction === 'NEUTRAL' ? (filterReason || `Score ${absScore} < ${threshold}`) : 'Strategy Approved',
+      reason,
       indicators: {
         rsi: indicators.rsi?.toFixed(1),
         supertrend: indicators.supertrend?.trend,
         vwap: vwap?.vwap,
         adx: indicators.adx?.toFixed(1),
-        volumeRatio: volRatio.toFixed(1)
+        volumeRatio: volRatio.toFixed(1),
+        ema9: emaFast?.toFixed(1),
+        ema21: emaMedium?.toFixed(1),
       },
       vix,
-      regime,
+      regime: context.regime || 'UNKNOWN',
       timestamp: indicators.timestamp
     };
   }

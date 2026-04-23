@@ -1,60 +1,46 @@
-# Use a Node environment that supports the dependencies needed for Puppeteer (auto-login)
-FROM node:20
+# Nifty Options Trader - Dockerfile
+FROM node:20-slim
 
-# Install necessary libraries for Chromium (Puppeteer)
+# Install dependencies for puppeteer/chrome (used for Kite auto-login)
 RUN apt-get update && apt-get install -y \
-    fonts-liberation \
-    libasound2 \
-    libatk-bridge2.0-0 \
-    libatk1.0-0 \
-    libc6 \
-    libcairo2 \
-    libcups2 \
-    libdbus-1-3 \
-    libexpat1 \
-    libfontconfig1 \
-    libgbm1 \
-    libgcc1 \
-    libglib2.0-0 \
-    libgtk-3-0 \
-    libnspr4 \
+    wget \
+    gnupg \
+    ca-certificates \
+    procps \
     libnss3 \
-    libpango-1.0-0 \
-    libpangocairo-1.0-0 \
-    libstdc++6 \
-    libx11-6 \
-    libx11-xcb1 \
-    libxcb1 \
+    libatk1.0-0 \
+    libatk-bridge2.0-0 \
+    libcups2 \
+    libdrm2 \
+    libxkbcommon0 \
     libxcomposite1 \
-    libxcursor1 \
     libxdamage1 \
     libxext6 \
     libxfixes3 \
-    libxi6 \
     libxrandr2 \
-    libxrender1 \
-    libxss1 \
-    libxtst6 \
-    lsb-release \
-    wget \
-    xdg-utils \
+    libgbm1 \
+    libpango-1.0-0 \
+    libcairo2 \
+    libasound2 \
     --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
 
-# Set working directory
 WORKDIR /app
 
-# Copy dependency files
+# Copy package files
 COPY package*.json ./
 
 # Install dependencies
 RUN npm install
 
-# Copy application source
+# Copy the rest of the application
 COPY . .
 
-# Expose Dashboard and WebSocket ports
-EXPOSE 3000 3001
+# Create directories for persistence
+RUN mkdir -p logs data .sessions
 
-# Run the trading system
+# Expose the dashboard port
+EXPOSE 3000
+
+# Start the trading server
 CMD ["npm", "start"]

@@ -16,6 +16,7 @@ import OptionsChainBuilder from './core/options-chain.js';
 import DirectionalStrategy from './strategies/directional.js';
 import RiskManager from './risk/risk-manager.js';
 import TradeLogger from './execution/trade-logger.js';
+import DataCollector from './execution/data-collector.js';
 import PaperPositionMonitor from './execution/paper-position-monitor.js';
 import RegimeDetector from './analytics/regime-detector.js';
 import TradeAnalyzer from './analytics/trade-analyzer.js';
@@ -47,6 +48,7 @@ class TradingSystem {
     this.tradeAnalyzer = new TradeAnalyzer();
     this.paramOptimizer = new ParameterOptimizer();
     this.authenticator = new KiteAuthenticator();
+    this.dataCollector = new DataCollector();
 
     this.running = false;
     this.evalInterval = null;
@@ -132,7 +134,7 @@ class TradingSystem {
     });
 
     // Start strategy evaluation loop
-    const evalInterval = defaultConfig.dataRefresh.evaluationInterval || 60000;
+    const evalInterval = defaultConfig.dataRefresh.evaluationInterval || 15000;
     this.evalInterval = setInterval(() => this._evaluationLoop(), evalInterval);
 
     // Fast chain refresh every 15s — keeps LTPs current on dashboard
@@ -179,27 +181,6 @@ class TradingSystem {
       const now = nowIST();
       const mins = now.getHours() * 60 + now.getMinutes();
 
-      // v2.1 Rule: 14:45 Hard Intraday Cutoff
-      if (isMarketOpen() && mins >= 14 * 60 + 45) {
-        log.debug('Skipping evaluation — intraday cutoff reached (14:45)');
-        return;
-      }
-
-      // v2.1 Rule: 1 Trade Per Day Max
-      const todayTrades = this.tradeLogger.getTodayTrades();
-      if (todayTrades.length >= 1) {
-        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/1)`);
-        return;
-      }
-
-      // v2.1 Rule: 3-Loss Session Lockout
-      const recentTrades = this.tradeLogger.getSummary().lastTrades || [];
-      const consecutiveLosses = recentTrades.slice(0, 3).filter(t => t.pnl < 0).length;
-      if (consecutiveLosses >= 3) {
-        log.warn('SESSION LOCKOUT: 3 consecutive losses detected. Trading disabled for protection.');
-        return;
-      }
-
       if (!isMarketOpen()) {
         // End-of-day: run optimization if we haven't today
         if (this.evalCount % 60 === 0) { // check once an hour
@@ -220,28 +201,60 @@ class TradingSystem {
         return;
       }
 
+      // v2.1 Rule: 3-Loss Session Lockout (Still prevent trading, but allow logging)
+      const recentTrades = this.tradeLogger.getSummary().lastTrades || [];
+      const consecutiveLosses = recentTrades.slice(0, 3).filter(t => t.pnl < 0).length;
+      let sessionLocked = false;
+      if (consecutiveLosses >= 3) {
+        log.warn('SESSION LOCKOUT: 3 consecutive losses. Recording data but disabling entries.');
+        sessionLocked = true;
+      }
+
       // ─── 1. Build Options Chain ──────────────────────────────────
       await this.optionsChain.buildChain();
       const pcr = this.optionsChain.getPCR();
       const maxPain = this.optionsChain.getMaxPain();
 
-      // ─── 2. Detect Market Regime ─────────────────────────────────
+      // ─── 2. Detect Market Regime & SMC ────────────────────────────
       const vix = this.marketData.data.indiaVIX;
       const suppRes = this.optionsChain.getSupportResistance();
       const regime = this.regimeDetector.detect(candles, vix, pcr);
       
-      // Inject Max Pain for the dashboard
       regime.maxPain = maxPain;
       regime.suppRes = suppRes;
       this._broadcastDashboard('regime', regime);
 
-      // ─── 3. Evaluate Strategy (with regime adaptations) ──────────
+      // ─── 3. Heartbeat Recording (Record BEFORE protection filters) ──
+      const atmBuildup = this.optionsChain.chain.get(Math.round(this.marketData.data.niftySpot / 50) * 50);
       const recommendation = await this.strategy.evaluate(candles, { ...regime, suppRes, volumeRatio: regime.adaptations?.volumeRatio });
+      const currentSignal = this.strategy.getLastSignal();
+      
+      this.dataCollector.record(this.marketData.data, currentSignal, {
+        pcr,
+        smc: regime.smc,
+        mtf: regime.mtf,
+        atmBuildup
+      });
 
-      // Broadcast signal to dashboard regardless
-      const signal = this.strategy.getLastSignal();
-      this._broadcastDashboard('signal', signal);
+      this._broadcastDashboard('signal', currentSignal);
       this._broadcastDashboard('chain', this._centeredChainSlice());
+
+      // ─── 4. Protection Filters (Daily Limit / Lockout) ─────────────
+      // v2.1 Rule: 14:45 Hard Intraday Cutoff
+      if (isMarketOpen() && mins >= 14 * 60 + 45) {
+        log.debug('Skipping evaluation — intraday cutoff reached (14:45)');
+        return;
+      }
+
+      // v2.1 Rule: 5 Trades Per Day Max
+      const todayTrades = this.tradeLogger.getTodayTrades();
+      if (todayTrades.length >= 5) {
+        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/5)`);
+        return;
+      }
+
+      // v2.1 Rule: Session Lockout
+      if (sessionLocked) return;
 
       if (!recommendation) return;
 
@@ -295,9 +308,13 @@ class TradingSystem {
       if (this.mode === 'live') {
         await this._executeTrade(recommendation);
       } else {
-        log.info(`📋 PAPER TRADE: ${recommendation.symbol} @ ₹${recommendation.premium}`);
+        const orderType = recommendation.orderType || 'MARKET';
+        log.info(`📋 PAPER ${orderType} TRADE: ${recommendation.symbol} @ ₹${recommendation.entryPrice}`);
+        
+        recommendation.status = orderType === 'LIMIT' ? 'PENDING' : 'OPEN';
         const tradeId = this.tradeLogger.logEntry(recommendation);
-        this.riskManager.addPosition({ ...recommendation, orderId: tradeId });
+        
+        this.riskManager.addPosition({ ...recommendation, tradeId });
         this._broadcastDashboard('paper-trade', { ...recommendation, tradeId });
         await this._notifyWebhook('paper-trade', { ...recommendation, tradeId });
       }
@@ -309,7 +326,8 @@ class TradingSystem {
 
   async _executeTrade(trade) {
     try {
-      log.info(`🔥 EXECUTING LIVE TRADE: ${trade.symbol}`);
+      const orderType = trade.orderType || 'MARKET';
+      log.info(`🔥 EXECUTING LIVE ${orderType} TRADE: ${trade.symbol} @ ${trade.entryPrice || 'MKT'}`);
 
       // Place main order
       const orderResult = await this.kite.placeOrder({
@@ -318,12 +336,21 @@ class TradingSystem {
         transactionType: 'BUY',
         quantity: trade.quantity,
         product: 'NRML',
-        orderType: 'MARKET',
+        orderType: orderType,
+        price: orderType === 'LIMIT' ? trade.entryPrice : undefined,
         tag: 'AUTOTRADE'
       });
 
       trade.orderId = orderResult.order_id;
+      trade.status = orderType === 'LIMIT' ? 'PENDING' : 'OPEN';
       const tradeId = this.tradeLogger.logEntry(trade);
+      
+      this._broadcastDashboard('order-status-update', {
+        tradeId,
+        orderId: trade.orderId,
+        status: trade.status,
+        price: trade.entryPrice
+      });
 
       // Place GTT stop-loss & take-profit
       if (trade.stopLoss && trade.target) {

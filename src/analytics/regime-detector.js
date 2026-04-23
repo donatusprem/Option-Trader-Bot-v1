@@ -37,11 +37,11 @@ export class RegimeDetector {
         kellyMultiplier: 0.6
       },
       RANGEBOUND: {
-        signalThreshold: 4,       // Unlocked for intraday scalping
-        stopLossPct: 30,
-        targetProfitPct: 50,
+        signalThreshold: 9,       // v2.3 Ultra-Sniper (Only A+ setups)
+        stopLossPct: 15,          // Tight stops for rangebound scalps
+        targetProfitPct: 30,      // Quick targets
         preferredOption: null,
-        kellyMultiplier: 0.4
+        kellyMultiplier: 0.1       // v2.3 Minimum exposure in chop
       },
       HIGH_VOLATILE: {
         signalThreshold: 5,       // Conviction needed but still active
@@ -190,8 +190,10 @@ export class RegimeDetector {
       adaptations: finalAdaptations,
       fiiBias,
       pcr,
+      smc: TechnicalIndicators.detectSMC(candles),
+      mtf: TechnicalIndicators.analyzeMTF(candles),
       analysis,
-      history: this.regimeHistory.slice(-10) // last 10 regime changes
+      history: this.regimeHistory.slice(-10)
     };
   }
 

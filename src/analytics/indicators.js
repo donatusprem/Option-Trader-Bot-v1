@@ -43,7 +43,9 @@ export class TechnicalIndicators {
       currentVolume: volumes[volumes.length - 1],
       currentClose: closes[closes.length - 1],
       previousClose: closes[closes.length - 2],
-      timestamp: candles[candles.length - 1].date
+      timestamp: candles[candles.length - 1].date,
+      smc: this.detectSMC(candles),
+      mtf: this.analyzeMTF(candles)
     };
 
     const rsis = params.rsi ? this.RSISeries(closes, params.rsi.period) : [];
@@ -434,32 +436,47 @@ export class TechnicalIndicators {
     const currBull  = curr.close > curr.open;
     const prevBull  = prev.close > prev.open;
 
-    // Bullish Engulfing: current bullish body completely wraps prior bearish body
+    // 1. Doji (Indecision)
+    if (currBody <= currRange * 0.1) {
+      return { pattern: 'DOJI', direction: 'NEUTRAL', score: 0 };
+    }
+
+    // 2. Marubozu (Strong Momentum)
+    if (currBody >= currRange * 0.9) {
+      const dir = currBull ? 'BULLISH' : 'BEARISH';
+      return { pattern: `${dir}_MARUBOZU`, direction: dir, score: currBull ? 2 : -2 };
+    }
+
+    // 3. Harami (Inside Bar - Reversal/Contraction)
+    if (curr.high <= prev.high && curr.low >= prev.low) {
+      const dir = currBull ? 'BULLISH' : 'BEARISH';
+      return { pattern: 'HARAMI', direction: dir, score: currBull ? 1 : -1 };
+    }
+
+    // 4. Bullish Engulfing
     if (currBull && !prevBull &&
         curr.close >= prev.open && curr.open <= prev.close &&
         currBody >= prevBody * 0.8) {
       return { pattern: 'BULLISH_ENGULFING', direction: 'BULLISH', score: 2 };
     }
 
-    // Bearish Engulfing: current bearish body completely wraps prior bullish body
+    // 5. Bearish Engulfing
     if (!currBull && prevBull &&
         curr.close <= prev.open && curr.open >= prev.close &&
         currBody >= prevBody * 0.8) {
       return { pattern: 'BEARISH_ENGULFING', direction: 'BEARISH', score: -2 };
     }
 
-    // Bullish Pin Bar (Hammer): long lower wick rejecting downside, close in upper half
+    // 6. Bullish Pin Bar (Hammer)
     if (lowerWick >= currBody * 2 &&
         upperWick <= currBody * 1.2 &&
-        currBody >= currRange * 0.1 &&                   // not a doji
         (curr.close - curr.low) / currRange >= 0.55) {
       return { pattern: 'BULLISH_PIN_BAR', direction: 'BULLISH', score: 1 };
     }
 
-    // Bearish Pin Bar (Shooting Star): long upper wick rejecting upside, close in lower half
+    // 7. Bearish Pin Bar (Shooting Star)
     if (upperWick >= currBody * 2 &&
         lowerWick <= currBody * 1.2 &&
-        currBody >= currRange * 0.1 &&
         (curr.high - curr.close) / currRange >= 0.55) {
       return { pattern: 'BEARISH_PIN_BAR', direction: 'BEARISH', score: -1 };
     }
@@ -501,6 +518,138 @@ export class TechnicalIndicators {
     }
 
     return { pivotHigh, pivotLow };
+  }
+
+  // ─── Smart Money Concepts (SMC) ──────────────────────────────────────────────
+  
+  /**
+   * Detect SMC setups: FVG, Order Blocks, and Structure.
+   * Scans across multiple timeframes (MTF).
+   * @param {Array} candles - Base OHLCV array (1m)
+   */
+  static detectSMC(candles) {
+    if (candles.length < 50) return null;
+    
+    // 1. Analyze Base Timeframe (1m)
+    const smc1m = this._detectSMCSingle(candles);
+    
+    // 2. Analyze Execution Timeframe (15m)
+    const candles15m = this.resample(candles, 15);
+    const smc15m = this._detectSMCSingle(candles15m);
+    
+    // 3. Nested FVG Detection
+    let nestedFvg = null;
+    if (smc1m.fvg && smc15m.fvg) {
+      // Check if 1m FVG is within 15m FVG price range
+      const f1 = smc1m.fvg;
+      const f15 = smc15m.fvg;
+      if (f1.type === f15.type && f1.bottom >= f15.bottom && f1.top <= f15.top) {
+        nestedFvg = { ...f1, timeframe: 'NESTED (1m in 15m)' };
+      }
+    }
+
+    return {
+      ...smc1m,
+      tf15m: smc15m,
+      nestedFvg,
+      // MTF Structure Verification
+      structureAlignment: smc1m.msb === smc15m.msb ? smc1m.msb : 'MIXED'
+    };
+  }
+
+  /** Internal helper for single-timeframe SMC */
+  static _detectSMCSingle(candles) {
+    if (candles.length < 20) return { fvg: null, ob: null, msb: 'NEUTRAL', choch: false };
+    
+    const fvgs = [];
+    const obs = [];
+    const lastIdx = candles.length - 1;
+    
+    // 1. Detect FVGs in the last 50 bars
+    for (let i = Math.max(0, lastIdx - 50); i <= lastIdx - 2; i++) {
+      const c1 = candles[i];
+      const c2 = candles[i + 1];
+      const c3 = candles[i + 2];
+      
+      // Bullish FVG (Gap up)
+      if (c3.low > c1.high && c2.close > c2.open) {
+        fvgs.push({ 
+          type: 'BULLISH', 
+          top: c3.low, 
+          bottom: c1.high, 
+          mitigated: candles.slice(i + 3).some(c => c.low <= c1.high),
+          time: c3.date 
+        });
+      }
+      // Bearish FVG (Gap down)
+      else if (c3.high < c1.low && c2.close < c2.open) {
+        fvgs.push({ 
+          type: 'BEARISH', 
+          top: c1.low, 
+          bottom: c3.high, 
+          mitigated: candles.slice(i + 3).some(c => c.high >= c1.low),
+          time: c3.date 
+        });
+      }
+    }
+
+    // 2. Detect Order Blocks (The candle before the FVG-creating impulse)
+    for (const fvg of fvgs) {
+      if (fvg.mitigated) continue;
+      const fvgIdx = candles.findIndex(c => c.date === fvg.time);
+      if (fvgIdx < 2) continue;
+      
+      const ob = candles[fvgIdx - 2];
+      obs.push({
+        type: fvg.type === 'BULLISH' ? 'DEMAND' : 'SUPPLY',
+        high: ob.high,
+        low: ob.low,
+        time: ob.date,
+        mitigated: candles.slice(fvgIdx).some(c => fvg.type === 'BULLISH' ? c.low <= ob.low : c.high >= ob.high)
+      });
+    }
+
+    // 3. Market Structure Break (MSB / BOS) and CHoCH
+    const pivots = this.findPivots(candles, 5, 2);
+    const curr = candles[lastIdx];
+    let msb = 'NEUTRAL';
+    let choch = false;
+
+    if (pivots) {
+      if (curr.close > pivots.pivotHigh) msb = 'BULLISH';
+      else if (curr.close < pivots.pivotLow) msb = 'BEARISH';
+      
+      // CHoCH detection (Simple: MSB against previous trend)
+      const prevC = candles[lastIdx - 1];
+      const prevPivots = this.findPivots(candles.slice(0, -1), 5, 2);
+      if (prevPivots) {
+        if (msb === 'BULLISH' && prevC.close < prevPivots.pivotLow) choch = true;
+        if (msb === 'BEARISH' && prevC.close > prevPivots.pivotHigh) choch = true;
+      }
+    }
+
+    return { 
+      fvg: fvgs.filter(f => !f.mitigated).pop() || null, 
+      ob: obs.filter(o => !o.mitigated).pop() || null, 
+      msb, 
+      choch 
+    };
+  }
+
+  /**
+   * Analyze MTF Candlestick Alignment (1m, 15m, 75m)
+   */
+  static analyzeMTF(candles) {
+    const cp1m = this.CandlePattern(candles);
+    const cp15m = this.CandlePattern(this.resample(candles, 15));
+    const cp75m = this.CandlePattern(this.resample(candles, 75));
+
+    return {
+      m1: cp1m,
+      m15: cp15m,
+      m75: cp75m,
+      alignment: (cp1m.direction === cp15m.direction && cp15m.direction === cp75m.direction) ? cp1m.direction : 'MIXED'
+    };
   }
 }
 

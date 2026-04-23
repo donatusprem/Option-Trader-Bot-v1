@@ -107,15 +107,41 @@ export class BacktestEngine {
     // ── Walk-forward simulation ────────────────────────────────────────────
     const trades    = [];
     let   openTrade = null;
+    let   pendingOrder = null;
 
     for (let i = startIdx; i < candles.length; i++) {
       const bar     = candles[i];
       const barDate = this._dateStr(bar.date);
+      const barDt   = new Date(bar.date);
+      const tMin    = barDt.getHours() * 60 + barDt.getMinutes();
+
+      // ── 0. Handle Pending Limit Orders ────────────────────────────
+      if (pendingOrder) {
+        const t = pendingOrder;
+        const hit = t.optionType === 'CE' 
+          ? bar.low <= t.limitPriceSpot 
+          : bar.high >= t.limitPriceSpot;
+          
+        if (hit) {
+          log.debug(`[${barDate}] LIMIT ORDER FILLED: ${t.signal} @ Spot ${t.limitPriceSpot.toFixed(1)} (Entry: ₹${t.entryPrice})`);
+          openTrade = { ...t, _entryIdx: i, entryDate: barDate };
+          pendingOrder = null;
+          this._dailyTrades++;
+        } else {
+          const age = i - t._signalIdx;
+          if (age > 6) { // Cancel after 30 mins (6 * 5m) if not filled
+            log.debug(`[${barDate}] LIMIT ORDER CANCELLED (STALE): ${t.symbol}`);
+            pendingOrder = null;
+          }
+          continue; // Don't look for new trades while one is pending
+        }
+      }
 
       // ── 1. Check open position exit on this bar ─────────────────────────
       if (openTrade) {
         const t      = openTrade;
         const barDt  = new Date(bar.date);
+        // Kite timestamps are already IST (+0530), use directly
         const hour   = barDt.getHours();
         const min    = barDt.getMinutes();
         const timeVal = hour * 100 + min;
@@ -127,19 +153,19 @@ export class BacktestEngine {
         const strike = t.strike;
         const iv     = t.iv;
 
-        // Sniper Rule 1: STRICT v2.1 Hard Cutoff (2:45 PM)
+        // Sniper Rule 1: STRICT v2.4 Hard Cutoff (2:45 PM) — intraday only, exit with estimated price
         if (timeVal >= 1445) {
-          const intrinsic = type === 'CE'
-            ? Math.max(bar.close - strike, 0)
-            : Math.max(strike - bar.close, 0);
-          const exitPrice = Math.max(intrinsic, 0.05);
+          // Use BSM for better exit estimate (time value isn't zero at 2:45 PM)
+          const exitPrice = this._estimateOptionPrice(type, bar.close, strike, T, iv);
           trades.push(this._closeTrade(t, exitPrice, barDate, 'HARD_CUTOFF_1445', i - t._entryIdx));
           openTrade = null;
           continue;
         }
 
-        // Force exit on or after expiry
-        if (dteNow <= 0) {
+        // Force exit on or after expiry — compare date strings (IST) to avoid UTC midnight bug
+        const barDatePart = barDate;  // already YYYY-MM-DD via _dateStr
+        if (barDatePart > t.expiry) {
+          // Past expiry date — intrinsic only
           const intrinsic = type === 'CE'
             ? Math.max(bar.close - strike, 0)
             : Math.max(strike - bar.close, 0);
@@ -156,8 +182,9 @@ export class BacktestEngine {
         const optBest  = bsmPrice(type, spotBest,  strike, T, RISK_FREE, iv);
         const optWorst = bsmPrice(type, spotWorst, strike, T, RISK_FREE, iv);
 
-        const slPrice  = +(t.entryPrice * (1 - stopLossPct    / 100)).toFixed(2);
-        const tpPrice  = +(t.entryPrice * (1 + targetProfitPct / 100)).toFixed(2);
+        // Use the dynamically calculated SL and TP from entry
+        const slPrice  = t.slPrice;
+        const tpPrice  = t.tpPrice;
         
         const ageMinutes = (i - t._entryIdx) * 5; // assumes 5m interval
         const unrealizedPnlPctNow = ((optWorst - t.entryPrice) / t.entryPrice) * 100;
@@ -176,53 +203,79 @@ export class BacktestEngine {
           continue;
         }
 
-        // v2.1 Institutional Rule: Hard SL on Spot Level (Pivot Break)
-        // Uses lowest low of previous 3 candles at time of entry (passed in t.slPriceSpot)
+        // v2.4 SPOT PIVOT BREAK — Use estimated option price (not worthless intrinsic)
         if (t.slPriceSpot) {
           const pivotBroken = type === 'CE' ? bar.low <= t.slPriceSpot : bar.high >= t.slPriceSpot;
           if (pivotBroken) {
-            const intrinsic = type === 'CE' ? Math.max(bar.close - strike, 0) : Math.max(strike - bar.close, 0);
-            const exitPrice = Math.max(intrinsic, 0.05);
+            // Exit at SL price (not intrinsic ₹0.05 — that was catastrophically wrong)
+            const exitPrice = Math.max(slPrice, t.entryPrice * 0.50);
             trades.push(this._closeTrade(t, exitPrice, barDate, 'SPOT_PIVOT_BREAK', i - t._entryIdx));
+            openTrade = null;
+            this._consecutiveLosses = (this._consecutiveLosses || 0) + 1;
+            continue;
+          }
+        }
+
+        // v2.4 TRAILING STOP (restored)
+        t.peakPrice = Math.max(t.peakPrice || t.entryPrice, optBest);
+        const peakPnlPct = ((t.peakPrice - t.entryPrice) / t.entryPrice) * 100;
+
+        // After +20%: trail 50% of gains from peak
+        if (peakPnlPct >= 20) {
+          const trailingSL = +(t.peakPrice - (t.peakPrice - t.entryPrice) * 0.50).toFixed(2);
+          if (optWorst <= trailingSL) {
+            trades.push(this._closeTrade(t, trailingSL, barDate, 'TRAILING_STOP', i - t._entryIdx));
+            openTrade = null;
+            this._consecutiveLosses = 0;
+            continue;
+          }
+        }
+        // After +10%: lock in breakeven
+        else if (peakPnlPct >= 10) {
+          if (optWorst <= t.entryPrice) {
+            trades.push(this._closeTrade(t, t.entryPrice, barDate, 'BREAKEVEN_LOCK', i - t._entryIdx));
             openTrade = null;
             continue;
           }
         }
 
-        // Dynamic Trailing SL logic
-        t.peakPrice = Math.max(t.peakPrice || 0, optBest);
-        const peakPnlPct = ((t.peakPrice - t.entryPrice) / t.entryPrice) * 100;
-        
-        // v2.1 Trailing: if we hit 5% gain, trail strictly at 10% from peak
-        if (peakPnlPct >= 5) {
-          const trailingSL = +(t.peakPrice * 0.90).toFixed(2);
-          if (optWorst <= trailingSL) {
-             trades.push(this._closeTrade(t, trailingSL, barDate, 'TRAILING_STOP', i - t._entryIdx));
-             openTrade = null;
-             continue;
-          }
-        }
-
+        // Standard SL/TP
         if (optWorst <= slPrice) {
           trades.push(this._closeTrade(t, slPrice, barDate, 'STOP_LOSS', i - t._entryIdx));
           openTrade = null;
+          this._consecutiveLosses = (this._consecutiveLosses || 0) + 1;
           continue;
         }
         if (optBest >= tpPrice) {
           trades.push(this._closeTrade(t, tpPrice, barDate, 'TAKE_PROFIT', i - t._entryIdx));
           openTrade = null;
+          this._consecutiveLosses = 0;
           continue;
         }
-        continue; // position still alive
+        continue;
       }
 
-      // ── 2. No open trade — check for entry signal ───────────────────────
+      // ── 2. No open trade ───────────────────────────────────────────────
+      if (!this._lastDate || this._lastDate !== barDate) {
+          this._dailyTrades = 0;
+          this._consecutiveLosses = 0;
+          this._lastDate = barDate;
+      }
+      
+      // v2.4 KILL SWITCH: Stop after 2 consecutive losses
+      if (this._consecutiveLosses >= 2) continue;
+      if (this._dailyTrades >= 2) continue;  // v2.4: Quality over quantity — max 2 trades/day
       // Time filter (only applies to intraday intervals)
       if (interval !== 'day') {
         const barDt  = new Date(bar.date);
+        // Kite timestamps are already IST
         const tMin   = barDt.getHours() * 60 + barDt.getMinutes();
+        // v2.4: Never enter before 09:30 IST (wait for first 15m candle structure)
+        if (tMin < 9*60+30) continue;
         if (avoidFirstHour && tMin >= 9*60+15 && tMin < 10*60+15) continue;
         if (avoidLastHour  && tMin >= 14*60+30)                    continue;
+        // v2.4: Never enter after 14:30 IST (must have time to reach target)
+        if (tMin >= 14*60+30) continue;
       }
 
       // Rolling window for indicators (last 1000 bars for 75m trend context)
@@ -238,13 +291,29 @@ export class BacktestEngine {
       // Institutional Context
       const candles75 = TechnicalIndicators.resample(window, 15);
 
-      // Signal
+      // Signal — with dynamic regime detection
+      const indicators = TechnicalIndicators.computeAll(window, indicatorParams);
+      let detectedRegime = p.regime || 'UNKNOWN';
+      
+      if (!p.regime && indicators) {
+        const adxVal = indicators.adx || 0;
+        const ema20 = TechnicalIndicators.EMA(closes, 20);
+        const ema50 = TechnicalIndicators.EMA(closes, 50);
+        const slope = ema50 ? (ema20 - ema50) / ema50 * 100 : 0;
+        
+        if (adxVal > 25 && slope > 0.3)       detectedRegime = 'TRENDING_UP';
+        else if (adxVal > 25 && slope < -0.3) detectedRegime = 'TRENDING_DOWN';
+        else if (adxVal < 20)                  detectedRegime = 'RANGEBOUND';
+        else                                    detectedRegime = 'RANGEBOUND';
+      }
+
       const context = {
         backtestMode: true,
         params:       indicatorParams,
         threshold:    signalThreshold,
-        pcr:          null,    // no historical PCR data
-        fiiBias:      null,    // no historical FII data
+        pcr:          p.pcr || null,
+        fiiBias:      p.fiiBias ? { sentiment: p.fiiBias } : null,
+        regime:       detectedRegime,
         candles75,
         maxVwapDist
       };
@@ -262,7 +331,7 @@ export class BacktestEngine {
 
       // DTE Check
       const expiry    = getNextWeeklyExpiry(new Date(barDate), targetDayNum);
-      const expiryStr = expiry.toISOString().split('T')[0];
+      const expiryStr = this._dateStr(expiry);
       const dte       = Math.max(0.5, (expiry - new Date(barDate)) / 864e5);
       const T         = dte / 365;
 
@@ -277,7 +346,14 @@ export class BacktestEngine {
       let strike = null;
       let entryPrice = 0;
       let selectedOtmOffset = p.otmOffset !== undefined ? p.otmOffset : 1;
-      const strikeMode = p.strikeMode || 'OTM';
+      let strikeMode = p.strikeMode || 'OTM';
+
+      // v2.4 Dynamic Expiry Day Override
+      // On 0 DTE, premiums are cheap enough that we can afford ATM.
+      // OTM on 0 DTE is lethal due to Gamma risk.
+      if (dte < 1 && strikeMode === 'OTM') {
+        strikeMode = 'ATM'; // Force ATM on expiry days
+      }
 
       // Hunt loop
       for (let offset = selectedOtmOffset; offset <= 10; offset++) {
@@ -312,18 +388,47 @@ export class BacktestEngine {
       const costPerLot = entryPrice * LOT_SIZE;
       if (costPerLot > currentEquity) continue;
 
-      // v2.1 Spot Pivot SL (Lowest/Highest of last 3 candles)
-      const last3 = window.slice(-3);
-      const pivotSL = type === 'CE' 
-        ? Math.min(...last3.map(c => c.low)) - 2  // 2 pt buffer
-        : Math.max(...last3.map(c => c.high)) + 2; // 2 pt buffer
+      // v2.3 VALUE ENTRY VETO: Do not enter if too far from VWAP in a range
+      const vwapVal = context.params.vwap?.enabled ? TechnicalIndicators.VWAP(window) : null;
+      const vwapDist = vwapVal ? Math.abs((spot - vwapVal) / vwapVal) * 100 : 0;
+      const vwapLimit = (p.regime || 'RANGEBOUND') === 'RANGEBOUND' ? 0.15 : (p.maxVwapDist || 0.4);
+      if (vwapDist > vwapLimit) continue;
+
+      const _hSt = window.map(c => c.high);
+      const _lSt = window.map(c => c.low);
+      const _cSt = window.map(c => c.close);
+      const st = TechnicalIndicators.Supertrend(_hSt, _lSt, _cSt, 10, 3);
+      // Fallback to 15-minute low/high if ST fails
+      const last15 = window.slice(-15);
+      const pivotSL = st ? st.value : (type === 'CE' 
+        ? Math.min(...last15.map(c => c.low)) - 2
+        : Math.max(...last15.map(c => c.high)) + 2);
 
       const maxCapital = currentEquity * (positionPct / 100);
       const lots       = Math.min(maxLots, Math.floor(Math.max(maxCapital, costPerLot) / costPerLot));
       if (lots < 1) continue;
 
-      openTrade = {
-        entryDate:  barDate,
+      // v2.4 DYNAMIC ATR SL (Strike-adjusted)
+      const _h = window.map(c => c.high);
+      const _l = window.map(c => c.low);
+      const _c = window.map(c => c.close);
+      const atr = TechnicalIndicators.ATR(_h, _l, _c, 14);
+      
+      // Calculate approximate delta based on chosen strike relative to spot
+      let delta = 0.5; // default ATM
+      if (type === 'CE') {
+         if (strike > atm + 10) delta = 0.3; // OTM
+         else if (strike < atm - 10) delta = 0.7; // ITM
+      } else { // PE
+         if (strike < atm - 10) delta = 0.3; // OTM
+         else if (strike > atm + 10) delta = 0.7; // ITM
+      }
+
+      const optionAtrSlValue = (2.5 * atr * delta); // Widen to 2.5 to survive 1m/5m noise
+      const slPrice  = +(entryPrice - optionAtrSlValue).toFixed(2);
+      
+      const tradeProposal = {
+        symbol:     sig.direction === 'BUY_CALL' ? 'NIFTY_CALL' : 'NIFTY_PUT', // Placeholder symbol
         entryPrice: +entryPrice.toFixed(2),
         entrySpot:  spot,
         strike,
@@ -334,11 +439,24 @@ export class BacktestEngine {
         quantity:   lots * LOT_SIZE,
         signal:     sig.direction,
         score:      sig.score,
+        signalReason: sig.reason,
         confirmations: sig.confirmations,
         slPriceSpot: pivotSL,
+        slPrice:    slPrice, 
+        tpPrice:    +(entryPrice * (1 + targetProfitPct / 100)).toFixed(2),
         iv:         +iv.toFixed(4),
-        _entryIdx:  i, // internal: for duration calc
+        orderType:  sig.entryType,
+        limitPriceSpot: sig.limitPriceSpot,
+        _signalIdx: i
       };
+
+      if (sig.entryType === 'LIMIT' && sig.limitPriceSpot) {
+        log.debug(`[${barDate}] PLACING LIMIT ORDER: ${tradeProposal.signal} @ Spot ${sig.limitPriceSpot.toFixed(1)} (Est Prem: ₹${entryPrice.toFixed(1)})`);
+        pendingOrder = tradeProposal;
+      } else {
+        openTrade = { ...tradeProposal, _entryIdx: i, entryDate: barDate };
+        this._dailyTrades++;
+      }
     }
 
     // Close any position still open at end of data
@@ -386,7 +504,45 @@ export class BacktestEngine {
   }
 
   _dateStr(dateVal) {
-    return new Date(dateVal).toISOString().split('T')[0];
+    const d = new Date(dateVal);
+    const yyyy = d.getFullYear();
+    const mm = String(d.getMonth() + 1).padStart(2, '0');
+    const dd = String(d.getDate()).padStart(2, '0');
+    return `${yyyy}-${mm}-${dd}`;
+  }
+
+  /**
+   * Estimate option price using BSM for realistic exit pricing.
+   * Used by hard cutoff / time exits where intrinsic alone is misleading.
+   */
+  _estimateOptionPrice(type, spot, strike, T, iv) {
+    if (T <= 0) {
+      // At expiry: intrinsic only
+      const intrinsic = type === 'CE' ? Math.max(spot - strike, 0) : Math.max(strike - spot, 0);
+      return Math.max(intrinsic, 0.05);
+    }
+    
+    const r = 0.065;
+    const d1 = (Math.log(spot / strike) + (r + (iv * iv) / 2) * T) / (iv * Math.sqrt(T));
+    const d2 = d1 - iv * Math.sqrt(T);
+    
+    const cdf = (x) => {
+      const a1 = 0.254829592, a2 = -0.284496736, a3 = 1.421413741;
+      const a4 = -1.453152027, a5 = 1.061405429, p = 0.3275911;
+      const sign = x < 0 ? -1 : 1;
+      x = Math.abs(x) / Math.sqrt(2);
+      const t = 1 / (1 + p * x);
+      const y = 1 - (((((a5 * t + a4) * t) + a3) * t + a2) * t + a1) * t * Math.exp(-x * x);
+      return 0.5 * (1 + sign * y);
+    };
+
+    let price;
+    if (type === 'CE') {
+      price = spot * cdf(d1) - strike * Math.exp(-r * T) * cdf(d2);
+    } else {
+      price = strike * Math.exp(-r * T) * cdf(-d2) - spot * cdf(-d1);
+    }
+    return Math.max(price, 0.05);
   }
 
   async _fetchCandles(interval, from, to) {

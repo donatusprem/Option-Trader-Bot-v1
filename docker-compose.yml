@@ -3,20 +3,29 @@ version: '3.8'
 services:
   nifty-trader:
     build: .
-    container_name: nifty-trader
-    # Restart automatically if the PC reboots or the bot crashes
+    container_name: nifty-options-trader
     restart: always
-    env_file: .env
-    ports:
-      - "3000:3000" # Dashboard API
-      - "3001:3001" # WebSocket
+    environment:
+      - TRADING_MODE=paper
+      - KITE_API_KEY=${KITE_API_KEY}
+      - KITE_API_SECRET=${KITE_API_SECRET}
+      - KITE_USER_ID=${KITE_USER_ID}
+      - KITE_PASSWORD=${KITE_PASSWORD}
+      - KITE_TOTP_SECRET=${KITE_TOTP_SECRET}
+      - PAPER_CAPITAL=15000
+      - PORT=3000
     volumes:
-      # Persist configuration and logs so they aren't lost on restart
-      - ./config:/app/config
       - ./logs:/app/logs
       - ./data:/app/data
-    logging:
-      driver: "json-file"
-      options:
-        max-size: "10mb"
-        max-file: "5"
+      - ./.sessions:/app/.sessions
+    ports:
+      - "3000:3000"
+    healthcheck:
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/status"]
+      interval: 30s
+      timeout: 10s
+      retries: 3
+
+networks:
+  default:
+    name: nifty-network

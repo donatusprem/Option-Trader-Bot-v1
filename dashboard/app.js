@@ -184,6 +184,11 @@ function updateRegime(regime) {
           fill.style.background = vr > 1.3 ? 'var(--accent-cyan)' : 'var(--text-muted)';
       }
   }
+
+  // Draw SMC Zones on Chart
+  if (regime.smc) {
+      drawSMCZones(regime.smc);
+  }
 }
 
 function updatePrice(data) {
@@ -558,6 +563,28 @@ function initChart() {
         borderColor: '#2a3040',
         timeVisible: true,
         secondsVisible: false,
+        tickMarkFormatter: (time, tickMarkType, locale) => {
+          const date = new Date(time * 1000);
+          // Force IST display by adding 5.5h if browser is in UTC, 
+          // or just use a formatter that handles the offset.
+          return date.toLocaleTimeString('en-IN', { 
+            hour: '2-digit', 
+            minute: '2-digit', 
+            hour12: false,
+            timeZone: 'Asia/Kolkata' 
+          });
+        },
+      },
+      localization: {
+        timeFormatter: (time) => {
+          const date = new Date(time * 1000);
+          return date.toLocaleTimeString('en-IN', { 
+            hour: '2-digit', 
+            minute: '2-digit', 
+            hour12: false,
+            timeZone: 'Asia/Kolkata' 
+          });
+        },
       },
   });
 
@@ -662,6 +689,47 @@ async function loadChart(interval) {
   chartRefreshTimer = setTimeout(() => loadChart(currentInterval), refreshMs);
 }
 
+const smcPriceLines = [];
+function drawSMCZones(smc) {
+    if (!chart || !smc) return;
+    
+    // Clear old lines
+    smcPriceLines.forEach(line => candleSeries.removePriceLine(line));
+    smcPriceLines.length = 0;
+
+    // Draw all FVGs as dashed lines
+    if (smc.allFvg) {
+        smc.allFvg.forEach(fvg => {
+            const color = fvg.type === 'BULLISH' ? 'rgba(16,185,129,0.3)' : 'rgba(239,68,68,0.3)';
+            const line = candleSeries.createPriceLine({
+                price: (fvg.top + fvg.bottom) / 2,
+                color: color,
+                lineWidth: 1,
+                lineStyle: LightweightCharts.LineStyle.Dashed,
+                axisLabelVisible: true,
+                title: `FVG (${fvg.type[0]})`,
+            });
+            smcPriceLines.push(line);
+        });
+    }
+
+    // Draw Order Blocks as solid lines
+    if (smc.allOb) {
+        smc.allOb.forEach(ob => {
+            const color = ob.type === 'DEMAND' ? '#10b981' : '#ef4444';
+            const line = candleSeries.createPriceLine({
+                price: (ob.high + ob.low) / 2,
+                color: color,
+                lineWidth: 2,
+                lineStyle: LightweightCharts.LineStyle.Solid,
+                axisLabelVisible: true,
+                title: `OB (${ob.type[0]})`,
+            });
+            smcPriceLines.push(line);
+        });
+    }
+}
+
 // Update live price on chart when WebSocket sends price event
 function updateChartLivePrice(price) {
   if (!candleSeries || !price) return;
@@ -679,8 +747,9 @@ window.addEventListener('load', () => {
 
 function addPosition(trade) {
     if (!state.openTrades) state.openTrades = [];
-    if (!state.openTrades.find(t => t.id === trade.id)) {
-        state.openTrades.push({...trade, ltp: trade.premium});
+    const id = trade.id || trade.tradeId;
+    if (!state.openTrades.find(t => t.id === id)) {
+        state.openTrades.push({...trade, id, ltp: trade.premium});
         renderPositions(state.openTrades);
     }
 }

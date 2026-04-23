@@ -41,16 +41,7 @@ export class DirectionalStrategy {
     const minutes = now.getMinutes();
     const currentTimeMinutes = hours * 60 + minutes;
 
-    // Block 09:15 - 09:45 (Opening Noise)
-    if (currentTimeMinutes >= 555 && currentTimeMinutes <= 585) {
-      log.info('Blocked Window: 09:15 - 09:45 (Opening Noise)');
-      return null;
-    }
-    // Block 14:30 - 15:20 (Late Theta Acceleration)
-    if (currentTimeMinutes >= 870 && currentTimeMinutes <= 920) {
-      log.info('Blocked Window: 14:30 - 15:20 (Late Theta Acceleration)');
-      return null;
-    }
+    // v2.2 Removed restrictive morning/evening filters to capture all volatility windows
 
     // Build context for the signal generator
     const candles75 = TechnicalIndicators.resample(candles, 15); // 15 * 5m = 75m
@@ -58,11 +49,13 @@ export class DirectionalStrategy {
     const context = {
       pcr:          regime?.pcr,
       fiiBias:      regime?.fiiBias,
+      regime:       regime?.regime,    // v2.4 FIX: Pass regime for regime-aware logic
       ivRank:       this.marketData.data.ivRank || 0,
       niftyFutures: this.marketData.data.niftyFutures,
       threshold:    adaptations?.signalThreshold || cfg.entryRules.minSignalScore,
       candles75,
-      maxVwapDist:  1.0 // v2.1 limit
+      maxVwapDist:  0.4,
+      atmBuildup:   this.optionsChain.chain.get(Math.round(this.marketData.data.niftySpot / 50) * 50)
     };
 
     // 1. Generate signal
@@ -93,22 +86,29 @@ export class DirectionalStrategy {
     const expiry = this.optionsChain.currentExpiry;
     if (expiry) {
       const dte = getDTE(expiry);
-      if (dte < cfg.strikeSelection.preferredDTE.min) {
-        log.info(`DTE too low: ${dte.toFixed(1)} < ${cfg.strikeSelection.preferredDTE.min} — too close to expiry`);
+      const minDte = cfg.strikeSelection.preferredDTE?.min ?? 0;
+      if (dte < minDte) {
+        log.info(`DTE too low: ${dte.toFixed(1)} < ${minDte} — too close to expiry`);
         return null;
       }
     }
 
-    // 3. Select the best strike (v2.2 Alpha Intelligence)
+    // 3. Hybrid Strike Selection (v2.2 Best of Both Worlds)
     const optionType = signal.direction === 'BUY_CALL' ? 'CE' : 'PE';
-    let selectedStrike = this.optionsChain.selectStrike(optionType, cfg.strikeSelection);
     
     // Check for A+ Setup (Conviction Override)
     const isAPlusSetup = signal.score >= 9 || (signal.score >= 8 && signal.indicators.volumeRatio >= 1.5);
+    
+    // Select mode: A+ Trend Riding (Deep ITM) vs Scalping (OTM)
+    const selectionCriteria = isAPlusSetup 
+      ? { ...cfg.strikeSelection, mode: 'ITM', otmOffset: 2 } // Deep ITM (ATM±100) for "Big Time Riders"
+      : { ...cfg.strikeSelection }; // Default OTM for Scalping
+    
     if (isAPlusSetup) {
-      log.info(`🔥 A+ SETUP DETECTED (Score: ${signal.score}). Activating High-Conviction Aggression.`);
+      log.info(`🔥 A+ SETUP DETECTED (Score: ${signal.score}). Switching to DEEP ITM for Trend Riding.`);
     }
 
+    let selectedStrike = this.optionsChain.selectStrike(optionType, selectionCriteria);
     let sizing = selectedStrike ? this._calculatePositionSize(selectedStrike.price, isAPlusSetup) : null;
 
     // If unaffordable or delta is too low, hunt for OTM alternatives
@@ -147,22 +147,50 @@ export class DirectionalStrategy {
     }
 
     // 5. Build trade recommendation
+    const lotSize = this.optionsChain.currentLotSize;
+    let lots = sizing.lots;
+
+    // 🛡️ RANGEBOUND GUARD: Cap at 1 lot to save daily limit for trends
+    if (this.currentRegime === 'RANGEBOUND' && lots > 1) {
+      log.debug(`Rangebound Guard: Capping entry at 1 lot (was ${lots}) to preserve daily limit.`);
+      lots = 1;
+    }
+
+    // v2.6 Limit Order Calculation
+    let finalEntryPrice = selectedStrike.price;
+    let orderType = signal.entryType || 'MARKET';
+    
+    if (orderType === 'LIMIT' && signal.limitPriceSpot) {
+      const spotAtSelection = this.marketData.data.niftySpot;
+      const spotTarget = signal.limitPriceSpot;
+      const delta = selectedStrike.delta;
+      
+      // Delta-adjusted limit price estimation: P_limit = P_now + (Spot_limit - Spot_now) * Delta
+      const premiumOffset = (spotTarget - spotAtSelection) * delta;
+      finalEntryPrice = Math.max(1, +(selectedStrike.price + premiumOffset).toFixed(2));
+      
+      log.info(`🎯 Sniper Limit Entry: Spot Target ${spotTarget.toFixed(1)} | Est. Premium ₹${finalEntryPrice} (Delta: ${delta.toFixed(2)})`);
+    }
+
     const trade = {
       action: signal.direction === 'BUY_CALL' ? 'BUY' : 'BUY',
       optionType,
       symbol: selectedStrike.symbol,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
+      entryPrice: finalEntryPrice,
+      orderType: orderType,
+      limitPriceSpot: signal.limitPriceSpot,
       lotSize,
-      lots: sizing.lots,
-      quantity: sizing.lots * lotSize,
-      totalCost: selectedStrike.price * sizing.lots * lotSize,
+      lots: lots,
+      quantity: lots * lotSize,
+      totalCost: finalEntryPrice * lots * lotSize,
       capitalRiskPct: sizing.capitalRiskPct,
       kellyFraction: sizing.kellyFraction,
 
       // Exit levels
-      stopLoss: +(selectedStrike.price * (1 - cfg.exitRules.stopLossPct / 100)).toFixed(2),
-      target: +(selectedStrike.price * (1 + cfg.exitRules.targetProfitPct / 100)).toFixed(2),
+      stopLoss: +(finalEntryPrice * (1 - cfg.exitRules.stopLossPct / 100)).toFixed(2),
+      target: +(finalEntryPrice * (1 + cfg.exitRules.targetProfitPct / 100)).toFixed(2),
       trailingStop: cfg.exitRules.trailingStopPct,
       trailingActivationPct: cfg.exitRules.trailingActivationPct,
 
@@ -180,7 +208,8 @@ export class DirectionalStrategy {
         confidence: signal.confidence,
         confirmations: signal.confirmations,
         indicators: signal.indicators,
-        signals: signal.signals
+        signals: signal.signals,
+        reason: signal.reason
       },
 
       // Metadata
