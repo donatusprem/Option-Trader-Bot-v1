@@ -27,35 +27,45 @@ export class RegimeDetector {
         stopLossPct: 35,
         targetProfitPct: 80,
         preferredOption: 'CE',
-        kellyMultiplier: 0.6
+        kellyMultiplier: 0.6,
+        maxTradesPerDay: 3,       // Trending ride
+        maxConcurrentPositions: 2 // Allow stacking
       },
       TRENDING_DOWN: {
         signalThreshold: 3,
         stopLossPct: 35,
         targetProfitPct: 80,
         preferredOption: 'PE',
-        kellyMultiplier: 0.6
+        kellyMultiplier: 0.6,
+        maxTradesPerDay: 3,       // Trending ride
+        maxConcurrentPositions: 2 // Allow stacking
       },
       RANGEBOUND: {
         signalThreshold: 9,       // v2.3 Ultra-Sniper (Only A+ setups)
         stopLossPct: 15,          // Tight stops for rangebound scalps
         targetProfitPct: 30,      // Quick targets
         preferredOption: null,
-        kellyMultiplier: 0.1       // v2.3 Minimum exposure in chop
+        kellyMultiplier: 0.1,      // v2.3 Minimum exposure in chop
+        maxTradesPerDay: 1,       // One shot in chop
+        maxConcurrentPositions: 1
       },
       HIGH_VOLATILE: {
         signalThreshold: 5,       // Conviction needed but still active
         stopLossPct: 50,
         targetProfitPct: 100,
         preferredOption: null,
-        kellyMultiplier: 0.3
+        kellyMultiplier: 0.3,
+        maxTradesPerDay: 1,       // High risk, low frequency
+        maxConcurrentPositions: 1
       },
       BREAKOUT: {
         signalThreshold: 4,
         stopLossPct: 40,
         targetProfitPct: 100,
         preferredOption: null,
-        kellyMultiplier: 0.5
+        kellyMultiplier: 0.5,
+        maxTradesPerDay: 2,       // Follow the break
+        maxConcurrentPositions: 1 // Wait for trend confirmation to stack
       }
     };
   }

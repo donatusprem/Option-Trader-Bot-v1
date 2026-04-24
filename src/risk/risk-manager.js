@@ -58,7 +58,7 @@ export class RiskManager {
    * @param {number} vix - current India VIX
    * @returns {object} { approved, reason, adjustedTrade }
    */
-  validate(trade, availableCapital, vix = null) {
+  validate(trade, availableCapital, vix = null, adaptations = null) {
     const checks = [];
 
     // 1. System halt check
@@ -98,12 +98,13 @@ export class RiskManager {
     }
     checks.push({ rule: 'Consecutive Losses', status: 'PASS', value: this.consecutiveLosses, limit: cfg.circuitBreakers.maxConsecutiveLosses });
 
-    // 6. Position limit
-    if (this.openPositions.length >= cfg.positionLimits.maxConcurrentPositions) {
-      checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: cfg.positionLimits.maxConcurrentPositions });
-      return { approved: false, reason: 'Max concurrent positions reached', checks };
+    // 6. Position limit (Adaptive)
+    const maxConcurrent = adaptations?.maxConcurrentPositions || cfg.positionLimits.maxConcurrentPositions;
+    if (this.openPositions.length >= maxConcurrent) {
+      checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: maxConcurrent });
+      return { approved: false, reason: `Max concurrent positions reached (${maxConcurrent})`, checks };
     }
-    checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: cfg.positionLimits.maxConcurrentPositions });
+    checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: maxConcurrent });
 
     // 7. Capital check
     const tradeCost = trade.totalCost || (trade.premium * trade.quantity);

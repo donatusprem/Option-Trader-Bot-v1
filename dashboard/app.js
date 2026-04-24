@@ -123,6 +123,9 @@ function handleMessage(msg) {
       if (msg.data) addPosition(msg.data);
       addTradeEntry(msg.data);
       break;
+    case 'order-status-update':
+      updateOrderStatusUI(msg.data);
+      break;
     case 'paper-position-update':
       updatePositionLtp(msg.data);
       break;
@@ -865,6 +868,18 @@ function updatePositionLtp(data) {
     }
 }
 
+function updateOrderStatusUI(update) {
+    const { tradeId, status, price } = update;
+    if (state.openTrades) {
+        const trade = state.openTrades.find(t => t.id === tradeId);
+        if (trade) {
+            trade.status = status;
+            renderPositions(state.openTrades);
+        }
+    }
+    console.log(`Order ${tradeId} updated to ${status} @ ${price}`);
+}
+
 function removePosition(tradeId) {
     if (!state.openTrades) return;
     state.openTrades = state.openTrades.filter(t => t.id !== tradeId);
@@ -891,9 +906,11 @@ function renderPositions(positions) {
         const pnlPct = entry > 0 ? ((ltp - entry) / entry * 100).toFixed(1) : '0';
         const pnlClass = pnl >= 0 ? 'up' : 'down';
         
+        const statusLabel = pos.status === 'PENDING' ? '<span class="status-badge pending">PENDING</span>' : '';
+        
         return `
-            <tr>
-                <td class="pos-symbol">${pos.symbol.replace('NFO:', '')}</td>
+            <tr data-trade-id="${pos.id}">
+                <td class="pos-symbol">${pos.symbol.replace('NFO:', '')} ${statusLabel}</td>
                 <td class="pos-qty">${pos.quantity}</td>
                 <td class="pos-entry">₹${entry.toFixed(2)}</td>
                 <td class="pos-ltp" id="ltp-${pos.id}">₹${ltp.toFixed(2)}</td>

@@ -247,13 +247,15 @@ class TradingSystem {
         return;
       }
 
-      // v3.0 Rule: 1 Trade Per Session (NAD Sniper)
+      // v3.0 Rule: Adaptive Trade Limits (NAD Sniper)
       const todayTrades = this.tradeLogger.getTodayTrades();
       const isPaper = String(this.mode).toLowerCase().trim() === 'paper';
-      const maxTrades = isPaper ? 100 : (riskConfig.positionLimits.maxTradesPerDay || 1);
+      
+      const adaptiveLimit = regime.adaptations?.maxTradesPerDay || (riskConfig.positionLimits.maxTradesPerDay || 1);
+      const maxTrades = isPaper ? 50 : adaptiveLimit; // Higher limit for paper, but still capped
       
       if (todayTrades.length >= maxTrades) {
-        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/${maxTrades}) | Mode: ${this.mode} | isPaper: ${isPaper}`);
+        log.debug(`Skipping: Adaptive limit reached (${todayTrades.length}/${maxTrades}) | Regime: ${regime.regime}`);
         return;
       }
 
@@ -303,7 +305,7 @@ class TradingSystem {
       }
 
       const available = this.riskManager.getAvailableMargin();
-      const riskCheck = this.riskManager.validate(recommendation, available, vix);
+      const riskCheck = this.riskManager.validate(recommendation, available, vix, regime.adaptations);
       this._broadcastDashboard('risk-check', riskCheck);
 
       if (!riskCheck.approved) {
