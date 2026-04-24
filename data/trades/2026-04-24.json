@@ -1,0 +1,94 @@
+[
+  {
+    "id": "T1777003028580",
+    "type": "ENTRY",
+    "timestamp": "2026-04-24T03:57:08.577Z",
+    "symbol": "NFO:NIFTY26APR24150PE",
+    "optionType": "PE",
+    "strike": 24150,
+    "lots": 1,
+    "quantity": 65,
+    "premium": 201.8,
+    "totalCost": 13117,
+    "stopLoss": 117.3,
+    "target": 370.8,
+    "trailingStop": 5,
+    "trailingActivationPct": 10,
+    "signal": {
+      "direction": "BUY_PUT",
+      "score": 3,
+      "confidence": 70,
+      "confirmations": 3,
+      "setup": "BREAKOUT",
+      "setupReason": "Bearish breakout below OR_Low (24080), tested 4x",
+      "indicators": {
+        "rsi": "20.9",
+        "supertrend": "DOWN",
+        "adx": "22.0",
+        "volumeRatio": "1.0",
+        "ema9": "24133.3",
+        "ema21": "24163.3"
+      },
+      "signals": [
+        {
+          "name": "Supertrend",
+          "value": "DOWN",
+          "direction": "BEARISH",
+          "score": 3,
+          "reason": "Supertrend DOWN"
+        },
+        {
+          "name": "EMA",
+          "value": "Bearish",
+          "direction": "BEARISH",
+          "score": 3,
+          "reason": "9 < 21 < 50 Stack"
+        },
+        {
+          "name": "RSI",
+          "value": "20.9",
+          "direction": "BULLISH",
+          "score": 1,
+          "reason": "Oversold Exhaustion"
+        },
+        {
+          "name": "Structure",
+          "value": "BEARISH",
+          "direction": "BEARISH",
+          "score": 4,
+          "reason": "MTF Structure Alignment: BEARISH"
+        },
+        {
+          "name": "Order Block",
+          "value": "SUPPLY",
+          "direction": "BEARISH",
+          "score": 3,
+          "reason": "Price in Institutional Supply Zone"
+        },
+        {
+          "name": "FII Bias",
+          "value": "Bullish",
+          "direction": "BULLISH",
+          "score": 2,
+          "reason": "Macro: FII Bullish"
+        }
+      ],
+      "reason": "BREAKOUT @ OR_Low | Bias: BEARISH | Phase: EXPANSION"
+    },
+    "spot": 24076.45,
+    "vix": 18.86,
+    "iv": "17.9",
+    "delta": "-0.550",
+    "orderId": null,
+    "status": "CLOSED",
+    "highWaterMark": 243.6,
+    "exit": {
+      "timestamp": "2026-04-24T04:09:26.270Z",
+      "exitPrice": 241.65,
+      "exitReason": "manual-liquidation",
+      "pnl": 2590.2499999999995,
+      "pnlPct": "19.7",
+      "holdingMinutes": 12
+    }
+  }
+]
