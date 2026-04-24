@@ -112,26 +112,27 @@ export class FIISentimentTracker {
       const data = JSON.parse(res.body);
       if (!Array.isArray(data) || data.length === 0) throw new Error('Empty response');
 
-      // Find the most recent date's FII row
-      const latest = data[0]; // sorted by date desc
-      const fiiRow = latest; // each row IS the FII data
+      // Find the most recent date's FII row specifically
+      const fiiRow = data.find(row => row.category === 'FII/FPI');
+      if (!fiiRow) throw new Error('FII/FPI category not found in response');
 
       // netVal is net purchase (positive = buying, negative = selling)
-      const netVal = parseFloat(latest.buyValue || 0) - parseFloat(latest.sellValue || 0);
-      log.info(`NSE FII Trade API: Net = ₹${netVal.toFixed(0)} Cr (${netVal >= 0 ? 'Buying' : 'Selling'})`);
+      const netVal = parseFloat(fiiRow.buyValue || 0) - parseFloat(fiiRow.sellValue || 0);
+      log.info(`NSE FII Trade API: Category=${fiiRow.category}, Net = ₹${netVal.toFixed(0)} Cr (${netVal >= 0 ? 'Buying' : 'Selling'})`);
 
       // Derive a long ratio proxy from net buy/sell magnitude
-      // We use a sigmoid: ratio = 0.5 + sigmoid(netVal / 5000)
-      const scale = netVal / 5000; // 5000 Cr is ~1 sigma move
+      // We use a sigmoid: ratio = 0.5 + sigmoid(netVal / 4000)
+      // 4000 Cr is a strong move for a single category
+      const scale = netVal / 4000;
       const sigmoid = 1 / (1 + Math.exp(-scale));
       // Clamp between 0.2 and 0.8
       this.fiiData.longRatio = Math.max(0.2, Math.min(0.8, sigmoid));
       this.fiiData.netBuy = netVal;
-      this.fiiData.lastUpdated = latest.date || new Date().toISOString().split('T')[0];
+      this.fiiData.lastUpdated = fiiRow.date || new Date().toISOString().split('T')[0];
       this.fiiData.source = 'nse-trade-api';
       this.updateBias();
       this.saveCache();
-      log.info(`FII Bias updated from NSE API: ${this.currentBias} (${(this.fiiData.longRatio * 100).toFixed(0)}% Long)`);
+      log.info(`FII Bias updated from NSE Trade API: ${this.currentBias} (${(this.fiiData.longRatio * 100).toFixed(0)}% Long)`);
       return true;
     } catch (e) {
       log.warn(`NSE Trade API failed: ${e.message}`);
@@ -205,17 +206,17 @@ export class FIISentimentTracker {
     }
 
     try {
-      // Layer 1: live NSE Trade API
-      if (await this._fetchFromTradeAPI()) return true;
-    } catch (e) {
-      log.debug('NSE Trade API failed:', e.message);
-    }
-
-    try {
-      // Layer 2: participant OI CSV
+      // Layer 1: participant OI CSV (Derivatives — Higher Conviction for Intraday)
       if (await this._fetchFromParticipantCSV()) return true;
     } catch (e) {
       log.debug('NSE Participant CSV failed:', e.message);
+    }
+
+    try {
+      // Layer 2: live NSE Trade API (Cash Market)
+      if (await this._fetchFromTradeAPI()) return true;
+    } catch (e) {
+      log.debug('NSE Trade API failed:', e.message);
     }
 
     log.warn('All FII data sources failed. Tip: set FII_BIAS=BEARISH in .env to override manually.');

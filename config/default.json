@@ -19,10 +19,10 @@
     "timezone": "Asia/Kolkata"
   },
   "dataRefresh": {
-    "ltpIntervalMs": 2000,
-    "optionsChainIntervalMs": 15000,
-    "evaluationInterval": 30000,
-    "vixIntervalMs": 30000
+    "ltpIntervalMs": 1000,
+    "optionsChainIntervalMs": 5000,
+    "evaluationInterval": 10000,
+    "vixIntervalMs": 10000
   },
   "historical": {
     "candleInterval": "5minute",

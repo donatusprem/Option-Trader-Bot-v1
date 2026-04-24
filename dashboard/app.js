@@ -746,7 +746,9 @@ async function loadChart(interval) {
 
     // Compute VWAP from today's candles only (for intraday intervals)
     if (interval !== 'day') {
-      const todayStr = new Date().toISOString().split('T')[0];
+      // Use the date from the last candle to identify "today" consistently
+      const lastCandle = candles[candles.length - 1];
+      const todayStr = new Date(lastCandle.time * 1000).toISOString().split('T')[0];
       const todayTs = Math.floor(new Date(todayStr + 'T00:00:00+05:30').getTime() / 1000);
       const todayCandles = candles.filter(c => c.time >= todayTs);
 
@@ -754,8 +756,9 @@ async function loadChart(interval) {
         let cumTPV = 0, cumVol = 0;
         const vwapLine = todayCandles.map(c => {
           const tp = (c.high + c.low + c.close) / 3;
-          cumTPV += tp * c.volume;
-          cumVol += c.volume;
+          const vol = c.volume || (lastCandle.volume === 0 ? 1 : 0); // Fallback for indices
+          cumTPV += tp * vol;
+          cumVol += vol;
           return { time: c.time, value: cumVol > 0 ? cumTPV / cumVol : c.close };
         });
         vwapSeries.setData(vwapLine);
@@ -772,9 +775,9 @@ async function loadChart(interval) {
     console.error('Chart load error:', e.message);
   }
 
-  // Auto-refresh
+  // Auto-refresh: Sync with bot evaluation (10s for 1m, 30s for 15m)
   clearTimeout(chartRefreshTimer);
-  const refreshMs = interval === 'minute' ? 30000 : interval === '15minute' ? 60000 : 120000;
+  const refreshMs = interval === 'minute' ? 10000 : interval === '15minute' ? 30000 : 60000;
   chartRefreshTimer = setTimeout(() => loadChart(currentInterval), refreshMs);
 }
 

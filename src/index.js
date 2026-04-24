@@ -24,6 +24,7 @@ import ParameterOptimizer from './analytics/parameter-optimizer.js';
 import KiteAuthenticator from './auth/auto-login.js';
 import { startDashboard } from './dashboard-server.js';
 import defaultConfig from '../config/default.json' with { type: 'json' };
+import riskConfig from '../config/risk.json' with { type: 'json' };
 
 const log = createLogger('Main');
 
@@ -134,7 +135,7 @@ class TradingSystem {
     });
 
     // Start strategy evaluation loop
-    const evalInterval = defaultConfig.dataRefresh.evaluationInterval || 15000;
+    const evalInterval = defaultConfig.dataRefresh.evaluationInterval || 10000;
     this.evalInterval = setInterval(() => this._evaluationLoop(), evalInterval);
 
     // Fast chain refresh every 15s — keeps LTPs current on dashboard
@@ -155,7 +156,7 @@ class TradingSystem {
       } catch (e) {
         log.debug('Chain refresh error', { error: e.message });
       }
-    }, 15000);
+    }, defaultConfig.dataRefresh.optionsChainIntervalMs || 5000);
 
     // Initial evaluation after 10s (let data load)
     setTimeout(() => this._evaluationLoop(), 10000);
@@ -206,8 +207,8 @@ class TradingSystem {
       const consecutiveLosses = recentTrades.slice(0, 3).filter(t => t.pnl < 0).length;
       let sessionLocked = false;
       if (consecutiveLosses >= 3) {
-        log.warn('SESSION LOCKOUT: 3 consecutive losses. Recording data but disabling entries.');
-        sessionLocked = true;
+        log.warn(`SESSION LOCKOUT: 3 consecutive losses. ${this.mode === 'paper' ? 'PAPER OVERRIDE: Continuing evaluation.' : 'Recording data but disabling entries.'}`);
+        sessionLocked = this.mode === 'paper' ? false : true;
       }
 
       // ─── 1. Build Options Chain ──────────────────────────────────
@@ -248,8 +249,11 @@ class TradingSystem {
 
       // v3.0 Rule: 1 Trade Per Session (NAD Sniper)
       const todayTrades = this.tradeLogger.getTodayTrades();
-      if (todayTrades.length >= 1) {
-        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/1) — NAD Sniper: quality > quantity`);
+      const isPaper = String(this.mode).toLowerCase().trim() === 'paper';
+      const maxTrades = isPaper ? 100 : (riskConfig.positionLimits.maxTradesPerDay || 1);
+      
+      if (todayTrades.length >= maxTrades) {
+        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/${maxTrades}) | Mode: ${this.mode} | isPaper: ${isPaper}`);
         return;
       }
 
@@ -258,7 +262,7 @@ class TradingSystem {
       const nextExpiry = getNextWeeklyExpiry(today);
       const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
       const expiryStr = `${nextExpiry.getFullYear()}-${String(nextExpiry.getMonth()+1).padStart(2,'0')}-${String(nextExpiry.getDate()).padStart(2,'0')}`;
-      if (todayStr === expiryStr) {
+      if (todayStr === expiryStr && this.mode !== 'paper') {
         log.debug('Skipping: Expiry day — no fresh option buys (theta decay too high)');
         return;
       }

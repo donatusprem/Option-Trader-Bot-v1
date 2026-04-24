@@ -365,40 +365,64 @@ export class TechnicalIndicators {
   static VWAP(candles) {
     if (!candles || candles.length === 0) return null;
 
-    // Identify today's date from the last candle
-    const lastDate = new Date(candles[candles.length - 1].date);
-    const todayStr = `${lastDate.getFullYear()}-${String(lastDate.getMonth() + 1).padStart(2,'0')}-${String(lastDate.getDate()).padStart(2,'0')}`;
+    // Identify today's date prefix (YYYY-MM-DD) from the last candle
+    // We use string manipulation to be timezone-independent (Kite dates are usually ISO-like)
+    const lastCandle = candles[candles.length - 1];
+    const todayStr = (typeof lastCandle.date === 'string') 
+      ? lastCandle.date.substring(0, 10) 
+      : new Date(lastCandle.date).toISOString().substring(0, 10);
 
-    // Filter only today's candles
-    const todayCandles = candles.filter(c => {
-      const d = new Date(c.date);
-      const ds = `${d.getFullYear()}-${String(d.getMonth() + 1).padStart(2,'0')}-${String(d.getDate()).padStart(2,'0')}`;
-      return ds === todayStr;
-    });
-
+    // Optimized: Scan backwards to find the start of the current day
+    // This is O(M) where M is today's candles, instead of O(N) filtering of all history
+    let startIndex = candles.length - 1;
+    while (startIndex >= 0) {
+      const cDate = (typeof candles[startIndex].date === 'string') 
+        ? candles[startIndex].date 
+        : new Date(candles[startIndex].date).toISOString();
+        
+      if (!cDate.startsWith(todayStr)) break;
+      startIndex--;
+    }
+    
+    const todayCandles = candles.slice(startIndex + 1);
     if (todayCandles.length === 0) return null;
 
-    // Cumulative TP*V and Volume
-    let cumTPV = 0, cumVol = 0;
+    // Single-pass calculation for VWAP and Sigma (Variance)
+    // Using formula: Var(X) = E[X^2] - (E[X])^2
+    let cumTPV = 0;
+    let cumTPV2 = 0; // Cumulative Typical Price squared * Volume
+    let cumVol = 0;
 
-    for (const c of todayCandles) {
-      const tp = (c.high + c.low + c.close) / 3; // Typical Price
-      cumTPV += tp * c.volume;
-      cumVol += c.volume;
-    }
-
-    if (cumVol === 0) return null;
-    const vwap = cumTPV / cumVol;
-
-    // Standard deviation of typical prices from VWAP (for bands)
-    let sumSqDev = 0;
     for (const c of todayCandles) {
       const tp = (c.high + c.low + c.close) / 3;
-      sumSqDev += c.volume * Math.pow(tp - vwap, 2);
+      const vol = c.volume || 0;
+      
+      cumTPV += tp * vol;
+      cumTPV2 += (tp * tp) * vol;
+      cumVol += vol;
     }
-    const sigma = Math.sqrt(sumSqDev / cumVol);
 
-    const currentClose = candles[candles.length - 1].close;
+    // Synthetic VWAP Fallback: If total volume is 0 (e.g. Nifty Spot index),
+    // treat each candle as having volume = 1 to provide a "Cumulative Average Price"
+    if (cumVol === 0) {
+      cumTPV = 0;
+      cumTPV2 = 0;
+      for (const c of todayCandles) {
+        const tp = (c.high + c.low + c.close) / 3;
+        cumTPV += tp;
+        cumTPV2 += (tp * tp);
+      }
+      cumVol = todayCandles.length;
+    }
+
+    const vwap = cumTPV / cumVol;
+    
+    // Variance = E[X^2] - (E[X])^2
+    const meanX2 = cumTPV2 / cumVol;
+    const variance = Math.max(0, meanX2 - (vwap * vwap));
+    const sigma = Math.sqrt(variance);
+
+    const currentClose = lastCandle.close;
     const pctFromVWAP = ((currentClose - vwap) / vwap) * 100;
 
     return {
@@ -409,7 +433,8 @@ export class TechnicalIndicators {
       lower2: +(vwap - 2 * sigma).toFixed(2),
       sigma: +sigma.toFixed(2),
       pctFromVWAP: +pctFromVWAP.toFixed(3),
-      candleCount: todayCandles.length
+      candleCount: todayCandles.length,
+      isSynthetic: (lastCandle.volume === 0 || !lastCandle.volume)
     };
   }
 
