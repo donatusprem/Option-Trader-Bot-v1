@@ -1,30 +1,49 @@
 version: '3.8'
 
 services:
+  tailscale:
+    image: tailscale/tailscale:latest
+    container_name: tailscale-nifty
+    hostname: nifty-trader-vpn
+    environment:
+      - TS_AUTHKEY=${TS_AUTHKEY}
+      - TS_STATE_DIR=/var/lib/tailscale
+    volumes:
+      - ./tailscale-state:/var/lib/tailscale
+      - /dev/net/tun:/dev/net/tun
+    cap_add:
+      - NET_ADMIN
+      - SYS_MODULE
+    restart: unless-stopped
+    ports:
+      - "3000:3000" # Maps host 3000 to tailscale 3000 (which is also trader 3000)
+
   nifty-trader:
     build: .
     container_name: nifty-options-trader
     restart: always
+    # Share the network namespace with tailscale service
+    network_mode: service:tailscale
+    env_file:
+      - .env
     environment:
-      - TRADING_MODE=paper
-      - KITE_API_KEY=${KITE_API_KEY}
-      - KITE_API_SECRET=${KITE_API_SECRET}
-      - KITE_USER_ID=${KITE_USER_ID}
-      - KITE_PASSWORD=${KITE_PASSWORD}
-      - KITE_TOTP_SECRET=${KITE_TOTP_SECRET}
-      - PAPER_CAPITAL=15000
+      - TRADING_MODE=${TRADING_MODE:-paper}
+      - PAPER_CAPITAL=${PAPER_CAPITAL:-15000}
       - PORT=3000
+      - PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
+      - TZ=Asia/Kolkata
     volumes:
       - ./logs:/app/logs
       - ./data:/app/data
       - ./.sessions:/app/.sessions
-    ports:
-      - "3000:3000"
+      - ./dashboard:/app/dashboard
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/status"]
+      test: ["CMD", "curl", "-f", "http://localhost:3000/api/state"]
       interval: 30s
       timeout: 10s
       retries: 3
+    depends_on:
+      - tailscale
 
 networks:
   default:

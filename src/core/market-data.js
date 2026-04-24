@@ -19,6 +19,10 @@ export class MarketDataEngine extends EventEmitter {
       niftyOHLC: null,
       niftyToken: config.instrument.indexToken,
       indiaVIX: null,
+      // Nifty Futures data for Bias Engine
+      niftyFutures: null,        // { ltp, oi, prevClose, prevOI }
+      futuresBasis: null,        // futures LTP - spot LTP
+      futuresOIBuildup: null,    // LONG_BUILDUP | SHORT_BUILDUP | SHORT_COVERING | LONG_UNWINDING
       optionsQuotes: new Map(),
       historicalCandles: [],
       lastUpdate: null
@@ -36,12 +40,16 @@ export class MarketDataEngine extends EventEmitter {
     // VIX polling
     this._poll('vix', config.dataRefresh.vixIntervalMs, () => this._fetchVIX());
 
+    // Futures polling (same interval as VIX)
+    this._poll('futures', config.dataRefresh.vixIntervalMs, () => this._fetchFutures());
+
     // Historical candle refresh every 5 minutes (keeps signal data fresh)
     this._poll('historical', 300000, () => this._fetchHistorical());
 
     // Initial data load
     this._fetchLTP();
     this._fetchVIX();
+    this._fetchFutures();
     this._fetchHistorical();
   }
 
@@ -94,6 +102,40 @@ export class MarketDataEngine extends EventEmitter {
       }
     } catch (e) {
       log.error('VIX fetch failed', { error: e.message });
+    }
+  }
+
+  async _fetchFutures() {
+    try {
+      // Dynamically find current month Nifty Futures symbol
+      // Format: NFO:NIFTY{YY}{MMM}FUT (e.g. NFO:NIFTY26APRFUT)
+      const now = new Date();
+      const yy = String(now.getFullYear()).slice(2);
+      const months = ['JAN','FEB','MAR','APR','MAY','JUN','JUL','AUG','SEP','OCT','NOV','DEC'];
+      const futSymbol = `NFO:NIFTY${yy}${months[now.getMonth()]}FUT`;
+
+      const result = await this.kite.getQuotes([futSymbol]);
+      const futData = result[futSymbol];
+      if (futData) {
+        const prevFutures = this.data.niftyFutures;
+        this.data.niftyFutures = {
+          symbol: futSymbol,
+          ltp: futData.last_price,
+          oi: futData.oi || 0,
+          volume: futData.volume || 0,
+          prevClose: futData.ohlc?.close || prevFutures?.ltp || futData.last_price,
+          prevOI: prevFutures?.oi || futData.oi || 0,
+        };
+
+        // Compute basis (futures - spot)
+        if (this.data.niftySpot) {
+          this.data.futuresBasis = +(futData.last_price - this.data.niftySpot).toFixed(2);
+        }
+
+        log.debug(`Futures: ${futSymbol} @ ${futData.last_price} | OI: ${futData.oi} | Basis: ${this.data.futuresBasis}`);
+      }
+    } catch (e) {
+      log.debug('Futures fetch skipped', { error: e.message });
     }
   }
 

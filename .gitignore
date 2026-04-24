@@ -1,6 +1,5 @@
 node_modules/
 .env
-.env.example
 .DS_Store
 .vscode/
 
@@ -11,3 +10,6 @@ coverage/
 
 *.log
 data/.kite-token
+tailscale-state/
+tests/backtest-data.json
+.sessions/

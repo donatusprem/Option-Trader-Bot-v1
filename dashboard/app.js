@@ -24,6 +24,8 @@ function switchTab(view) {
         backtest.style.display = 'none';
         tabLive.classList.add('active');
         tabBacktest.classList.remove('active');
+        // Mobile init
+        if (window.innerWidth <= 768) showMobilePanel('chart');
     } else {
         live.style.display = 'none';
         backtest.style.display = 'grid';
@@ -31,6 +33,32 @@ function switchTab(view) {
         tabBacktest.classList.add('active');
         // Initialize backtest defaults if needed
         if (typeof initBacktestTab === 'function') initBacktestTab();
+    }
+}
+
+// 📱 MOBILE PANEL SWITCHER
+function showMobilePanel(panelId) {
+    // Update Nav
+    document.querySelectorAll('.nav-item').forEach(el => el.classList.remove('active'));
+    const navBtn = document.getElementById(`mNav-${panelId}`);
+    if (navBtn) navBtn.classList.add('active');
+
+    // Update Panels
+    document.querySelectorAll('.panel').forEach(el => el.classList.remove('mobile-visible'));
+    const targetMap = { 
+        'chart': 'chartPanel', 'chain': 'chainPanel', 
+        'positions': 'positionsPanel', 'signal': 'signalPanel' 
+    };
+    const target = document.getElementById(targetMap[panelId]);
+    if (target) {
+        target.classList.add('mobile-visible');
+        // Ensure chart resizes to new visible container
+        if (panelId === 'chart' && chart) {
+            setTimeout(() => {
+                const container = document.getElementById('chartContainer');
+                chart.applyOptions({ width: container.clientWidth, height: container.clientHeight });
+            }, 50);
+        }
     }
 }
 
@@ -166,9 +194,15 @@ function updateRegime(regime) {
   if (regime.pcr !== undefined) {
       const pcr = Number(regime.pcr);
       const el = document.getElementById('pcrValue');
+      const mel = document.getElementById('mPcrValue');
+      const color = pcr < 0.85 ? '#f43f5e' : (pcr > 1.15 ? '#10b981' : '#cbd5e1');
       if (el) {
           el.textContent = pcr.toFixed(2);
-          el.style.color = pcr < 0.85 ? '#f43f5e' : (pcr > 1.15 ? '#10b981' : '#cbd5e1');
+          el.style.color = color;
+      }
+      if (mel) {
+          mel.textContent = pcr.toFixed(2);
+          mel.style.color = color;
       }
   }
 
@@ -193,20 +227,38 @@ function updateRegime(regime) {
 
 function updatePrice(data) {
   if (data.spot) {
-    document.getElementById('spotPrice').textContent = Number(data.spot).toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    const val = Number(data.spot);
+    document.getElementById('spotPrice').textContent = val.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    const mPrice = document.getElementById('mSpotPrice');
+    if (mPrice) mPrice.textContent = val.toFixed(1);
   }
   const changeEl = document.getElementById('spotChange');
+  const mChangeEl = document.getElementById('mSpotChange');
   if (data.changePct !== undefined && data.changePct !== null) {
     const pct = Number(data.changePct);
     const sign = pct >= 0 ? '+' : '';
-    changeEl.textContent = `${sign}${pct.toFixed(2)}%`;
-    changeEl.className = `spot-change ${pct >= 0 ? 'up' : 'down'}`;
+    const txt = `${sign}${pct.toFixed(2)}%`;
+    const cls = `spot-change ${pct >= 0 ? 'up' : 'down'}`;
+    const mCls = `ticker-change ${pct >= 0 ? 'up' : 'down'}`;
+    
+    if (changeEl) {
+        changeEl.textContent = txt;
+        changeEl.className = cls;
+    }
+    if (mChangeEl) {
+        mChangeEl.textContent = txt;
+        mChangeEl.className = mCls;
+    }
   }
 }
 
 function updateVIX(data) {
   if (data.vix) {
-    document.getElementById('vixValue').textContent = Number(data.vix).toFixed(2);
+    const val = Number(data.vix).toFixed(2);
+    const el = document.getElementById('vixValue');
+    const mel = document.getElementById('mVixValue');
+    if (el) el.textContent = val;
+    if (mel) mel.textContent = val;
   }
 }
 
@@ -247,14 +299,46 @@ function updateSignal(signal) {
     `).join('');
   }
 
-  // Trade panel update
-  if (signal.direction !== 'NEUTRAL') {
-    document.getElementById('tradeStatus').textContent = 'Signal Active';
-    document.getElementById('tradeStatus').style.color = signal.direction === 'BUY_CALL' ? '#10b981' : '#ef4444';
-  } else {
-    document.getElementById('tradeStatus').textContent = 'No Signal';
-    document.getElementById('tradeStatus').style.color = '#64748b';
+  // Diagnostics Checklist
+  if (signal.diagnostics) {
+    const diag = signal.diagnostics;
+    const structure = signal.structure?.structure || 'NEUTRAL';
+    const bias = signal.bias?.bias || 'NEUTRAL';
+    
+    updateDiagItem('diagStructure', structure !== 'RANGE' && structure !== 'UNDEFINED', structure);
+    updateDiagItem('diagBias', bias !== 'NEUTRAL' && bias !== 'NO_TRADE', bias);
+    updateDiagItem('diagMomentum', diag.momentumOk !== 'NEUTRAL', diag.momentumOk);
+    updateDiagItem('diagST', diag.supertrend !== 'NEUTRAL', diag.supertrend);
+    updateDiagItem('diagFib', diag.fibZone === 'IN_ZONE', diag.fibZone === 'IN_ZONE' ? 'IN ZONE' : 'OUTSIDE');
+    updateDiagItem('diagConfirm', signal.direction !== 'NEUTRAL', signal.direction !== 'NEUTRAL' ? 'READY' : 'WAITING');
+
+    // Synergy Update
+    const synergy = signal.bias?.votes?.bullish >= 3 || signal.bias?.votes?.bearish >= 3;
+    const synergyVal = document.getElementById('synergyValue');
+    const synergyBar = document.getElementById('synergyBar');
+    if (synergyVal) {
+        synergyVal.textContent = synergy ? 'HIGH SYNERGY' : 'LOW';
+        synergyVal.style.color = synergy ? 'var(--accent-cyan)' : 'var(--text-muted)';
+    }
+    if (synergyBar) {
+        synergyBar.style.width = synergy ? '100%' : '20%';
+        synergyBar.parentElement.classList.toggle('synergy-active', synergy);
+    }
+
+    // EMA Update
+    const emaVal = document.getElementById('emaValue');
+    if (emaVal) {
+        emaVal.textContent = diag.momentumOk;
+        emaVal.style.color = diag.momentumOk === 'BULLISH' ? 'var(--accent-green)' : (diag.momentumOk === 'BEARISH' ? 'var(--accent-red)' : 'var(--text-muted)');
+    }
   }
+}
+
+function updateDiagItem(id, passed, status) {
+    const el = document.getElementById(id);
+    if (!el) return;
+    el.className = `diag-item ${passed ? 'pass' : 'fail'}`;
+    el.querySelector('.diag-status').textContent = status;
 }
 
 function updateChain(chainData) {
@@ -527,6 +611,11 @@ setInterval(updateClock, 1000);
 updateClock();
 fetchInitialState();
 connect();
+
+// Mobile First Panel
+if (window.innerWidth <= 768) {
+    setTimeout(() => showMobilePanel('chart'), 100);
+}
 
 // ─── Live Candlestick Chart (TradingView Lightweight Charts) ───────────────
 

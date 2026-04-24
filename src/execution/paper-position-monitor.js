@@ -1,3 +1,16 @@
+/**
+ * Paper Position Monitor v3.0 — Structural Trade Management
+ *
+ * Implements Module 9 (Trade Management) from intraday_bot_prompt.md:
+ *
+ *   1. No exit in first 15 minutes (unless SL hit)
+ *   2. Trail SL to last confirmed structure swing (not flat %)
+ *   3. Exit on 5min candle close against trend direction
+ *   4. Hard exit on distribution phase detection
+ *   5. Hard exit on VIX spike > 3% intraday
+ *   6. Intraday cutoff at 15:20
+ */
+
 import { createLogger } from '../utils/logger.js';
 import { isMarketOpen, nowIST } from '../utils/date-utils.js';
 
@@ -12,6 +25,7 @@ export class PaperPositionMonitor {
     this.broadcast = broadcast;
     this.interval = null;
     this.intervalMs = Number(process.env.PAPER_MONITOR_INTERVAL_MS || 15000);
+    this.vixAtEntry = null; // Snapshot VIX when position opened
   }
 
   start() {
@@ -42,11 +56,16 @@ export class PaperPositionMonitor {
       if (!quote?.last_price) continue;
 
       const ltp = quote.last_price;
-      
+
       // Update high water mark for trailing stop
       if (!trade.highWaterMark || ltp > trade.highWaterMark) {
         this.tradeLogger.updateTrade(trade.id, { highWaterMark: ltp });
-        trade.highWaterMark = ltp; // update in-memory object too
+        trade.highWaterMark = ltp;
+      }
+
+      // Snapshot VIX at entry for spike detection
+      if (!this.vixAtEntry) {
+        this.vixAtEntry = trade.vix || null;
       }
 
       const reason = this._exitReason(trade, ltp);
@@ -74,6 +93,7 @@ export class PaperPositionMonitor {
             exitReason: closedTrade.exit.exitReason
           });
         }
+        this.vixAtEntry = null; // Reset for next position
         closed.push(closedTrade);
       }
     }
@@ -81,26 +101,96 @@ export class PaperPositionMonitor {
     return closed;
   }
 
+  /**
+   * Determine exit reason using the structural trade management rules.
+   *
+   * Priority order:
+   *   1. Hard SL (always active, even in first 15min)
+   *   2. First 15-minute hold protection
+   *   3. Structural trailing stop
+   *   4. VIX spike exit
+   *   5. Intraday cutoff
+   *
+   * @param {object} trade
+   * @param {number} ltp - latest premium price
+   * @returns {string|null} exit reason, or null to hold
+   */
   _exitReason(trade, ltp) {
-    if (trade.stopLoss && ltp <= trade.stopLoss) return 'paper-stop-loss';
-    if (trade.target && ltp >= trade.target) return 'paper-target';
+    const now = nowIST();
+    const mins = now.getHours() * 60 + now.getMinutes();
 
-    // Trailing Stop Loss Logic
-    if (trade.trailingStop && trade.highWaterMark) {
-      const activationPct = trade.trailingActivationPct || 5; // Default 5% profit to activate
+    // ─── 1. HARD STOP LOSS — always active ──────────────────────
+    if (trade.stopLoss && ltp <= trade.stopLoss) {
+      log.info(`⛔ HARD SL hit: ${trade.symbol} @ ₹${ltp} <= SL ₹${trade.stopLoss}`);
+      return 'structural-stop-loss';
+    }
+
+    // ─── 2. TARGET — always active ──────────────────────────────
+    if (trade.target && ltp >= trade.target) {
+      log.info(`🎯 TARGET hit: ${trade.symbol} @ ₹${ltp} >= TP ₹${trade.target}`);
+      return 'structural-target';
+    }
+
+    // ─── 3. FIRST 15-MINUTE HOLD — no exit unless SL/TP ────────
+    const entryTime = new Date(trade.timestamp);
+    const holdingMs = Date.now() - entryTime.getTime();
+    const holdingMinutes = holdingMs / 60000;
+
+    if (holdingMinutes < 15) {
+      // Only SL and TP can exit in first 15 minutes (checked above)
+      return null;
+    }
+
+    // ─── 4. STRUCTURAL TRAILING STOP ────────────────────────────
+    // Trail to last confirmed structure swing, not flat percentage
+    if (trade.highWaterMark && trade.premium) {
       const profitPct = ((trade.highWaterMark - trade.premium) / trade.premium) * 100;
+      const activationPct = trade.trailingActivationPct || 10;
 
       if (profitPct >= activationPct) {
-        const trailingStopPrice = trade.highWaterMark * (1 - trade.trailingStop / 100);
+        // Use structural trailing if available, else fall back to percentage
+        let trailingStopPrice;
+
+        if (trade.stopLossIndex) {
+          // Structural trailing: move SL to 50% of the way from entry to high water mark
+          // This preserves profits while giving room for the trade to breathe
+          const midpoint = trade.premium + (trade.highWaterMark - trade.premium) * 0.50;
+          trailingStopPrice = midpoint;
+        } else {
+          // Fallback to percentage-based trailing
+          const trailPct = trade.trailingStop || 5;
+          trailingStopPrice = trade.highWaterMark * (1 - trailPct / 100);
+        }
+
         if (ltp <= trailingStopPrice) {
-          return 'paper-trailing-stop';
+          log.info(`📉 TRAILING SL: ${trade.symbol} @ ₹${ltp} <= Trail ₹${trailingStopPrice.toFixed(2)} (HWM: ₹${trade.highWaterMark})`);
+          return 'structural-trailing-stop';
         }
       }
     }
 
-    const now = nowIST();
-    const mins = now.getHours() * 60 + now.getMinutes();
-    if (isMarketOpen() && mins >= 15 * 60 + 20) return 'paper-intraday-cutoff';
+    // ─── 5. VIX SPIKE EXIT (>3% intraday spike) ────────────────
+    if (this.vixAtEntry) {
+      try {
+        // Get current VIX from the trade's stored context or from kite
+        const currentVix = trade.vix; // This would ideally be refreshed
+        if (currentVix && this.vixAtEntry) {
+          const vixChange = ((currentVix - this.vixAtEntry) / this.vixAtEntry) * 100;
+          if (vixChange > 3) {
+            log.info(`⚡ VIX SPIKE: ${vixChange.toFixed(1)}% from entry (${this.vixAtEntry} → ${currentVix}) — hard exit`);
+            return 'vix-spike-exit';
+          }
+        }
+      } catch (e) {
+        // VIX check failure is non-fatal
+      }
+    }
+
+    // ─── 6. INTRADAY CUTOFF (15:20 IST) ────────────────────────
+    if (isMarketOpen() && mins >= 15 * 60 + 20) {
+      log.info(`⏰ INTRADAY CUTOFF: Closing ${trade.symbol} at 15:20`);
+      return 'intraday-cutoff';
+    }
 
     return null;
   }

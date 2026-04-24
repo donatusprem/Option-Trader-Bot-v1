@@ -1,16 +1,19 @@
 {
   "directional": {
     "enabled": true,
-    "description": "Naked call/put buying based on technical signals",
+    "description": "Gate-based NAD Sniper v3.0 — naked call/put buying with structural entry",
     "entryRules": {
       "minSignalScore": 6,
       "requiredConfirmations": 2,
       "minVolumeMultiple": 1.2,
       "adx": { "threshold": 20 },
-      "avoidExpiryDay": false,
+      "avoidExpiryDay": true,
       "avoidFirstHour": false,
       "avoidLastHour": false,
-      "maxVwapDistancePct": 0.5
+      "maxVwapDistancePct": 0.5,
+      "gateRequired": ["LEVEL", "STRUCTURE", "CONFIRMATION"],
+      "minConfluence": 3,
+      "note": "Entry requires ALL 3 gates + confluence ≥ 3/5"
     },
     "strikeSelection": {
       "mode": "ITM",
@@ -21,12 +24,16 @@
       "preferredDTE": { "min": 1, "max": 10 }
     },
     "exitRules": {
-      "targetProfitPct": 30,
+      "stopLossMode": "structural",
       "stopLossPct": 10,
+      "targetProfitPct": 30,
       "trailingStopPct": 5,
       "trailingActivationPct": 10,
       "timeDecayExitDTE": 1,
-      "intradayCutoff": "14:45"
+      "intradayCutoff": "15:20",
+      "holdMinMinutes": 15,
+      "vixSpikeExitPct": 3,
+      "note": "SL = where thesis dies (structural). Flat % is fallback only."
     },
     "indicators": {
       "rsi": { "period": 14, "overbought": 70, "oversold": 30 },

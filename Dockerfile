@@ -1,7 +1,7 @@
 # Nifty Options Trader - Dockerfile
 FROM node:20-slim
 
-# Install dependencies for puppeteer/chrome (used for Kite auto-login)
+# Install system dependencies for Puppeteer and Chromium
 RUN apt-get update && apt-get install -y \
     wget \
     gnupg \
@@ -22,8 +22,15 @@ RUN apt-get update && apt-get install -y \
     libpango-1.0-0 \
     libcairo2 \
     libasound2 \
+    curl \
+    chromium \
     --no-install-recommends \
     && rm -rf /var/lib/apt/lists/*
+
+# Puppeteer environment variables
+# We use the Debian-provided Chromium which works on both amd64 and arm64 (Apple Silicon)
+ENV PUPPETEER_SKIP_CHROMIUM_DOWNLOAD=true
+ENV PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
 
 WORKDIR /app
 

@@ -32,14 +32,20 @@ export class KiteAuthenticator {
     let browser = null;
 
     try {
-      const chromePath = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
       const launchOptions = {
         headless: "new",
-        args: ['--no-sandbox', '--disable-setuid-sandbox']
+        args: ['--no-sandbox', '--disable-setuid-sandbox', '--disable-dev-shm-usage']
       };
       
-      if (fs.existsSync(chromePath)) {
-        launchOptions.executablePath = chromePath;
+      const executablePath = process.env.PUPPETEER_EXECUTABLE_PATH;
+      const windowsDefault = 'C:\\Program Files\\Google\\Chrome\\Application\\chrome.exe';
+
+      if (executablePath) {
+        log.info(`Using provided executable path: ${executablePath}`);
+        launchOptions.executablePath = executablePath;
+      } else if (fs.existsSync(windowsDefault)) {
+        log.info('Using Windows default Chrome path');
+        launchOptions.executablePath = windowsDefault;
       }
 
       browser = await puppeteer.launch(launchOptions);

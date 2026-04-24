@@ -9,7 +9,7 @@
 
 import 'dotenv/config';
 import { createLogger } from './utils/logger.js';
-import { isMarketOpen, nowIST, formatDateTime } from './utils/date-utils.js';
+import { isMarketOpen, nowIST, formatDateTime, getNextWeeklyExpiry } from './utils/date-utils.js';
 import KiteClient from './core/kite-client.js';
 import MarketDataEngine from './core/market-data.js';
 import OptionsChainBuilder from './core/options-chain.js';
@@ -246,10 +246,20 @@ class TradingSystem {
         return;
       }
 
-      // v2.1 Rule: 5 Trades Per Day Max
+      // v3.0 Rule: 1 Trade Per Session (NAD Sniper)
       const todayTrades = this.tradeLogger.getTodayTrades();
-      if (todayTrades.length >= 5) {
-        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/5)`);
+      if (todayTrades.length >= 1) {
+        log.debug(`Skipping: Daily trade limit reached (${todayTrades.length}/1) — NAD Sniper: quality > quantity`);
+        return;
+      }
+
+      // v3.0 Rule: No Options Buy on Expiry Day
+      const today = nowIST();
+      const nextExpiry = getNextWeeklyExpiry(today);
+      const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
+      const expiryStr = `${nextExpiry.getFullYear()}-${String(nextExpiry.getMonth()+1).padStart(2,'0')}-${String(nextExpiry.getDate()).padStart(2,'0')}`;
+      if (todayStr === expiryStr) {
+        log.debug('Skipping: Expiry day — no fresh option buys (theta decay too high)');
         return;
       }
 

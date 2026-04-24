@@ -1,6 +1,6 @@
 {
   "kelly": {
-    "mode": "risk-constrained",
+    "mode": "deprecated-use-1pct-risk",
     "fractionMultiplier": 0.5,
     "alpha": 0.30,
     "beta": 0.05,
@@ -10,19 +10,26 @@
     "defaultWinRate": 0.45,
     "defaultWinLossRatio": 2.0
   },
+  "riskPerTrade": {
+    "mode": "fixed-percent",
+    "percent": 1.0,
+    "note": "risk_per_trade = capital * 0.01. Position size = risk / (SL_points * delta * lot_value). Hard cap."
+  },
   "circuitBreakers": {
     "maxDailyLossPct": 5,
     "maxWeeklyLossPct": 10,
     "maxMonthlyLossPct": 15,
     "maxConsecutiveLosses": 3,
     "cooldownMinutes": 60,
-    "vixHaltThreshold": 30
+    "vixHaltThreshold": 30,
+    "vixSpikeExitPct": 3
   },
   "positionLimits": {
-    "maxConcurrentPositions": 3,
-    "maxLotsPerTrade": 1,
+    "maxConcurrentPositions": 1,
+    "maxLotsPerTrade": 2,
     "maxCapitalDeployedPct": 60,
-    "minCashReservePct": 20
+    "minCashReservePct": 20,
+    "maxTradesPerDay": 1
   },
   "gtt": {
     "autoPlace": true,

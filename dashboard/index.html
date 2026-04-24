@@ -41,17 +41,17 @@
       </div>
       <div class="alpha-cue-container" id="alphaCues">
         <div class="alpha-cue-item">
-          <span class="alpha-label">VOLUME</span>
-          <span class="alpha-value" id="volRatioValue">1.0x</span>
-          <div class="alpha-bar"><div id="volRatioBar" class="alpha-fill" style="width: 30%"></div></div>
+          <span class="alpha-label">SYNERGY</span>
+          <span class="alpha-value" id="synergyValue">—</span>
+          <div class="alpha-bar"><div id="synergyBar" class="alpha-fill" style="width: 0%"></div></div>
         </div>
         <div class="alpha-cue-item">
-          <span class="alpha-label">BIG MONEY</span>
+          <span class="alpha-label">INSTITUTIONAL BIAS</span>
           <span class="alpha-value" id="fiiValue">—</span>
         </div>
         <div class="alpha-cue-item">
-          <span class="alpha-label">PCR</span>
-          <span class="alpha-value" id="pcrValue">—</span>
+          <span class="alpha-label">EMA MOMENTUM</span>
+          <span class="alpha-value" id="emaValue">—</span>
         </div>
       </div>
     </div>
@@ -64,6 +64,23 @@
       <span class="clock" id="clock">--:--:--</span>
     </div>
   </header>
+
+  <!-- 📱 MOBILE TICKER (Sticky Market Info) -->
+  <div class="mobile-ticker" id="mobileTicker">
+    <div class="ticker-item">
+      <span class="ticker-label">NIFTY</span>
+      <span class="ticker-price" id="mSpotPrice">—</span>
+      <span class="ticker-change" id="mSpotChange">—</span>
+    </div>
+    <div class="ticker-item">
+      <span class="ticker-label">VIX</span>
+      <span class="ticker-value" id="mVixValue">—</span>
+    </div>
+    <div class="ticker-item">
+      <span class="ticker-label">PCR</span>
+      <span class="ticker-value" id="mPcrValue">—</span>
+    </div>
+  </div>
 
   <!-- ═══════════════════════════════════════════════════════ LIVE DASHBOARD -->
   <main class="dashboard-grid" id="liveView">
@@ -147,6 +164,32 @@
           </div>
         </div>
         <div class="signal-indicators" id="signalIndicators"></div>
+        <div class="diagnostics-panel" id="diagnosticsPanel">
+          <div class="diag-item" id="diagStructure">
+            <span class="diag-label">STRUCTURE</span>
+            <span class="diag-status">WAITING</span>
+          </div>
+          <div class="diag-item" id="diagBias">
+            <span class="diag-label">BIAS</span>
+            <span class="diag-status">WAITING</span>
+          </div>
+          <div class="diag-item" id="diagMomentum">
+            <span class="diag-label">MOMENTUM</span>
+            <span class="diag-status">WAITING</span>
+          </div>
+          <div class="diag-item" id="diagST">
+            <span class="diag-label">SUPERTREND</span>
+            <span class="diag-status">WAITING</span>
+          </div>
+          <div class="diag-item" id="diagFib">
+            <span class="diag-label">FIB ZONE</span>
+            <span class="diag-status">WAITING</span>
+          </div>
+          <div class="diag-item" id="diagConfirm">
+            <span class="diag-label">CONFIRM</span>
+            <span class="diag-status">WAITING</span>
+          </div>
+        </div>
       </section>
 
       <section class="panel risk-panel" id="riskPanel">
@@ -322,6 +365,25 @@
     </main>
 
   </div><!-- /backtestView -->
+
+  <nav class="mobile-nav" id="mobileNav">
+    <button class="nav-item active" id="mNav-chart" onclick="showMobilePanel('chart')">
+      <span class="nav-icon">📈</span>
+      <span class="nav-text">Chart</span>
+    </button>
+    <button class="nav-item" id="mNav-chain" onclick="showMobilePanel('chain')">
+      <span class="nav-icon">⛓️</span>
+      <span class="nav-text">Chain</span>
+    </button>
+    <button class="nav-item" id="mNav-positions" onclick="showMobilePanel('positions')">
+      <span class="nav-icon">💼</span>
+      <span class="nav-text">Trade</span>
+    </button>
+    <button class="nav-item" id="mNav-signal" onclick="showMobilePanel('signal')">
+      <span class="nav-icon">🎯</span>
+      <span class="nav-text">Signal</span>
+    </button>
+  </nav>
 
   <script src="app.js"></script>
   <script src="backtest.js"></script>

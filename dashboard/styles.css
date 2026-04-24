@@ -624,6 +624,78 @@ input[type="range"]::-webkit-slider-thumb {
 .indicator-dot.bullish { background: var(--accent-green); box-shadow: 0 0 6px rgba(16,185,129,0.4); }
 .indicator-dot.bearish { background: var(--accent-red); box-shadow: 0 0 6px rgba(239,68,68,0.4); }
 .indicator-dot.neutral { background: var(--text-muted); }
+.indicator-dot.waiting { background: #1e293b; border: 1px solid var(--border); }
+
+/* ─── DIAGNOSTICS PANEL (Checklist) ──────────────────────────────────────── */
+
+.diagnostics-panel {
+  padding: 0 18px 18px;
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+}
+
+.diag-item {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: 10px 14px;
+  background: rgba(255, 255, 255, 0.03);
+  border-radius: var(--radius-sm);
+  border: 1px solid transparent;
+  transition: all 0.3s;
+}
+
+.diag-item.active {
+  background: rgba(6, 182, 212, 0.05);
+  border-color: rgba(6, 182, 212, 0.2);
+}
+
+.diag-label {
+  font-size: 10px;
+  font-weight: 700;
+  letter-spacing: 1.5px;
+  color: var(--text-muted);
+}
+
+.diag-status {
+  font-family: var(--font-mono);
+  font-size: 11px;
+  font-weight: 700;
+  padding: 2px 8px;
+  border-radius: 4px;
+  background: #1e293b;
+  color: #64748b;
+}
+
+.diag-item.pass .diag-status {
+  background: rgba(16, 185, 129, 0.15);
+  color: var(--accent-green);
+}
+
+.diag-item.fail .diag-status {
+  background: rgba(239, 68, 68, 0.15);
+  color: var(--accent-red);
+}
+
+.diag-item.waiting .diag-status {
+  background: rgba(100, 116, 139, 0.1);
+  color: var(--text-muted);
+}
+
+.diag-item.pass { border-color: rgba(16, 185, 129, 0.2); }
+.diag-item.fail { border-color: rgba(239, 68, 68, 0.2); }
+
+/* Synergy Glow Animation */
+@keyframes synergy-glow {
+  0%, 100% { box-shadow: 0 0 10px rgba(0, 242, 254, 0.2); }
+  50% { box-shadow: 0 0 25px rgba(0, 242, 254, 0.5); }
+}
+
+.synergy-active {
+  animation: synergy-glow 2s infinite;
+  border-color: var(--accent-cyan) !important;
+}
 
 /* ─── TRADE PANEL ────────────────────────────────────────────────────────── */
 
@@ -1015,34 +1087,131 @@ input[type="range"]::-webkit-slider-thumb {
 
 /* ─── RESPONSIVE ─────────────────────────────────────────────────────────── */
 
-@media (max-width: 1200px) {
+/* ─── RESPONSIVE & MOBILE OVERHAUL ─────────────────────────────────────────── */
+:root {
+  --mobile-ticker-h: 40px;
+  --mobile-nav-h: 65px;
+}
+
+.mobile-ticker, .mobile-nav { display: none; }
+
+@media (max-width: 1024px) {
+  .header-center { gap: 16px; }
+  .alpha-cue-container { display: none; }
   .dashboard-grid {
-    grid-template-columns: 1fr 1fr;
-    grid-template-rows: 260px auto auto auto;
+    grid-template-columns: 1fr;
     grid-template-areas:
-      "chart      chart"
-      "signal     risk"
-      "positions  positions"
-      "trade      chain"
-      "log        log";
+      "chart"
+      "chain"
+      "positions"
+      "sidebar"
+      "logs";
     height: auto;
-    overflow: visible;
   }
 }
 
 @media (max-width: 768px) {
-  .dashboard-grid {
-    grid-template-columns: 1fr;
-    grid-template-areas:
-      "signal"
-      "positions"
-      "trade"
-      "risk"
-      "chart"
-      "chain"
-      "log";
+  body { padding-bottom: var(--mobile-nav-h); }
+  
+  .header {
+    padding: 10px 16px;
+    justify-content: space-between;
   }
+  .header-left .logo-text { font-size: 13px; }
   .header-center { display: none; }
+  .header-right .clock { display: none; }
+  .tab-nav { display: none; }
+
+  /* Mobile Ticker Bar */
+  .mobile-ticker {
+    display: flex;
+    align-items: center;
+    justify-content: space-around;
+    height: var(--mobile-ticker-h);
+    background: rgba(10, 14, 23, 0.95);
+    border-bottom: 1px solid var(--border);
+    backdrop-filter: blur(10px);
+    position: sticky;
+    top: 55px; /* header height approx */
+    z-index: 90;
+  }
+  .ticker-item { display: flex; align-items: center; gap: 6px; }
+  .ticker-label { font-size: 9px; font-weight: 800; color: var(--text-muted); }
+  .ticker-price { font-family: var(--font-mono); font-size: 13px; font-weight: 700; }
+  .ticker-change { font-family: var(--font-mono); font-size: 10px; font-weight: 600; padding: 1px 5px; border-radius: 3px; }
+  .ticker-value { font-family: var(--font-mono); font-size: 12px; font-weight: 700; color: var(--accent-amber); }
+
+  /* Bottom Nav */
+  .mobile-nav {
+    display: grid;
+    grid-template-columns: repeat(4, 1fr);
+    position: fixed;
+    bottom: 0;
+    left: 0;
+    right: 0;
+    height: var(--mobile-nav-h);
+    background: rgba(15, 23, 42, 0.9);
+    backdrop-filter: blur(20px);
+    border-top: 1px solid var(--border);
+    padding-bottom: env(safe-area-inset-bottom);
+    z-index: 1000;
+    box-shadow: 0 -10px 30px rgba(0,0,0,0.5);
+  }
+  .nav-item {
+    display: flex;
+    flex-direction: column;
+    align-items: center;
+    justify-content: center;
+    gap: 4px;
+    background: transparent;
+    border: none;
+    color: var(--text-muted);
+    cursor: pointer;
+    transition: all 0.3s;
+  }
+  .nav-item.active { color: var(--accent-cyan); }
+  .nav-item .nav-icon { font-size: 18px; }
+  .nav-item .nav-text { font-size: 10px; font-weight: 700; text-transform: uppercase; letter-spacing: 0.5px; }
+  .nav-item.active .nav-icon { filter: drop-shadow(0 0 5px var(--accent-cyan)); }
+
+  /* Dashboard Adjustments */
+  .dashboard-grid {
+    padding: 10px;
+    gap: 12px;
+    display: block; /* stack panels */
+  }
+  .panel {
+    margin-bottom: 12px;
+    border-radius: 12px;
+    display: none; /* hidden by default on mobile, shown via app.js */
+  }
+  .panel.mobile-visible { display: flex; animation: slideUp 0.3s ease-out; }
+  
+  @keyframes slideUp {
+    from { opacity: 0; transform: translateY(10px); }
+    to { opacity: 1; transform: translateY(0); }
+  }
+
+  .panel-header { padding: 10px 14px; }
+  .panel-header h2 { font-size: 11px; }
+
+  /* Table Optimizations */
+  .chain-table { font-size: 10px; }
+  .chain-table th, .chain-table td { padding: 8px 4px; }
+  .strike-col {
+    position: sticky;
+    left: 50%;
+    transform: translateX(-50%);
+    background: var(--bg-secondary) !important;
+    z-index: 2;
+    font-weight: 800;
+    color: var(--accent-amber);
+    border-left: 1px solid var(--border);
+    border-right: 1px solid var(--border);
+  }
+
+  .signal-score-ring { width: 100px; height: 100px; margin: 16px auto; }
+  .ring-value { font-size: 24px; }
 }
 
 /* ─── CHART PANEL ────────────────────────────────────────────────────────── */

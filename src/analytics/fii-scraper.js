@@ -59,9 +59,9 @@ export class FIISentimentTracker {
     if (!override || override === 'AUTO') return;
     const map = {
       STRONGLY_BULLISH: 0.70,
-      BULLISH:          0.55,
+      BULLISH:          0.52,
       NEUTRAL:          0.50,
-      BEARISH:          0.45,
+      BEARISH:          0.48,
       STRONGLY_BEARISH: 0.30,
     };
     if (map[override] !== undefined) {
