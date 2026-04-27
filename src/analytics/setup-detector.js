@@ -66,20 +66,32 @@ export class SetupDetector {
    * @param {object}             params.preMarket  — PDH/PDL/OR context (for opposing-level cap)
    * @returns {object|null} setup result or null
    */
-  detect({ view, structure, preMarket: _preMarket }) {
+  detect({ view, structure, preMarket }) {
     const { htf, mtf, ltf } = structure;
-
-    // ─── Gate 1: HTF bias ────────────────────────────────────────────
-    const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
-    if (htf.bias === 'NONE' && !isRangeBoundary) {
-      return this._reject(`HTF=NONE (${htf.structure})`);
-    }
+    const fiiSentiment = preMarket?.fii_sentiment || 'Neutral';
 
     // ─── Gate 2: LTF trigger must exist ────────────
     if (!ltf.trigger) {
       return this._reject('LTF no trigger');
     }
     const directionIsBull = ltf.trigger.direction === 'BUY_CALL';
+    
+    // ─── Gate 1: HTF bias ────────────────────────────────────────────
+    const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
+    if (htf.bias === 'NONE' && !isRangeBoundary) {
+      return this._reject(`HTF=NONE (${htf.structure})`);
+    }
+
+    // ─── Gate 0: Institutional Bias (FII Alignment) ──────────────────
+    // Reject trades that fight strong institutional flow.
+    /*
+    if (fiiSentiment.includes('Strongly Bullish') && !directionIsBull) {
+      return this._reject(`FII Bias=BULLISH (Setup=PUT)`);
+    }
+    if (fiiSentiment.includes('Strongly Bearish') && directionIsBull) {
+      return this._reject(`FII Bias=BEARISH (Setup=CALL)`);
+    }
+    */
     
     // HTF bias is a confidence filter, not a hard gate.
     // Counter-trend trades at premium MTF zones (FVG/OB) are valid SMC setups —

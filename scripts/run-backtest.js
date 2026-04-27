@@ -83,6 +83,7 @@ async function run() {
         name: scenario.name,
         params: scenario.params,
         metrics: results.metrics,
+        trades: results.trades,
         candleCount: results.candleCount
       });
       

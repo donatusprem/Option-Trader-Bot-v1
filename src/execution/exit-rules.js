@@ -69,9 +69,9 @@ export function evaluateExit(trade, snap) {
   // 3. Trailing stop — only after activation profit threshold from HWM
   if (trade.highWaterMark && trade.entryPrice) {
     const peakProfitPct = ((trade.highWaterMark - trade.entryPrice) / trade.entryPrice) * 100;
-    const activationPct = trade.trailingActivationPct ?? 10;
+    const activationPct = trade.trailingActivationPct ?? 25; // Institutional default: 25%
     if (peakProfitPct >= activationPct) {
-      const trailPct = trade.trailingStop ?? 5;
+      const trailPct = trade.trailingStop ?? 10; // 10% trail to survive noise
       const trailPrice = +(trade.highWaterMark * (1 - trailPct / 100)).toFixed(2);
       if (worst <= trailPrice) {
         return { reason: 'trailing-stop', exitPrice: trailPrice };
@@ -104,7 +104,7 @@ export function evaluateExit(trade, snap) {
 export function applyBreakevenShield(trade, ltp) {
   if (trade.breakevenShieldActive || !trade.entryPrice || !ltp) return null;
   const profitPct = ((ltp - trade.entryPrice) / trade.entryPrice) * 100;
-  if (profitPct < 5) return null;
+  if (profitPct < 15) return null; // Only move to breakeven after a clear 15% impulse
   const newSL = +(trade.entryPrice + 0.5).toFixed(2);
   if (trade.stopLoss != null && newSL <= trade.stopLoss) return null;
   trade.originalSL = trade.stopLoss;

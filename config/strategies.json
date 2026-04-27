@@ -36,9 +36,9 @@
     "exitRules": {
       "stopLossMode": "structural",
       "stopLossPct": 10,
-      "targetProfitPct": 40,
-      "trailingStopPct": 12,
-      "trailingActivationPct": 28,
+      "targetProfitPct": 50,
+      "trailingStopPct": 10,
+      "trailingActivationPct": 25,
       "timeDecayExitDTE": 1,
       "intradayCutoff": "15:20",
       "holdMinMinutes": 15,

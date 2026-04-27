@@ -1,0 +1,946 @@
+{
+  "2026-04-27": {
+    "sentiment": "Bearish",
+    "ratio": 0.19467197927135493,
+    "fii": {
+      "long": 65665,
+      "short": 271646
+    },
+    "pro": {
+      "long": 73293,
+      "short": 49399
+    },
+    "client": {
+      "long": 217515,
+      "short": 87270
+    }
+  },
+  "2026-04-24": {
+    "sentiment": "Bearish",
+    "ratio": 0.1927714833694137,
+    "fii": {
+      "long": 64025,
+      "short": 268104
+    },
+    "pro": {
+      "long": 60769,
+      "short": 47492
+    },
+    "client": {
+      "long": 223706,
+      "short": 85849
+    }
+  },
+  "2026-04-23": {
+    "sentiment": "Bearish",
+    "ratio": 0.2080057752191708,
+    "fii": {
+      "long": 68000,
+      "short": 258914
+    },
+    "pro": {
+      "long": 54714,
+      "short": 45660
+    },
+    "client": {
+      "long": 208638,
+      "short": 81896
+    }
+  },
+  "2026-04-22": {
+    "sentiment": "Bearish",
+    "ratio": 0.21721799547089712,
+    "fii": {
+      "long": 70406,
+      "short": 253720
+    },
+    "pro": {
+      "long": 51253,
+      "short": 51031
+    },
+    "client": {
+      "long": 205111,
+      "short": 80972
+    }
+  },
+  "2026-04-21": {
+    "sentiment": "Bearish",
+    "ratio": 0.2266378345758791,
+    "fii": {
+      "long": 72108,
+      "short": 246056
+    },
+    "pro": {
+      "long": 55906,
+      "short": 47455
+    },
+    "client": {
+      "long": 192664,
+      "short": 86488
+    }
+  },
+  "2026-04-20": {
+    "sentiment": "Bearish",
+    "ratio": 0.2071327371894398,
+    "fii": {
+      "long": 67105,
+      "short": 256866
+    },
+    "pro": {
+      "long": 51620,
+      "short": 48549
+    },
+    "client": {
+      "long": 208548,
+      "short": 78333
+    }
+  },
+  "2026-04-17": {
+    "sentiment": "Bearish",
+    "ratio": 0.2080148994926466,
+    "fii": {
+      "long": 68019,
+      "short": 258972
+    },
+    "pro": {
+      "long": 51500,
+      "short": 53628
+    },
+    "client": {
+      "long": 214400,
+      "short": 82681
+    }
+  },
+  "2026-04-16": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.2036834628362783,
+    "fii": {
+      "long": 68391,
+      "short": 267380
+    },
+    "pro": {
+      "long": 46659,
+      "short": 53003
+    },
+    "client": {
+      "long": 222376,
+      "short": 80290
+    }
+  },
+  "2026-04-15": {
+    "sentiment": "Bearish",
+    "ratio": 0.21069427148194272,
+    "fii": {
+      "long": 73089,
+      "short": 273807
+    },
+    "pro": {
+      "long": 50867,
+      "short": 53426
+    },
+    "client": {
+      "long": 215741,
+      "short": 78234
+    }
+  },
+  "2026-04-13": {
+    "sentiment": "Bearish",
+    "ratio": 0.21818004750336797,
+    "fii": {
+      "long": 80652,
+      "short": 289006
+    },
+    "pro": {
+      "long": 49127,
+      "short": 45510
+    },
+    "client": {
+      "long": 218196,
+      "short": 76874
+    }
+  },
+  "2026-04-10": {
+    "sentiment": "Bearish",
+    "ratio": 0.22062851708657213,
+    "fii": {
+      "long": 81432,
+      "short": 287659
+    },
+    "pro": {
+      "long": 45424,
+      "short": 45333
+    },
+    "client": {
+      "long": 219017,
+      "short": 75813
+    }
+  },
+  "2026-04-09": {
+    "sentiment": "Bearish",
+    "ratio": 0.20482202576932051,
+    "fii": {
+      "long": 79006,
+      "short": 306724
+    },
+    "pro": {
+      "long": 45569,
+      "short": 46296
+    },
+    "client": {
+      "long": 237159,
+      "short": 74395
+    }
+  },
+  "2026-04-08": {
+    "sentiment": "Bearish",
+    "ratio": 0.21010428086994212,
+    "fii": {
+      "long": 82405,
+      "short": 309805
+    },
+    "pro": {
+      "long": 53167,
+      "short": 43124
+    },
+    "client": {
+      "long": 229041,
+      "short": 77876
+    }
+  },
+  "2026-04-07": {
+    "sentiment": "Bearish",
+    "ratio": 0.18436337357137123,
+    "fii": {
+      "long": 75768,
+      "short": 335203
+    },
+    "pro": {
+      "long": 62931,
+      "short": 38855
+    },
+    "client": {
+      "long": 259127,
+      "short": 90686
+    }
+  },
+  "2026-04-06": {
+    "sentiment": "Bearish",
+    "ratio": 0.17545539388488338,
+    "fii": {
+      "long": 72568,
+      "short": 341030
+    },
+    "pro": {
+      "long": 54259,
+      "short": 39642
+    },
+    "client": {
+      "long": 266704,
+      "short": 88614
+    }
+  },
+  "2026-04-02": {
+    "sentiment": "Bearish",
+    "ratio": 0.16840370568323534,
+    "fii": {
+      "long": 68058,
+      "short": 336078
+    },
+    "pro": {
+      "long": 53697,
+      "short": 40020
+    },
+    "client": {
+      "long": 267437,
+      "short": 89885
+    }
+  },
+  "2026-04-01": {
+    "sentiment": "Bearish",
+    "ratio": 0.16202067023848116,
+    "fii": {
+      "long": 63475,
+      "short": 328296
+    },
+    "pro": {
+      "long": 51666,
+      "short": 40232
+    },
+    "client": {
+      "long": 262912,
+      "short": 83659
+    }
+  },
+  "2026-03-30": {
+    "sentiment": "Bearish",
+    "ratio": 0.1512642111491484,
+    "fii": {
+      "long": 57265,
+      "short": 321311
+    },
+    "pro": {
+      "long": 53803,
+      "short": 44341
+    },
+    "client": {
+      "long": 285908,
+      "short": 105165
+    }
+  },
+  "2026-03-27": {
+    "sentiment": "Bearish",
+    "ratio": 0.15361657085771938,
+    "fii": {
+      "long": 61970,
+      "short": 341437
+    },
+    "pro": {
+      "long": 91005,
+      "short": 48525
+    },
+    "client": {
+      "long": 287333,
+      "short": 121797
+    }
+  },
+  "2026-03-25": {
+    "sentiment": "Bearish",
+    "ratio": 0.14546856761714191,
+    "fii": {
+      "long": 48853,
+      "short": 286979
+    },
+    "pro": {
+      "long": 85164,
+      "short": 49334
+    },
+    "client": {
+      "long": 262795,
+      "short": 128034
+    }
+  },
+  "2026-03-24": {
+    "sentiment": "Bearish",
+    "ratio": 0.13804123831367662,
+    "fii": {
+      "long": 47426,
+      "short": 296138
+    },
+    "pro": {
+      "long": 84250,
+      "short": 49958
+    },
+    "client": {
+      "long": 275559,
+      "short": 127032
+    }
+  },
+  "2026-03-23": {
+    "sentiment": "Bearish",
+    "ratio": 0.14744399388419863,
+    "fii": {
+      "long": 51014,
+      "short": 294975
+    },
+    "pro": {
+      "long": 81637,
+      "short": 49288
+    },
+    "client": {
+      "long": 284282,
+      "short": 134482
+    }
+  },
+  "2026-03-20": {
+    "sentiment": "Bearish",
+    "ratio": 0.1436048632218845,
+    "fii": {
+      "long": 47246,
+      "short": 281754
+    },
+    "pro": {
+      "long": 81993,
+      "short": 45082
+    },
+    "client": {
+      "long": 280172,
+      "short": 132226
+    }
+  },
+  "2026-03-19": {
+    "sentiment": "Bearish",
+    "ratio": 0.14137939676453265,
+    "fii": {
+      "long": 45130,
+      "short": 274082
+    },
+    "pro": {
+      "long": 71452,
+      "short": 45510
+    },
+    "client": {
+      "long": 282640,
+      "short": 131344
+    }
+  },
+  "2026-03-18": {
+    "sentiment": "Bearish",
+    "ratio": 0.14120593273395812,
+    "fii": {
+      "long": 44432,
+      "short": 270229
+    },
+    "pro": {
+      "long": 81448,
+      "short": 39258
+    },
+    "client": {
+      "long": 268491,
+      "short": 139221
+    }
+  },
+  "2026-03-17": {
+    "sentiment": "Bearish",
+    "ratio": 0.12585504417793,
+    "fii": {
+      "long": 40496,
+      "short": 281271
+    },
+    "pro": {
+      "long": 81699,
+      "short": 35916
+    },
+    "client": {
+      "long": 273573,
+      "short": 137641
+    }
+  },
+  "2026-03-16": {
+    "sentiment": "Bearish",
+    "ratio": 0.118167836761758,
+    "fii": {
+      "long": 38494,
+      "short": 287263
+    },
+    "pro": {
+      "long": 80352,
+      "short": 37724
+    },
+    "client": {
+      "long": 280165,
+      "short": 137332
+    }
+  },
+  "2026-03-13": {
+    "sentiment": "Bearish",
+    "ratio": 0.09929992064126777,
+    "fii": {
+      "long": 32283,
+      "short": 292823
+    },
+    "pro": {
+      "long": 96307,
+      "short": 52457
+    },
+    "client": {
+      "long": 293089,
+      "short": 136811
+    }
+  },
+  "2026-03-12": {
+    "sentiment": "Bearish",
+    "ratio": 0.10605211397538772,
+    "fii": {
+      "long": 30464,
+      "short": 256791
+    },
+    "pro": {
+      "long": 78869,
+      "short": 47255
+    },
+    "client": {
+      "long": 274224,
+      "short": 134777
+    }
+  },
+  "2026-03-11": {
+    "sentiment": "Bearish",
+    "ratio": 0.11731905752985565,
+    "fii": {
+      "long": 31623,
+      "short": 237924
+    },
+    "pro": {
+      "long": 78698,
+      "short": 55258
+    },
+    "client": {
+      "long": 267685,
+      "short": 136538
+    }
+  },
+  "2026-03-10": {
+    "sentiment": "Bearish",
+    "ratio": 0.1272941720260438,
+    "fii": {
+      "long": 31946,
+      "short": 219016
+    },
+    "pro": {
+      "long": 73101,
+      "short": 50594
+    },
+    "client": {
+      "long": 248732,
+      "short": 130286
+    }
+  },
+  "2026-03-09": {
+    "sentiment": "Bearish",
+    "ratio": 0.12351173140101121,
+    "fii": {
+      "long": 31806,
+      "short": 225708
+    },
+    "pro": {
+      "long": 79230,
+      "short": 50818
+    },
+    "client": {
+      "long": 245808,
+      "short": 128120
+    }
+  },
+  "2026-03-06": {
+    "sentiment": "Bearish",
+    "ratio": 0.1290591705649744,
+    "fii": {
+      "long": 30320,
+      "short": 204611
+    },
+    "pro": {
+      "long": 59089,
+      "short": 46735
+    },
+    "client": {
+      "long": 227692,
+      "short": 113601
+    }
+  },
+  "2026-03-05": {
+    "sentiment": "Bearish",
+    "ratio": 0.14623078671726092,
+    "fii": {
+      "long": 33450,
+      "short": 195298
+    },
+    "pro": {
+      "long": 54634,
+      "short": 43097
+    },
+    "client": {
+      "long": 211370,
+      "short": 110445
+    }
+  },
+  "2026-03-04": {
+    "sentiment": "Bearish",
+    "ratio": 0.13690177830810107,
+    "fii": {
+      "long": 30863,
+      "short": 194576
+    },
+    "pro": {
+      "long": 55419,
+      "short": 45558
+    },
+    "client": {
+      "long": 215061,
+      "short": 106956
+    }
+  },
+  "2026-03-02": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.1631027390552055,
+    "fii": {
+      "long": 34972,
+      "short": 179445
+    },
+    "pro": {
+      "long": 29447,
+      "short": 42941
+    },
+    "client": {
+      "long": 193922,
+      "short": 97767
+    }
+  },
+  "2026-02-27": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.18423938984634447,
+    "fii": {
+      "long": 36283,
+      "short": 160651
+    },
+    "pro": {
+      "long": 23236,
+      "short": 43131
+    },
+    "client": {
+      "long": 177227,
+      "short": 84386
+    }
+  },
+  "2026-02-26": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.21713764612815328,
+    "fii": {
+      "long": 39526,
+      "short": 142506
+    },
+    "pro": {
+      "long": 12143,
+      "short": 35653
+    },
+    "client": {
+      "long": 141740,
+      "short": 67081
+    }
+  },
+  "2026-02-25": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.2104907312477486,
+    "fii": {
+      "long": 37982,
+      "short": 142463
+    },
+    "pro": {
+      "long": 14050,
+      "short": 34364
+    },
+    "client": {
+      "long": 139146,
+      "short": 66086
+    }
+  },
+  "2026-02-24": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.21279844906667822,
+    "fii": {
+      "long": 39296,
+      "short": 145367
+    },
+    "pro": {
+      "long": 11228,
+      "short": 39131
+    },
+    "client": {
+      "long": 142457,
+      "short": 64443
+    }
+  },
+  "2026-02-23": {
+    "sentiment": "Bearish",
+    "ratio": 0.2919896224438822,
+    "fii": {
+      "long": 90600,
+      "short": 219685
+    },
+    "pro": {
+      "long": 55834,
+      "short": 57313
+    },
+    "client": {
+      "long": 149439,
+      "short": 80135
+    }
+  },
+  "2026-02-20": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.25265179833749085,
+    "fii": {
+      "long": 68265,
+      "short": 201929
+    },
+    "pro": {
+      "long": 48148,
+      "short": 56076
+    },
+    "client": {
+      "long": 151247,
+      "short": 75354
+    }
+  },
+  "2026-02-19": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.23317437953831147,
+    "fii": {
+      "long": 60242,
+      "short": 198114
+    },
+    "pro": {
+      "long": 39218,
+      "short": 54696
+    },
+    "client": {
+      "long": 160183,
+      "short": 70597
+    }
+  },
+  "2026-02-18": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.22821152789893703,
+    "fii": {
+      "long": 56507,
+      "short": 191101
+    },
+    "pro": {
+      "long": 45678,
+      "short": 58195
+    },
+    "client": {
+      "long": 150828,
+      "short": 75218
+    }
+  },
+  "2026-02-17": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.21266130738311825,
+    "fii": {
+      "long": 52273,
+      "short": 193531
+    },
+    "pro": {
+      "long": 37222,
+      "short": 54262
+    },
+    "client": {
+      "long": 152575,
+      "short": 70061
+    }
+  },
+  "2026-02-16": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.20061305653651937,
+    "fii": {
+      "long": 48627,
+      "short": 193765
+    },
+    "pro": {
+      "long": 38952,
+      "short": 51699
+    },
+    "client": {
+      "long": 148863,
+      "short": 68617
+    }
+  },
+  "2026-02-13": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.19371629951558472,
+    "fii": {
+      "long": 46668,
+      "short": 194241
+    },
+    "pro": {
+      "long": 39364,
+      "short": 51795
+    },
+    "client": {
+      "long": 153536,
+      "short": 70135
+    }
+  },
+  "2026-02-12": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.22011455369862207,
+    "fii": {
+      "long": 52380,
+      "short": 185587
+    },
+    "pro": {
+      "long": 31284,
+      "short": 50485
+    },
+    "client": {
+      "long": 144763,
+      "short": 68668
+    }
+  },
+  "2026-02-11": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.22140042564848178,
+    "fii": {
+      "long": 52535,
+      "short": 184750
+    },
+    "pro": {
+      "long": 25704,
+      "short": 52565
+    },
+    "client": {
+      "long": 142830,
+      "short": 65495
+    }
+  },
+  "2026-02-10": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.21687870286397193,
+    "fii": {
+      "long": 51176,
+      "short": 184790
+    },
+    "pro": {
+      "long": 21752,
+      "short": 54991
+    },
+    "client": {
+      "long": 147125,
+      "short": 64354
+    }
+  },
+  "2026-02-09": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.18963573637574072,
+    "fii": {
+      "long": 44579,
+      "short": 190498
+    },
+    "pro": {
+      "long": 22374,
+      "short": 56649
+    },
+    "client": {
+      "long": 157455,
+      "short": 62188
+    }
+  },
+  "2026-02-06": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.18324942868948535,
+    "fii": {
+      "long": 43462,
+      "short": 193712
+    },
+    "pro": {
+      "long": 20769,
+      "short": 57312
+    },
+    "client": {
+      "long": 166996,
+      "short": 61278
+    }
+  },
+  "2026-02-05": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.18502707478589486,
+    "fii": {
+      "long": 42302,
+      "short": 186324
+    },
+    "pro": {
+      "long": 20758,
+      "short": 60852
+    },
+    "client": {
+      "long": 164667,
+      "short": 60811
+    }
+  },
+  "2026-02-04": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.1866950233943003,
+    "fii": {
+      "long": 43892,
+      "short": 191208
+    },
+    "pro": {
+      "long": 24928,
+      "short": 55689
+    },
+    "client": {
+      "long": 159326,
+      "short": 62800
+    }
+  },
+  "2026-02-03": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.16851931384685345,
+    "fii": {
+      "long": 40023,
+      "short": 197475
+    },
+    "pro": {
+      "long": 24116,
+      "short": 57714
+    },
+    "client": {
+      "long": 162053,
+      "short": 58834
+    }
+  },
+  "2026-02-02": {
+    "sentiment": "Bearish",
+    "ratio": 0.11668332367615662,
+    "fii": {
+      "long": 30005,
+      "short": 227144
+    },
+    "pro": {
+      "long": 41285,
+      "short": 43324
+    },
+    "client": {
+      "long": 201397,
+      "short": 72438
+    }
+  },
+  "2026-02-01": {
+    "sentiment": "Bearish",
+    "ratio": 0.11706068794494631,
+    "fii": {
+      "long": 31061,
+      "short": 234280
+    },
+    "pro": {
+      "long": 46863,
+      "short": 45061
+    },
+    "client": {
+      "long": 208734,
+      "short": 72874
+    }
+  },
+  "2026-01-30": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.1210150481792016,
+    "fii": {
+      "long": 30945,
+      "short": 224767
+    },
+    "pro": {
+      "long": 35412,
+      "short": 48110
+    },
+    "client": {
+      "long": 199658,
+      "short": 66420
+    }
+  },
+  "2026-01-29": {
+    "sentiment": "Strongly Bearish (Synergy)",
+    "ratio": 0.12288831439116792,
+    "fii": {
+      "long": 30232,
+      "short": 215780
+    },
+    "pro": {
+      "long": 33207,
+      "short": 49238
+    },
+    "client": {
+      "long": 199506,
+      "short": 68100
+    }
+  }
+}

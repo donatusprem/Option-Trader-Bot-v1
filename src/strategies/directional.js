@@ -106,7 +106,7 @@ export class DirectionalStrategy {
       vix,
       pcr: regime?.pcr || this.optionsChain.getPCR?.() || 0,
       maxPain: regime?.maxPain || this.optionsChain.getMaxPain?.() || 0,
-      fiiBias: null,       // Live-only signal; bias comes from HTF structure now
+      fiiBias: regime?.fiiBias || null,
       futuresData: null,   // Same — kept out of backtest; live wiring revisits
       referenceTs,
     });
