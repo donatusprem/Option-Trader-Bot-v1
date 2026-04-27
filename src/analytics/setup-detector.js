@@ -70,7 +70,8 @@ export class SetupDetector {
     const { htf, mtf, ltf } = structure;
 
     // ─── Gate 1: HTF bias ────────────────────────────────────────────
-    if (htf.bias === 'NONE') {
+    const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
+    if (htf.bias === 'NONE' && !isRangeBoundary) {
       return this._reject(`HTF=NONE (${htf.structure})`);
     }
 
@@ -80,11 +81,13 @@ export class SetupDetector {
     }
     const directionIsBull = ltf.trigger.direction === 'BUY_CALL';
     
-    // Bias is now a "soft" factor — we log it but don't reject
+    // HTF bias is a confidence filter, not a hard gate.
+    // Counter-trend trades at premium MTF zones (FVG/OB) are valid SMC setups —
+    // the zone quality (Gate 3) already ensures there's institutional structure behind it.
     if (directionIsBull && htf.bias !== 'BULL') {
-      log.info(`Note: Taking counter-trend BULL trade (HTF=${htf.bias})`);
+      log.info(`Counter-trend BUY_CALL at ${htf.bias} HTF — MTF zone must be premium quality`);
     } else if (!directionIsBull && htf.bias !== 'BEAR') {
-      log.info(`Note: Taking counter-trend BEAR trade (HTF=${htf.bias})`);
+      log.info(`Counter-trend BUY_PUT at ${htf.bias} HTF — MTF zone must be premium quality`);
     }
 
     // ─── Gate 3: MTF zone confluence + 1m Refinement ─────────────────
@@ -110,8 +113,21 @@ export class SetupDetector {
     // Trigger if we hit a 5m zone OR if we see a 1m FVG forming NEAR a 5m zone
     const nearZone5m = zones5m.find(z => priceInZone(spot, z, 0.003)); // slightly wider tolerance for "nearness"
     
+    // Range boundary fallback: when HTF=RANGE and no FVG/OB zone exists, use
+    // the range floor/ceiling itself as the institutional zone.
+    let isRangeBoundarySetup = false;
     if (!hitZone5m && !hitSweep && !(hitZone1m && nearZone5m)) {
-      return this._reject(`MTF no-zone-at-price (${zones5m.length} 5m zones, ${zones1m.length} 1m zones)`);
+      if (isRangeBoundary) {
+        const buf = spot * 0.003;
+        if (directionIsBull && htf.rangeLow != null && spot <= htf.rangeLow + buf) {
+          isRangeBoundarySetup = true;
+        } else if (!directionIsBull && htf.rangeHigh != null && spot >= htf.rangeHigh - buf) {
+          isRangeBoundarySetup = true;
+        }
+      }
+      if (!isRangeBoundarySetup) {
+        return this._reject(`MTF no-zone-at-price (${zones5m.length} 5m zones, ${zones1m.length} 1m zones)`);
+      }
     }
 
     // Determine the primary zone for SL anchoring
@@ -126,11 +142,19 @@ export class SetupDetector {
     let setup, level, structuralSL, reasonStr;
     const is1mRefinement = !hitZone5m && hitZone1m;
 
-    if (activeZone && activeZone !== hitSweep) {
+    if (isRangeBoundarySetup) {
+      const boundary = directionIsBull ? htf.rangeLow : htf.rangeHigh;
+      setup = directionIsBull ? 'RANGE_BULL_BOUNCE' : 'RANGE_BEAR_REJECT';
+      level = { price: boundary, label: setup, type: 'range-boundary' };
+      structuralSL = directionIsBull
+        ? boundary - atr5 * 0.7
+        : boundary + atr5 * 0.7;
+      reasonStr = `${setup} @ ${boundary?.toFixed(0)} + ${ltf.trigger.type}`;
+    } else if (activeZone && activeZone !== hitSweep) {
       const isFvg = activeZone.formedAt !== undefined;
       setup = isFvg ? (is1mRefinement ? 'FVG_REFINED' : 'FVG_ENTRY') : 'OB_TAP';
       level = { price: (activeZone.low + activeZone.high) / 2, label: setup, type: is1mRefinement ? 'ltf-refinement' : 'mtf-zone' };
-      
+
       // SL beyond the zone's opposite edge by half-ATR
       structuralSL = directionIsBull
         ? activeZone.low - atr5 * 0.5
@@ -186,8 +210,8 @@ export class SetupDetector {
       level,
       reason: reasonStr,
       diagnostics: {
-        htf: { bias: htf.bias, structure: htf.structure, lastBoS: htf.lastBoS },
-        mtf: { zonesAvailable: zones.length, hitZoneType: hitZone?.type, hitSweepType: hitSweep?.type },
+        htf: { bias: htf.bias, structure: htf.structure, lastBoS: htf.lastBoS, rangeBias: htf.rangeBias, rangeHigh: htf.rangeHigh, rangeLow: htf.rangeLow },
+        mtf: { zonesAvailable: zones5m.length, hitZoneType: activeZone?.type, hitSweepType: hitSweep?.type },
         ltf: { trigger: ltf.trigger.type },
         atr5: atr5.toFixed(1),
       },

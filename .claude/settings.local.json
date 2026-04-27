@@ -22,7 +22,21 @@
       "Bash(SCENARIO=100k-atm node scratch/verify_audit.js)",
       "Bash(python3 scratch/fetch_yahoo_data.py)",
       "Bash(node scripts/run-backtest.js --days=30)",
-      "Bash(node scripts/run-backtest.js --days=19)"
+      "Bash(node scripts/run-backtest.js --days=19)",
+      "Bash(ps -p 13409 -o pid,command)",
+      "Bash(ps -p 13409 -o pid,etime,command)",
+      "Bash(echo \"PID: $!\")",
+      "Bash(ps -p 18554 -o pid,command)",
+      "Bash(DASHBOARD_PORT=3002 WS_PORT=3003 npm start)",
+      "Bash(echo \"Bot PID: $!\")",
+      "Bash(ps -p 21219 -o pid,ppid,start,command)",
+      "Bash(node --input-type=module)",
+      "Bash(awk -F'Spot=' '{print $2}')",
+      "Bash(awk -F',' '{print $1}')",
+      "Bash(awk 'NR%30==1')",
+      "Bash(node scripts/run-backtest.js)",
+      "Bash(pkill -f \"node.*src/index.js\")",
+      "Bash(DASHBOARD_PORT=3002 WS_PORT=3003 nohup npm start)"
     ]
   },
   "enableAllProjectMcpServers": true,

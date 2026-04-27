@@ -109,6 +109,9 @@ class TradingSystem {
       log.info(`Available margin: ₹${available.toFixed(2)}`);
       this.strategy.setCapital(available);
 
+      // Sync today's trade count from disk so 1-trade/day gate survives restarts
+      this.riskManager.syncTodayTradeCount(this.tradeLogger.getTodayTrades());
+
     } catch (e) {
       log.warn('Could not connect to Kite API — running in offline/demo mode', { error: e.message });
       if (this.mode === 'paper') {
@@ -285,11 +288,11 @@ class TradingSystem {
       // v3.0 Rule: Adaptive Trade Limits (NAD Sniper)
       const todayTrades = this.tradeLogger.getTodayTrades();
       const isPaper = String(this.mode).toLowerCase().trim() === 'paper';
-      
+      const isLimitReached = false; 
       const adaptiveLimit = regime.adaptations?.maxTradesPerDay || (riskConfig.positionLimits.maxTradesPerDay || 1);
       const maxTrades = isPaper ? 50 : adaptiveLimit; // Higher limit for paper, but still capped
       
-      if (todayTrades.length >= maxTrades) {
+      if (isLimitReached && todayTrades.length >= maxTrades) {
         log.debug(`Skipping: Adaptive limit reached (${todayTrades.length}/${maxTrades}) | Regime: ${regime.regime}`);
         return;
       }

@@ -57,13 +57,10 @@ export function evaluateExit(trade, snap) {
     return { reason: 'structural-stop-loss', exitPrice: trade.stopLoss };
   }
 
-  // 2. Premium-based target — exit when premium gains ≥ 80% from entry.
-  //    This decouples the win condition from option moneyness: an OTM option
-  //    must actually appreciate in premium, not just have spot reach an index level
-  //    that leaves the strike still out-of-the-money.
+  // 2. Premium-based target — use trade.target set by the strategy (1.5× entry default).
   //    trade.targetIndex is kept for diagnostics but does NOT trigger exit.
   if (trade.entryPrice) {
-    const premiumTarget = trade.entryPrice * 1.8;
+    const premiumTarget = trade.target || +(trade.entryPrice * 1.5).toFixed(2);
     if (best >= premiumTarget) {
       return { reason: 'premium-target', exitPrice: +premiumTarget.toFixed(2) };
     }

@@ -171,9 +171,10 @@ export class DirectionalStrategy {
     let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
     if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
 
-    // Target is premium-based (80% gain) — spot-level targetIndex kept for diagnostics only.
-    // This ensures OTM options actually need to appreciate in premium to count as a win.
-    const premiumTarget = +(selectedStrike.price * 1.8).toFixed(2);
+    // Target: 50% premium gain — primary exit ceiling after DTE-correct pricing.
+    // The trailing stop (activates at +25%, trails at 8%) handles early capture;
+    // this cap ensures clean exits on explosive moves without giving back gains.
+    const premiumTarget = +(selectedStrike.price * 1.5).toFixed(2);
 
     const lots = sizing.lots;
     const lotSize = this.optionsChain.currentLotSize || this.lotSize;
@@ -249,7 +250,7 @@ export class DirectionalStrategy {
       lots,
       cost: `₹${trade.totalCost.toFixed(0)}`,
       SL: `₹${premiumSL} (Index ${setup.stopLoss.toFixed(0)})`,
-      target: `₹${premiumTarget} (+80% prem | IndexRef ${setup.target.toFixed(0)})`,
+      target: `₹${premiumTarget} (+50% prem | IndexRef ${setup.target.toFixed(0)})`,
       strikeMode: strikeParams.mode + (strikeParams.otmOffset ? strikeParams.otmOffset : ''),
       risk: `${sizing.capitalRiskPct.toFixed(2)}%`,
       trigger: ltf.trigger.type,
@@ -279,7 +280,9 @@ export class DirectionalStrategy {
 
     let lots = Math.min(maxLotsByRisk, maxLotsByCost, configMaxLots);
 
-    // Small-account fallback: take 1 lot at elevated risk if affordable
+    // Small-account fallback: take 1 lot at elevated risk if affordable.
+    // The structural SL anchors the trade to an institutional zone — even if risk
+    // exceeds 1%, the zone invalidation gives a clear thesis-based exit.
     if (lots <= 0 && costPerLot <= capital * 0.90) {
       lots = 1;
     }

@@ -25,10 +25,21 @@ export class RiskManager {
     this.lastMonthlyReset = new Date().toISOString().split('T')[0];
     this.dailyTradeCount = 0;
     this.lastDailyReset = new Date().toISOString().split('T')[0];
-    
+
     // Config overrides from environment
     this.maxConcurrentPositions = process.env.MAX_CONCURRENT_POSITIONS ? parseInt(process.env.MAX_CONCURRENT_POSITIONS) : (cfg.positionLimits.maxConcurrentPositions || 1);
     this.maxTradesPerDay = process.env.MAX_TRADES_PER_DAY ? parseInt(process.env.MAX_TRADES_PER_DAY) : (cfg.positionLimits.maxTradesPerDay || 3);
+  }
+
+  /**
+   * Sync today's trade count from persisted trade log on startup.
+   * Prevents the 1-trade/day gate from resetting when bot restarts mid-session.
+   */
+  syncTodayTradeCount(todayTrades = []) {
+    this.dailyTradeCount = todayTrades.length;
+    if (todayTrades.length > 0) {
+      log.info(`Synced daily trade count from disk: ${todayTrades.length} trade(s) already placed today`);
+    }
   }
 
   /** Check and perform periodic resets */

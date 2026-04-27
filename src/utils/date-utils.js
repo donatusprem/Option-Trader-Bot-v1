@@ -63,25 +63,33 @@ export function isLastHour() {
  */
 export function getNextWeeklyExpiry(from = null, targetDayOfWeek = 2) {
   const d = from ? new Date(from) : nowIST();
-  const day = d.getDay(); // Sun=0, Mon=1, Tue=2, Wed=3, Thu=4, Fri=5, Sat=6
-  
+  // Work in IST for day-of-week logic
+  const ist = new Date(d.toLocaleString('en-US', { timeZone: 'Asia/Kolkata' }));
+  const day = ist.getDay();
+
   const daysUntilTarget = (targetDayOfWeek - day + 7) % 7 || 7;
 
-  // If it's the target day and market hasn't closed, this is today's expiry
+  let expiryISTDate;
   if (day === targetDayOfWeek) {
-    const timeMinutes = d.getHours() * 60 + d.getMinutes();
+    const timeMinutes = ist.getHours() * 60 + ist.getMinutes();
     if (timeMinutes <= 15 * 60 + 30) {
-      return new Date(d.getFullYear(), d.getMonth(), d.getDate());
+      expiryISTDate = ist;
+    } else {
+      expiryISTDate = new Date(ist);
+      expiryISTDate.setDate(ist.getDate() + 7);
     }
-    // If market closed, next expiry is in 7 days
-    const nextWeek = new Date(d);
-    nextWeek.setDate(d.getDate() + 7);
-    return new Date(nextWeek.getFullYear(), nextWeek.getMonth(), nextWeek.getDate());
+  } else {
+    expiryISTDate = new Date(ist);
+    expiryISTDate.setDate(ist.getDate() + daysUntilTarget);
   }
 
-  const expiry = new Date(d);
-  expiry.setDate(d.getDate() + daysUntilTarget);
-  return new Date(expiry.getFullYear(), expiry.getMonth(), expiry.getDate());
+  // Return expiry at 15:30 IST = 10:00 UTC so DTE stays positive all trading day
+  return new Date(Date.UTC(
+    expiryISTDate.getFullYear(),
+    expiryISTDate.getMonth(),
+    expiryISTDate.getDate(),
+    10, 0, 0  // 10:00 UTC = 15:30 IST (market close)
+  ));
 }
 
 /**

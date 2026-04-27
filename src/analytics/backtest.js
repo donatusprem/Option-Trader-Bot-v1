@@ -38,20 +38,8 @@ export class BacktestEngine {
       fromDate             = '2025-10-01',
       toDate               = new Date().toISOString().split('T')[0],
       interval             = 'day',
-      signalThreshold      = 7,
-      requiredConfirmations = 3,
-      minVolumeMultiple    = 1.2,
-      stopLossPct          = 20,
-      targetProfitPct      = 40,
-      otmOffset            = 1,
-      strikeMode           = 'OTM',   // 'ATM' | 'OTM' | 'ITM'
       capital              = 12000,
-      slippagePct          = 0.5,     // v3.1: Account for OTM spreads
-      positionPct          = 15,      // % of capital per trade
-      maxLots              = 1,
       assumedIV            = 0,       // 0 = auto from rolling hist-vol
-      avoidLastHour        = true,
-      maxVwapDist          = 0.4,
       adxThreshold         = 22,
       // Indicator param overrides
       supertrendPeriod     = 10,
@@ -147,7 +135,7 @@ export class BacktestEngine {
         else if (mode === 'OTM') strike = type === 'CE' ? atm + otmOffset * 50 : atm - otmOffset * 50;
         else strike = type === 'CE' ? atm - otmOffset * 50 : atm + otmOffset * 50;
         
-        const dteNow = Math.max(0.5, (new Date(mockOptionsChain.currentExpiry) - new Date(mockMarketData.data.timestamp)) / 864e5);
+        const dteNow = Math.max(0.02, (new Date(mockOptionsChain.currentExpiry) - new Date(mockMarketData.data.timestamp)) / 864e5);
         const T = dteNow / 365;
         const iv = mockMarketData.data.indiaVIX / 100;
 
@@ -312,19 +300,18 @@ export class BacktestEngine {
 
       // Update Mock State for Strategy
       const expiry = getNextWeeklyExpiry(new Date(barDate), targetDayNum);
-      const expiryStr = this._dateStr(expiry);
-      
+
       mockMarketData.data.niftySpot = spot;
       mockMarketData.data.indiaVIX = p.vix || (iv * 100);
       mockMarketData.data.historicalCandles = window;
       mockMarketData.data.timestamp = bar.date;
-      mockOptionsChain.currentExpiry = expiryStr;
+      mockOptionsChain.currentExpiry = expiry.toISOString(); // preserve 15:30 IST = 10:00 UTC so DTE > 0 on expiry morning
       
       // v3.1: Update Volume Profile
       volumeProfile.update(bar.close, bar.volume);
 
       // RUN REAL STRATEGY PIPELINE (truthful backtest)
-      const recommendation = await strategy.evaluate(window, { 
+      const recommendation = await strategy.evaluate(window, {
         pcr: p.pcr, 
         fiiBias: p.fiiBias ? { sentiment: p.fiiBias } : null
       });

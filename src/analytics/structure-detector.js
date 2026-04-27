@@ -121,6 +121,21 @@ function classifyHTF(candles15m) {
     }
   }
 
+  // ── Range boundary detection ──────────────────────────────────────────────
+  let rangeHigh = null, rangeLow = null, rangeBias = 'NONE';
+  if (structure === 'RANGE') {
+    const recent10 = candles15m.slice(-10);
+    rangeHigh = Math.max(...recent10.map(c => c.high));
+    rangeLow  = Math.min(...recent10.map(c => c.low));
+    const h15 = candles15m.map(c => c.high);
+    const l15 = candles15m.map(c => c.low);
+    const c15 = candles15m.map(c => c.close);
+    const atr15 = TechnicalIndicators.ATR(h15, l15, c15, 14) || (rangeHigh - rangeLow) * 0.25;
+    const lastC = candles15m[candles15m.length - 1].close;
+    if      (lastC <= rangeLow  + atr15 * 0.7) rangeBias = 'BULL';
+    else if (lastC >= rangeHigh - atr15 * 0.7) rangeBias = 'BEAR';
+  }
+
   // Most recent Break-of-Structure: did price close above last HTF swing high
   // (bullish BoS) or below last swing low (bearish BoS)?
   const lastClose = candles15m[candles15m.length - 1].close;
@@ -165,6 +180,9 @@ function classifyHTF(candles15m) {
     nextOpposingHigh,
     nextOpposingLow,
     lastBoS,
+    rangeHigh,
+    rangeLow,
+    rangeBias,
   };
 }
 
@@ -396,8 +414,9 @@ export class StructureDetector {
    */
   analyzeMultiTF(view) {
     const htf = classifyHTF(view.m15);
-    const mtf = classifyMTF(view.m5, htf.bias);
-    const ltf = { trigger: detectLTFTrigger(view.m1, htf.bias) };
+    const effectiveBias = htf.bias !== 'NONE' ? htf.bias : (htf.rangeBias || 'NONE');
+    const mtf = classifyMTF(view.m5, effectiveBias);
+    const ltf = { trigger: detectLTFTrigger(view.m1, effectiveBias) };
 
     if (htf.bias !== this.lastBias) {
       log.info(`HTF bias: ${this.lastBias || 'INIT'} → ${htf.bias} | structure=${htf.structure} | swings=${htf.lastSwingHigh?.toFixed?.(0)}/${htf.lastSwingLow?.toFixed?.(0)}`);
