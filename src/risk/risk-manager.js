@@ -65,12 +65,14 @@ export class RiskManager {
 
     // 1. System halt check
     if (this.halted) {
+      log.warn(`Trade REJECTED: System HALTED — ${this.haltReason}`);
       return { approved: false, reason: `System HALTED: ${this.haltReason}`, checks };
     }
 
     // 2. Cooldown check
     if (this.cooldownUntil && Date.now() < this.cooldownUntil) {
       const remaining = Math.ceil((this.cooldownUntil - Date.now()) / 60000);
+      log.warn(`Trade REJECTED: Cooldown active (${remaining} min)`);
       return { approved: false, reason: `Cooldown active: ${remaining} min remaining`, checks };
     }
 
@@ -103,6 +105,7 @@ export class RiskManager {
     // 6. Position limit (Adaptive)
     const maxConcurrent = adaptations?.maxConcurrentPositions || cfg.positionLimits.maxConcurrentPositions;
     if (this.openPositions.length >= maxConcurrent) {
+      log.warn(`Trade REJECTED: Max concurrent positions reached (${maxConcurrent})`);
       checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: maxConcurrent });
       return { approved: false, reason: `Max concurrent positions reached (${maxConcurrent})`, checks };
     }
@@ -124,6 +127,7 @@ export class RiskManager {
     // 7. Capital check
     const tradeCost = trade.totalCost || (trade.premium * trade.quantity);
     if (tradeCost > availableCapital) {
+      log.warn(`Trade REJECTED: Insufficient capital. Need ₹${tradeCost.toFixed(0)}, Have ₹${availableCapital.toFixed(0)}`);
       checks.push({ rule: 'Capital', status: 'FAIL', value: `₹${tradeCost.toFixed(0)}`, limit: `₹${availableCapital.toFixed(0)}` });
       return { approved: false, reason: `Insufficient capital: need ₹${tradeCost.toFixed(0)}, have ₹${availableCapital.toFixed(0)}`, checks };
     }

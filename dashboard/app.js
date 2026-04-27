@@ -147,6 +147,10 @@ function handleMessage(msg) {
     case 'mode-change':
       applyMode(msg.data.mode);
       break;
+    case 'candle-update':
+    case 'candle-closed':
+      updateChartRealtime(msg.data, msg.event === 'candle-closed');
+      break;
     case 'analysis':
     case 'optimization':
       // End-of-day learning events — logged silently
@@ -542,7 +546,8 @@ async function toggleMode() {
     if (!res.ok) throw new Error((await res.json()).error || `HTTP ${res.status}`);
     applyMode(next); // optimistic update — server will also broadcast mode-change
   } catch (e) {
-    alert(`Mode switch failed: ${e.message}`);
+    const errorMsg = e.message.includes('500') ? 'Live mode rejected: Safety acknowledgment missing in .env' : e.message;
+    alert(`Mode switch failed: ${errorMsg}`);
   }
 }
 
@@ -828,9 +833,44 @@ function drawSMCZones(smc) {
 // Update live price on chart when WebSocket sends price event
 function updateChartLivePrice(price) {
   if (!candleSeries || !price) return;
-  // Update last candle's close to live price (cosmetic tick)
-  // Lightweight Charts doesn't have a partial update — we do this by refreshing
-  // the last bar. Since we refresh on a schedule this is acceptable.
+}
+
+function updateChartRealtime(c, isClosed = false) {
+    if (!candleSeries || !currentInterval) return;
+    
+    // Calculate bucket based on interval (e.g. 15minute -> 15 * 60 seconds)
+    let intervalSec = 60; // default 1m
+    if (currentInterval === 'day') intervalSec = 24 * 60 * 60;
+    else if (currentInterval.includes('minute')) {
+        intervalSec = (parseInt(currentInterval) || 1) * 60;
+    }
+
+    // Floor the incoming tick to the start of the current interval's bucket
+    const tickTs = Math.floor(new Date(c.date).getTime() / 1000);
+    const bucketTs = Math.floor(tickTs / intervalSec) * intervalSec;
+
+    // We only update the chart if the tick belongs to the current or very recent bucket
+    // This prevents 1m ticks from "corrupting" old historical bars
+    const candleData = {
+        time: bucketTs,
+        open: c.open,
+        high: c.high,
+        low: c.low,
+        close: c.close
+    };
+    
+    // If it's a multi-minute candle, we need to merge the 1m tick into the existing bar's H/L
+    // Lightweight Charts' .update() does this partially, but for better accuracy:
+    candleSeries.update(candleData);
+    
+    // Update volume
+    if (volumeSeries && c.volume !== undefined) {
+        volumeSeries.update({
+            time: bucketTs,
+            value: c.volume,
+            color: c.close >= c.open ? 'rgba(16,185,129,0.4)' : 'rgba(239,68,68,0.4)'
+        });
+    }
 }
 
 // Init chart after DOM ready

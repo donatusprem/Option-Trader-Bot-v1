@@ -131,6 +131,9 @@ export class MarketDataEngine extends EventEmitter {
       c.volume = tick.volume_traded || c.volume; // Cumulative from tick
       c.ticks++;
     }
+    
+    // Emit real-time update for chart drawing
+    this.emit('candle-update', this.data.currentMinuteCandle);
   }
 
   stop() {
@@ -165,6 +168,13 @@ export class MarketDataEngine extends EventEmitter {
           ohlc: this.data.niftyOHLC,
           change: this.data.niftyChange,
           changePct: this.data.niftyChangePct
+        });
+
+        // Polling fallback: update candle logic
+        this._update1mCandle({
+          last_price: this.data.niftySpot,
+          volume_traded: niftyData.volume || 0,
+          timestamp: new Date()
         });
       }
     } catch (e) {

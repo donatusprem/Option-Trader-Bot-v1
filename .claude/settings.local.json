@@ -3,7 +3,26 @@
     "allow": [
       "Bash(taskkill /F /IM node.exe)",
       "Bash(taskkill //F //IM node.exe)",
-      "Bash(npm start:*)"
+      "Bash(npm start:*)",
+      "Bash(awk -F'|' '{print $2}')",
+      "Bash(node --check src/analytics/backtest.js)",
+      "Bash(node --check src/execution/exit-rules.js)",
+      "Bash(node --check src/execution/lifecycle-manager.js)",
+      "Bash(node --check src/execution/paper-position-monitor.js)",
+      "Bash(node --check src/strategies/directional.js)",
+      "Bash(timeout 300 node scripts/run-backtest.js --days=60)",
+      "Bash(node scripts/run-backtest.js --days=60)",
+      "Bash(python3 -c \"import json,sys; d=json.load\\(sys.stdin\\); print\\(json.dumps\\(d['scenarios'][0]['metrics'], indent=2\\)\\); print\\('byReason:', d['scenarios'][0]['metrics'].get\\('byReason'\\)\\)\")",
+      "Bash(python3 -c \"import json,sys; d=json.load\\(sys.stdin\\); m=d['scenarios'][0]['metrics']; print\\('byReason:', m.get\\('byReason'\\)\\); print\\('all metrics keys:', list\\(m.keys\\(\\)\\)\\)\")",
+      "Bash(node -e ' *)",
+      "Bash(node scratch/verify_audit.js)",
+      "Bash(node --check src/analytics/timeframe.js)",
+      "Bash(node --check src/analytics/structure-detector.js)",
+      "Bash(node --check src/analytics/setup-detector.js)",
+      "Bash(SCENARIO=100k-atm node scratch/verify_audit.js)",
+      "Bash(python3 scratch/fetch_yahoo_data.py)",
+      "Bash(node scripts/run-backtest.js --days=30)",
+      "Bash(node scripts/run-backtest.js --days=19)"
     ]
   },
   "enableAllProjectMcpServers": true,

@@ -9379,3 +9379,344 @@
 2026-04-24 14:10:49.375 ERROR [MarketData] LTP fetch failed {"error":"fetch failed"}
 2026-04-24 14:10:50.384 ERROR [MarketData] LTP fetch failed {"error":"fetch failed"}
 2026-04-24 15:00:29.319 ERROR [MarketData] LTP fetch failed {"error":"fetch failed"}
+2026-04-25 18:21:47.596 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:21:47.599 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:36:38.199 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:36:38.200 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:37:40.137 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:37:40.138 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:37:41.444 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/5minute","errorType":"TokenException"}
+2026-04-25 18:37:41.445 ERROR [KiteClient] Request failed: /instruments/historical/256265/5minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:37:41.445 ERROR [BacktestCLI] Backtest failed {"error":"Kite API: Incorrect `api_key` or `access_token`.","stack":"Error: Kite API: Incorrect `api_key` or `access_token`.\n    at KiteClient._request (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/core/kite-client.js:92:15)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n    at async BacktestEngine._fetchCandles (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:569:22)\n    at async BacktestEngine.run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:90:21)\n    at async run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:92:23)"}
+2026-04-25 18:38:40.257 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:38:40.258 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:39:40.491 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:39:40.492 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:40:40.714 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:40:40.714 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:41:40.827 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:41:40.828 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:42:40.939 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 18:42:40.939 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:45:06.311 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:45:06.312 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:45:16.487 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:45:16.488 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:45:26.578 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:45:26.578 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:45:36.674 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:45:36.675 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:45:46.837 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:45:46.838 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:45:57.034 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:45:57.035 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:46:07.348 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:46:07.349 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:46:17.500 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:46:17.501 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:46:27.784 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:46:27.784 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:46:37.924 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:46:37.925 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:46:48.181 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:46:48.181 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:46:58.282 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:46:58.283 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:47:08.455 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:47:08.455 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:47:18.674 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:47:18.674 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:47:28.912 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:47:28.912 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:47:39.117 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:47:39.118 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:47:49.379 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:47:49.380 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:47:59.609 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:47:59.610 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:48:09.790 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:48:09.791 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:48:19.991 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:48:19.991 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:48:30.108 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:48:30.108 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:48:40.379 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:48:40.380 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:48:50.569 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:48:50.570 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:49:00.825 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:49:00.825 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:49:11.030 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:49:11.031 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:49:21.305 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:49:21.306 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:49:31.517 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:49:31.518 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:49:41.779 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:49:41.780 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:49:51.992 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:49:51.993 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:50:02.223 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:50:02.223 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:50:12.421 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:50:12.422 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:50:22.673 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:50:22.673 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:50:32.804 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:50:32.805 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:50:42.965 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:50:42.965 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:50:53.227 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:50:53.227 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:51:03.507 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:51:03.508 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:51:13.673 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:51:13.674 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:51:23.951 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:51:23.952 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:51:34.138 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:51:34.139 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:51:44.406 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:51:44.407 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:51:54.571 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:51:54.572 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:52:04.843 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:52:04.844 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:52:15.043 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:52:15.044 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:52:25.300 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:52:25.301 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:52:35.427 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:52:35.428 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:52:45.635 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:52:45.636 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:52:55.785 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:52:55.786 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:53:05.981 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:53:05.982 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:53:16.155 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:53:16.156 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:53:26.340 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:53:26.341 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:53:36.653 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:53:36.653 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 18:53:47.164 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 18:53:47.165 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 19:10:13.338 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/day","errorType":"TokenException"}
+2026-04-25 19:10:13.338 ERROR [KiteClient] Request failed: /instruments/historical/256265/day {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:03:49.973 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:03:49.974 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:36:25.723 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:36:25.724 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:43:11.401 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:43:11.402 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:43:42.731 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:43:42.732 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:43:52.925 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:43:52.926 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:44:03.229 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:44:03.230 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:44:13.367 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:44:13.368 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:44:23.614 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:44:23.614 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:44:33.755 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:44:33.755 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:44:43.964 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:44:43.964 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:44:54.153 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:44:54.153 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:45:04.414 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:45:04.415 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:45:14.626 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:45:14.627 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:45:24.767 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:45:24.768 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:45:34.984 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:45:34.985 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:45:45.203 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:45:45.203 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:45:55.451 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:45:55.452 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:46:05.620 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:46:05.621 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:46:15.869 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:46:15.869 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:46:26.014 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:46:26.014 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:46:36.297 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:46:36.298 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:46:46.435 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:46:46.436 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:46:56.610 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:46:56.610 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:47:06.806 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:47:06.807 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:47:16.970 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:47:16.971 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:47:27.174 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:47:27.174 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:47:37.370 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:47:37.371 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:47:47.614 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:47:47.615 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:47:57.768 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:47:57.769 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:48:08.054 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:48:08.055 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:48:18.167 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:48:18.168 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:48:28.454 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:48:28.455 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:48:38.652 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:48:38.653 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:48:48.939 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:48:48.940 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:48:59.070 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:48:59.071 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:49:09.349 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:49:09.350 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:49:19.557 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:49:19.558 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:49:29.854 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:49:29.855 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:49:39.967 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:49:39.968 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:49:50.120 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:49:50.121 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:50:00.277 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:50:00.278 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:50:10.471 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:50:10.471 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:50:20.717 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:50:20.718 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:50:30.867 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:50:30.867 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:50:41.153 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:50:41.153 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:50:51.438 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:50:51.438 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:51:01.734 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:51:01.735 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:51:11.984 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:51:11.984 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:51:22.276 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:51:22.277 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:51:32.410 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:51:32.410 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:51:42.598 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:51:42.599 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:51:52.875 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:51:52.875 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:52:03.077 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:52:03.078 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:52:13.302 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:52:13.302 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:52:23.491 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:52:23.492 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:52:33.747 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:52:33.747 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:52:44.001 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:52:44.002 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:52:54.201 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:52:54.202 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:53:04.396 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:53:04.396 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:53:14.645 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:53:14.645 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:53:24.853 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:53:24.854 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:53:35.125 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:53:35.126 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:53:45.314 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:53:45.314 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:53:55.538 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:53:55.539 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:54:05.780 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:54:05.781 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:54:15.987 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:54:15.988 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:54:26.187 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:54:26.187 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:54:36.434 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:54:36.435 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:54:46.633 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:54:46.634 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:54:56.883 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:54:56.883 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:55:07.069 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:55:07.070 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:55:17.326 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:55:17.327 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:55:27.530 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:55:27.531 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:55:37.778 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:55:37.779 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:55:47.977 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:55:47.977 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:55:58.219 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:55:58.219 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:56:08.425 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:56:08.426 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:56:18.677 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:56:18.677 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:56:28.882 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:56:28.883 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:56:39.112 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:56:39.113 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:56:49.316 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:56:49.317 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:56:59.565 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:56:59.566 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:57:09.764 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:57:09.764 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:57:20.009 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:57:20.010 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:57:30.209 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:57:30.210 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:57:40.475 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:57:40.477 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:57:50.672 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:57:50.673 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:58:00.901 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:58:00.902 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:58:11.102 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:58:11.103 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:58:21.356 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:58:21.357 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:58:31.559 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:58:31.559 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:58:41.798 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:58:41.799 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:58:51.987 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:58:51.988 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:59:02.263 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:59:02.264 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:59:12.498 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:59:12.499 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:59:22.721 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:59:22.722 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 20:59:32.909 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 20:59:32.910 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-25 21:11:18.707 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/minute","errorType":"TokenException"}
+2026-04-25 21:11:18.709 ERROR [KiteClient] Request failed: /instruments/historical/256265/minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-26 12:21:33.499 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/5minute","errorType":"TokenException"}
+2026-04-26 12:21:33.499 ERROR [KiteClient] Request failed: /instruments/historical/256265/5minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-26 12:21:33.500 ERROR [BacktestCLI] Backtest failed {"error":"Kite API: Incorrect `api_key` or `access_token`.","stack":"Error: Kite API: Incorrect `api_key` or `access_token`.\n    at KiteClient._request (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/core/kite-client.js:92:15)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n    at async BacktestEngine._fetchCandles (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:480:22)\n    at async BacktestEngine.run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:91:21)\n    at async run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:92:23)"}
+2026-04-26 12:24:32.067 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/instruments/historical/256265/5minute","errorType":"TokenException"}
+2026-04-26 12:24:32.067 ERROR [KiteClient] Request failed: /instruments/historical/256265/5minute {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-26 12:24:32.067 ERROR [BacktestCLI] Backtest failed {"error":"Kite API: Incorrect `api_key` or `access_token`.","stack":"Error: Kite API: Incorrect `api_key` or `access_token`.\n    at KiteClient._request (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/core/kite-client.js:92:15)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n    at async BacktestEngine._fetchCandles (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:480:22)\n    at async BacktestEngine.run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:91:21)\n    at async run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:92:23)"}
+2026-04-26 12:24:54.265 ERROR [BacktestCLI] Backtest failed {"error":"bsmDelta is not defined","stack":"ReferenceError: bsmDelta is not defined\n    at Object.selectStrike (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:149:23)\n    at DirectionalStrategy.evaluate (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/strategies/directional.js:233:44)\n    at BacktestEngine.run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:351:45)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n    at async run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:92:23)"}
+2026-04-26 13:05:22.864 ERROR [BacktestCLI] Backtest failed {"error":"nowIST is not defined","stack":"ReferenceError: nowIST is not defined\n    at DirectionalStrategy.evaluate (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/strategies/directional.js:73:17)\n    at BacktestEngine.run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:355:45)\n    at process.processTicksAndRejections (node:internal/process/task_queues:105:5)\n    at async run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:92:23)"}
+2026-04-26 16:06:49.965 ERROR [BacktestCLI] Backtest failed {"error":"log is not defined","stack":"ReferenceError: log is not defined\n    at BacktestEngine.run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/src/analytics/backtest.js:92:5)\n    at run (file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:79:36)\n    at file:///Users/ajaydonatusprem/Claude/Option%20Trading/Option-Trader-Bot-v1/scripts/run-backtest.js:116:1\n    at ModuleJob.run (node:internal/modules/esm/module_job:343:25)\n    at async onImport.tracePromise.__proto__ (node:internal/modules/esm/loader:665:26)\n    at async asyncRunEntryPointWithESMLoader (node:internal/modules/run_main:117:5)"}
+2026-04-27 08:58:10.976 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/user/profile","errorType":"TokenException"}
+2026-04-27 08:58:10.977 ERROR [KiteClient] Request failed: /user/profile {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-27 08:58:10.978 ERROR [AutoLogin] Auto-login sequence failed {"error":"Could not find Chrome (ver. 147.0.7727.57). This can occur if either\n 1. you did not perform an installation before running the script (e.g. `npx puppeteer browsers install chrome`) or\n 2. your cache path is incorrectly configured (which is: /Users/ajaydonatusprem/.cache/puppeteer).\nFor (2), check out our guide on configuring puppeteer at https://pptr.dev/guides/configuration."}
+2026-04-27 08:59:37.597 ERROR [KiteClient] API Error: Incorrect `api_key` or `access_token`. {"endpoint":"/user/profile","errorType":"TokenException"}
+2026-04-27 08:59:37.598 ERROR [KiteClient] Request failed: /user/profile {"error":"Kite API: Incorrect `api_key` or `access_token`."}
+2026-04-27 08:59:48.072 ERROR [KiteTicker] WebSocket error {"error":"Unexpected server response: 400"}
+2026-04-27 08:59:49.221 ERROR [KiteTicker] WebSocket error {"error":"Unexpected server response: 400"}
+2026-04-27 08:59:51.402 ERROR [KiteTicker] WebSocket error {"error":"Unexpected server response: 400"}
+2026-04-27 08:59:55.540 ERROR [KiteTicker] WebSocket error {"error":"Unexpected server response: 400"}
+2026-04-27 09:00:03.789 ERROR [KiteTicker] WebSocket error {"error":"Unexpected server response: 400"}
+2026-04-27 09:00:20.117 ERROR [KiteTicker] WebSocket error {"error":"Unexpected server response: 400"}

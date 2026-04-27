@@ -88,12 +88,38 @@ export class FIISentimentTracker {
   }
 
   updateBias() {
-    const r = this.fiiData.longRatio;
-    if (r > 0.60)      this.currentBias = 'Strongly Bullish';
-    else if (r > 0.52) this.currentBias = 'Bullish';
-    else if (r < 0.40) this.currentBias = 'Strongly Bearish';
-    else if (r < 0.48) this.currentBias = 'Bearish';
-    else               this.currentBias = 'Neutral';
+    const d = this.fiiData;
+    if (!d.fii || !d.pro || !d.client) {
+      // Fallback for legacy / Layer 1 (Trade API)
+      const r = d.longRatio;
+      if (r > 0.60)      this.currentBias = 'Strongly Bullish';
+      else if (r > 0.52) this.currentBias = 'Bullish';
+      else if (r < 0.40) this.currentBias = 'Strongly Bearish';
+      else if (r < 0.48) this.currentBias = 'Bearish';
+      else               this.currentBias = 'Neutral';
+      return;
+    }
+
+    const fiiLong = d.fii.net > 0;
+    const proLong = d.pro.net > 0;
+    const clientShort = d.client.net < 0;
+
+    // THE GOLDEN RULE: Institutions (FII/PRO) vs Retail (CLIENT)
+    if (fiiLong && proLong && clientShort) {
+      this.currentBias = 'Strongly Bullish (Institutional Synergy)';
+    } else if (!fiiLong && !proLong && !clientShort) {
+      this.currentBias = 'Strongly Bearish (Institutional Synergy)';
+    } else if (fiiLong && proLong) {
+      this.currentBias = 'Bullish (FII+PRO Aligned)';
+    } else if (!fiiLong && !proLong) {
+      this.currentBias = 'Bearish (FII+PRO Aligned)';
+    } else if (fiiLong && !proLong) {
+      this.currentBias = 'Mixed (FII Long, Pro Short)';
+    } else if (!fiiLong && proLong) {
+      this.currentBias = 'Mixed (FII Short, Pro Long)';
+    } else {
+      this.currentBias = 'Neutral';
+    }
   }
 
   /**
@@ -169,30 +195,54 @@ export class FIISentimentTracker {
 
   _parseParticipantCSV(csvContent, date) {
     const lines = csvContent.split('\n').map(l => l.trim()).filter(Boolean);
-    if (lines.length < 2) return false;
-    const headers = lines[0].split(',').map(h => h.trim());
-    const fiiRow = lines.find(l => l.toUpperCase().startsWith('FII'));
-    if (!fiiRow) return false;
+    if (lines.length < 5) return false; // Client, DII, FII, Pro, Total
 
-    const cols = fiiRow.split(',').map(c => parseInt(c.trim()) || 0);
+    const headers = lines[0].split(',').map(h => h.trim());
     const idxLong = headers.findIndex(h => h.includes('Future Index Long'));
     const idxShort = headers.findIndex(h => h.includes('Future Index Short'));
 
-    if (idxLong >= 0 && idxShort >= 0) {
-      const fiiLong = cols[idxLong], fiiShort = cols[idxShort];
-      const total = fiiLong + fiiShort;
-      if (total > 0) {
-        this.fiiData.longRatio = fiiLong / total;
-        this.fiiData.raw = { long: fiiLong, short: fiiShort };
-        this.fiiData.lastUpdated = date.toISOString().split('T')[0];
-        this.fiiData.source = 'nse-participant-csv';
-        this.updateBias();
-        this.saveCache();
-        log.info(`FII Participant CSV: ${this.currentBias} — Long=${fiiLong} Short=${fiiShort}`);
-        return true;
-      }
-    }
-    return false;
+    if (idxLong < 0 || idxShort < 0) return false;
+
+    const getData = (name) => {
+      const row = lines.find(l => l.toUpperCase().startsWith(name.toUpperCase()));
+      if (!row) return null;
+      const cols = row.split(',').map(c => parseInt(c.trim()) || 0);
+      return { long: cols[idxLong], short: cols[idxShort] };
+    };
+
+    const fii = getData('FII');
+    const pro = getData('PRO');
+    const client = getData('CLIENT');
+
+    if (!fii || !pro || !client) return false;
+
+    // Calculate Net Positions
+    const fiiNet = fii.long - fii.short;
+    const proNet = pro.long - pro.short;
+    const clientNet = client.long - client.short;
+
+    // Calculate Long Ratios
+    const fiiRatio = fii.long / (fii.long + fii.short);
+    const proRatio = pro.long / (pro.long + pro.short);
+    const clientRatio = client.long / (client.long + client.short);
+
+    this.fiiData = {
+      ...this.fiiData,
+      longRatio: fiiRatio, // Base ratio on FII for legacy compatibility
+      fii: { net: fiiNet, ratio: fiiRatio, raw: fii },
+      pro: { net: proNet, ratio: proRatio, raw: pro },
+      client: { net: clientNet, ratio: clientRatio, raw: client },
+      lastUpdated: date.toISOString().split('T')[0],
+      source: 'nse-participant-csv'
+    };
+
+    this.updateBias();
+    this.saveCache();
+
+    log.info(`Institutional Audit: FII Net=${fiiNet}, Pro Net=${proNet}, Retail Net=${clientNet}`);
+    log.info(`Institutional Bias: ${this.currentBias}`);
+
+    return true;
   }
 
   /** Main entry: tries all layers in order */

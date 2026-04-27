@@ -68,6 +68,21 @@ class TradingSystem {
     log.info(`  Trade memory: ${this.tradeAnalyzer.getTradeCount()} trades`);
     log.info('═══════════════════════════════════════════════');
 
+    // ─── Initialize Core Early (Safe even without auth) ─────────────
+    this.ticker = new TickerManager(this.kite.apiKey, this.kite.accessToken);
+    this.marketData = new MarketDataEngine(this.kite, this.ticker);
+    this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
+    this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+
+    this.lifecycle = new TradeLifecycleManager({
+      kite: this.kite,
+      marketData: this.marketData,
+      tradeLogger: this.tradeLogger,
+      riskManager: this.riskManager,
+      tradeAnalyzer: this.tradeAnalyzer,
+      broadcast: (event, data) => this._broadcastDashboard(event, data)
+    });
+
     // Validate API access or auto-login
     try {
       try {
@@ -77,6 +92,7 @@ class TradingSystem {
         log.info('Access token invalid or missing. Attempting auto-login via TOTP...');
         const newAccessToken = await this.authenticator.generateSession();
         this.kite.setAccessToken(newAccessToken);
+        this.ticker.setAccessToken(newAccessToken);
         const profile = await this.kite.getProfile();
         log.info(`Auto-Logged in as: ${profile.user_name} (${profile.user_id})`);
       }
@@ -91,22 +107,7 @@ class TradingSystem {
       
       this.riskManager.startingCapital = available;
       log.info(`Available margin: ₹${available.toFixed(2)}`);
-
-      // ─── Initialize Core with Auth ─────────────────────────────
-      this.ticker = new TickerManager(this.kite.apiKey, this.kite.accessToken);
-      this.marketData = new MarketDataEngine(this.kite, this.ticker);
-      this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
-      this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
       this.strategy.setCapital(available);
-
-      this.lifecycle = new TradeLifecycleManager({
-        kite: this.kite,
-        marketData: this.marketData,
-        tradeLogger: this.tradeLogger,
-        riskManager: this.riskManager,
-        tradeAnalyzer: this.tradeAnalyzer,
-        broadcast: (event, data) => this._broadcastDashboard(event, data)
-      });
 
     } catch (e) {
       log.warn('Could not connect to Kite API — running in offline/demo mode', { error: e.message });
@@ -151,6 +152,14 @@ class TradingSystem {
 
     this.marketData.on('vix-update', (data) => {
       this._broadcastDashboard('vix', data);
+    });
+
+    this.marketData.on('candle-update', (candle) => {
+      this._broadcastDashboard('candle-update', candle);
+    });
+
+    this.marketData.on('candle-1m-closed', (candle) => {
+      this._broadcastDashboard('candle-closed', candle);
     });
 
     // Start strategy evaluation loop
@@ -257,6 +266,11 @@ class TradingSystem {
 
       this._broadcastDashboard('signal', currentSignal);
       this._broadcastDashboard('chain', this._centeredChainSlice());
+
+      // v3.1: Setup Funnel Heartbeat — log why we AREN'T trading every 60 evaluations (~5-10 mins)
+      if (this.evalCount % 60 === 0 && currentSignal.direction === 'NEUTRAL') {
+        log.info(`Setup Heartbeat: HTF=${regime.regime} | Funnel: ${currentSignal.reason}`);
+      }
 
       // ─── 4. Protection Filters (Daily Limit / Lockout) ─────────────
       // v2.1 Rule: 14:45 Hard Intraday Cutoff
@@ -371,8 +385,9 @@ class TradingSystem {
       try {
         const newAccessToken = await this.authenticator.generateSession();
         this.kite.setAccessToken(newAccessToken);
-        this.ticker.accessToken = newAccessToken;
-        this.ticker.reconnect();
+        this.ticker.setAccessToken(newAccessToken);
+        this.ticker.disconnect();
+        this.ticker.connect();
         log.info('💓 Heartbeat: Re-auth successful.');
       } catch (err) {
         log.error('💓 Heartbeat: Re-auth CRITICAL FAILURE', { error: err.message });

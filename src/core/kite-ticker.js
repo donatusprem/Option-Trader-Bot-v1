@@ -20,6 +20,16 @@ export class TickerManager {
     this._setupHandlers();
   }
 
+  setAccessToken(token) {
+    log.info('Re-initializing WebSocket with new access token');
+    const apiKey = this.ticker.api_key;
+    this.ticker = new KiteTicker({
+      api_key: apiKey,
+      access_token: token
+    });
+    this._setupHandlers();
+  }
+
   connect() {
     log.info('Connecting to Kite WebSocket...');
     this.ticker.connect();
