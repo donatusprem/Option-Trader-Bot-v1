@@ -11,9 +11,10 @@ import config from '../../config/default.json' with { type: 'json' };
 const log = createLogger('MarketData');
 
 export class MarketDataEngine extends EventEmitter {
-  constructor(kiteClient) {
+  constructor(kiteClient, ticker = null) {
     super();
     this.kite = kiteClient;
+    this.ticker = ticker;
     this.data = {
       niftySpot: null,
       niftyOHLC: null,
@@ -25,23 +26,25 @@ export class MarketDataEngine extends EventEmitter {
       futuresOIBuildup: null,    // LONG_BUILDUP | SHORT_BUILDUP | SHORT_COVERING | LONG_UNWINDING
       optionsQuotes: new Map(),
       historicalCandles: [],
+      candles1m: [],             // Real-time 1m precision
+      currentMinuteCandle: null,  // Currently forming candle
       lastUpdate: null
     };
     this._intervals = [];
   }
 
-  /** Start all polling loops */
+  /** Start all polling loops and WebSocket listener */
   start() {
     log.info('Starting market data engine');
 
-    // Spot price polling
-    this._poll('ltp', config.dataRefresh.ltpIntervalMs, () => this._fetchLTP());
+    if (this.ticker) {
+      this._setupTicker();
+    }
 
-    // VIX polling
-    this._poll('vix', config.dataRefresh.vixIntervalMs, () => this._fetchVIX());
-
-    // Futures polling (same interval as VIX)
-    this._poll('futures', config.dataRefresh.vixIntervalMs, () => this._fetchFutures());
+    // Safety Polling (Reduced frequency as fallbacks)
+    this._poll('ltp', 60000, () => this._fetchLTP()); // 1m fallback
+    this._poll('vix', 60000, () => this._fetchVIX()); // 1m fallback
+    this._poll('futures', 60000, () => this._fetchFutures()); // 1m fallback
 
     // Historical candle refresh every 5 minutes (keeps signal data fresh)
     this._poll('historical', 300000, () => this._fetchHistorical());
@@ -51,6 +54,83 @@ export class MarketDataEngine extends EventEmitter {
     this._fetchVIX();
     this._fetchFutures();
     this._fetchHistorical();
+  }
+
+  _setupTicker() {
+    log.info('Setting up WebSocket ticker listeners');
+    this.ticker.on('ticks', (ticks) => {
+      this._processTicks(ticks);
+    });
+
+    // Subscribe to Nifty Index and India VIX immediately
+    this.ticker.subscribe([config.instrument.indexToken, config.instrument.vixToken]);
+  }
+
+  _processTicks(ticks) {
+    for (const tick of ticks) {
+      if (tick.instrument_token === config.instrument.indexToken) {
+        this.data.niftySpot = tick.last_price;
+        this.data.niftyOHLC = tick.ohlc;
+        this.data.lastUpdate = Date.now();
+        
+        // 1-Minute Aggregation
+        this._update1mCandle(tick);
+
+        this.emit('price-update', {
+          spot: this.data.niftySpot,
+          ohlc: this.data.niftyOHLC,
+          change: tick.net_change,
+          changePct: tick.net_change ? (tick.net_change / (tick.last_price - tick.net_change)) * 100 : 0
+        });
+      } else if (tick.instrument_token === config.instrument.vixToken) {
+        this.data.indiaVIX = tick.last_price;
+        this.emit('vix-update', { vix: this.data.indiaVIX });
+      } else {
+        // Option tick or unknown
+        this.data.optionsQuotes.set(tick.instrument_token, {
+          ltp: tick.last_price,
+          oi: tick.oi,
+          volume: tick.volume,
+          bidPrice: tick.depth?.buy?.[0]?.price || 0,
+          askPrice: tick.depth?.sell?.[0]?.price || 0,
+          lastUpdated: Date.now()
+        });
+      }
+    }
+  }
+  /**
+   * Aggregate ticks into 1-minute OHLCV candles
+   */
+  _update1mCandle(tick) {
+    const timestamp = tick.timestamp || new Date();
+    const minute = new Date(timestamp).setSeconds(0, 0); // Floor to minute
+
+    if (!this.data.currentMinuteCandle || this.data.currentMinuteCandle.date.getTime() !== minute) {
+      // Close previous candle and start new one
+      if (this.data.currentMinuteCandle) {
+        this.data.candles1m.push(this.data.currentMinuteCandle);
+        if (this.data.candles1m.length > 500) this.data.candles1m.shift(); // Keep last 500m
+        this.emit('candle-1m-closed', this.data.currentMinuteCandle);
+      }
+
+      this.data.currentMinuteCandle = {
+        date: new Date(minute),
+        open: tick.last_price,
+        high: tick.last_price,
+        low: tick.last_price,
+        close: tick.last_price,
+        volume: tick.volume_traded || 0,
+        ticks: 1
+      };
+    } else {
+      // Update existing candle
+      const c = this.data.currentMinuteCandle;
+      c.high = Math.max(c.high, tick.last_price);
+      c.low = Math.min(c.low, tick.last_price);
+      c.close = tick.last_price;
+      c.volume = tick.volume_traded || c.volume; // Cumulative from tick
+      c.ticks++;
+    }
   }
 
   stop() {

@@ -1,18 +1,23 @@
 /**
- * Structure Detector (Module 2)
+ * Structure Detector v2 — Layered Smart Money Concepts (SMC) analysis.
  *
- * Detects market structure on 15-min candles using pivot-based analysis:
- *   HH + HL sequence (min 3 pivots) → TREND_UP
- *   LH + LL sequence (min 3 pivots) → TREND_DOWN
- *   Equal highs/lows within 0.1%     → RANGE
- *   Otherwise                         → UNDEFINED
+ * Three timeframes, three jobs:
  *
- * Also classifies the current Market Phase:
- *   ACCUMULATION  — Price compressing, ATR shrinking
- *   EXPANSION     — Range break with volume spike
- *   DISTRIBUTION  — Extended move + RSI divergence
+ *   HTF (15-min) → "Which side am I trading today?"
+ *     Pivot-based HH/HL or LH/LL classification → BULL / BEAR / NONE bias.
+ *     Tracks the most recent Break-of-Structure (BoS) and last swing.
  *
- * Provides Fibonacci retracement of the last swing for pullback validation.
+ *   MTF (5-min)  → "Where is the institutional zone we want to enter at?"
+ *     Detects fresh FVGs, Order Blocks, Breaker Blocks, fibonacci pullback levels.
+ *     Filters zones by HTF bias direction so we never trade against the trend.
+ *
+ *   LTF (1-min)  → "Has the entry confirmed?"
+ *     Looks for rejection wicks, momentum candles, micro-BoS within the MTF zone.
+ *     Returns null until confirmation prints — no anticipation.
+ *
+ * The setup-detector composes these three into a tradeable signal. Without all
+ * three layers in agreement the bot stands aside. This is the discipline that
+ * makes "1–3 setups a day" achievable instead of overtrading 1m noise.
  */
 
 import { createLogger } from '../utils/logger.js';
@@ -20,302 +25,390 @@ import TechnicalIndicators from './indicators.js';
 
 const log = createLogger('Structure');
 
-export class StructureDetector {
-  constructor() {
-    this.lastStructure = null;
-    this.lastPhase = null;
+// ─── Pivot detection (shared) ────────────────────────────────────────────────
+
+/**
+ * Find swing highs and lows in a candle series. A pivot is a bar whose high
+ * (low) is strictly higher (lower) than `leftBars` before AND `rightBars` after.
+ */
+function findPivots(candles, leftBars, rightBars) {
+  if (!candles || candles.length < leftBars + rightBars + 1) return [];
+  const out = [];
+  for (let i = leftBars; i < candles.length - rightBars; i++) {
+    let isHigh = true, isLow = true;
+    for (let l = 1; l <= leftBars; l++) {
+      if (candles[i - l].high >= candles[i].high) isHigh = false;
+      if (candles[i - l].low  <= candles[i].low ) isLow  = false;
+    }
+    for (let r = 1; r <= rightBars; r++) {
+      if (candles[i + r].high >  candles[i].high) isHigh = false;
+      if (candles[i + r].low  <  candles[i].low ) isLow  = false;
+    }
+    if (isHigh) out.push({ kind: 'H', price: candles[i].high, index: i, date: candles[i].date });
+    if (isLow ) out.push({ kind: 'L', price: candles[i].low,  index: i, date: candles[i].date });
+  }
+  return out;
+}
+
+// ─── HTF (15-min) — bias direction ───────────────────────────────────────────
+
+function sma(arr, period) {
+  if (arr.length < period) return null;
+  return arr.slice(-period).reduce((a, b) => a + b, 0) / period;
+}
+
+function classifyHTF(candles15m) {
+  if (!candles15m || candles15m.length < 12) {
+    return { bias: 'NONE', structure: 'UNDEFINED', reason: 'insufficient 15m bars' };
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  //  Pivot Detection
-  // ─────────────────────────────────────────────────────────────────────────
+  // 2-left 1-right: confirms a pivot after just 15m of subsequent price action
+  // (vs. old 3-left 2-right which lagged by 30m — too slow for intraday setups).
+  const pivots = findPivots(candles15m, 2, 1);
+  const highs = pivots.filter(p => p.kind === 'H');
+  const lows  = pivots.filter(p => p.kind === 'L');
 
-  /**
-   * Find all swing highs and lows in a candle series.
-   * A swing high is a bar whose high is higher than the `leftBars` bars before
-   * AND the `rightBars` bars after. Vice-versa for swing lows.
-   *
-   * @param {Array} candles - OHLCV array
-   * @param {number} leftBars  — lookback window
-   * @param {number} rightBars — lookahead window
-   * @returns {Array<{ type: 'HH'|'HL'|'LH'|'LL'|'SH'|'SL', price: number, index: number, date }>}
-   */
-  findAllPivots(candles, leftBars = 3, rightBars = 2) {
-    if (candles.length < leftBars + rightBars + 1) return [];
-
-    const pivots = [];
-
-    for (let i = leftBars; i < candles.length - rightBars; i++) {
-      // Check for swing high
-      let isSwingHigh = true;
-      for (let l = 1; l <= leftBars; l++) {
-        if (candles[i - l].high >= candles[i].high) { isSwingHigh = false; break; }
-      }
-      if (isSwingHigh) {
-        for (let r = 1; r <= rightBars; r++) {
-          if (candles[i + r].high > candles[i].high) { isSwingHigh = false; break; }
-        }
-      }
-
-      // Check for swing low
-      let isSwingLow = true;
-      for (let l = 1; l <= leftBars; l++) {
-        if (candles[i - l].low <= candles[i].low) { isSwingLow = false; break; }
-      }
-      if (isSwingLow) {
-        for (let r = 1; r <= rightBars; r++) {
-          if (candles[i + r].low < candles[i].low) { isSwingLow = false; break; }
-        }
-      }
-
-      if (isSwingHigh) pivots.push({ type: 'SH', price: candles[i].high, index: i, date: candles[i].date });
-      if (isSwingLow)  pivots.push({ type: 'SL', price: candles[i].low,  index: i, date: candles[i].date });
+  if (highs.length < 2 || lows.length < 2) {
+    // SMA fallback: early session often has fewer pivots than needed for classic
+    // HH/HL classification. Use 5-bar vs 15-bar SMA to get a directional bias
+    // from the first 75 minutes of the session instead of waiting for 4+ pivots.
+    const closes = candles15m.map(c => c.close);
+    const s5  = sma(closes, 5);
+    const s15 = sma(closes, 15);
+    const lastH = highs[highs.length - 1];
+    const lastL = lows[lows.length  - 1];
+    const lastClose = closes[closes.length - 1];
+    if (s5 != null && s15 != null) {
+      const bias = s5 > s15 ? 'BULL' : s5 < s15 ? 'BEAR' : 'NONE';
+      return {
+        bias,
+        structure: 'SMA_TREND',
+        pivots,
+        lastSwingHigh: lastH?.price ?? null,
+        lastSwingLow:  lastL?.price ?? null,
+        prevSwingHigh: null,
+        prevSwingLow:  null,
+        nextOpposingHigh: lastH?.price > lastClose ? lastH.price : null,
+        nextOpposingLow:  lastL?.price < lastClose ? lastL.price : null,
+        lastBoS: null,
+      };
     }
-
-    return pivots;
+    return { bias: 'NONE', structure: 'UNDEFINED', reason: 'too few pivots', pivots };
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  //  Structure Classification
-  // ─────────────────────────────────────────────────────────────────────────
+  // Last two highs / lows define the recent structure
+  const h1 = highs[highs.length - 2], h2 = highs[highs.length - 1];
+  const l1 = lows [lows.length  - 2], l2 = lows [lows.length  - 1];
+  const hh = h2.price > h1.price;
+  const hl = l2.price > l1.price;
+  const lh = h2.price < h1.price;
+  const ll = l2.price < l1.price;
 
-  /**
-   * Classify market structure from a series of pivots.
-   *
-   * HH + HL (3+ pivots) = TREND_UP
-   * LH + LL (3+ pivots) = TREND_DOWN
-   * Equal H & L within 0.1% = RANGE
-   *
-   * @param {Array} candles15m - 15-min OHLCV candles
-   * @returns {{ structure: string, pivots: Array, lastSwingHigh: number, lastSwingLow: number }}
-   */
-  classify(candles15m) {
-    if (!candles15m || candles15m.length < 15) {
-      return { structure: 'UNDEFINED', pivots: [], lastSwingHigh: 0, lastSwingLow: 0 };
-    }
-
-    const pivots = this.findAllPivots(candles15m, 3, 2);
-    if (pivots.length < 3) {
-      return { structure: 'UNDEFINED', pivots, lastSwingHigh: 0, lastSwingLow: 0 };
-    }
-
-    // Separate highs and lows
-    const highs = pivots.filter(p => p.type === 'SH');
-    const lows  = pivots.filter(p => p.type === 'SL');
-
-    if (highs.length < 2 || lows.length < 2) {
-      return { structure: 'UNDEFINED', pivots, lastSwingHigh: highs[highs.length - 1]?.price || 0, lastSwingLow: lows[lows.length - 1]?.price || 0 };
-    }
-
-    // Label highs as HH or LH
-    for (let i = 1; i < highs.length; i++) {
-      highs[i].label = highs[i].price > highs[i - 1].price ? 'HH' : 'LH';
-    }
-    // Label lows as HL or LL
-    for (let i = 1; i < lows.length; i++) {
-      lows[i].label = lows[i].price > lows[i - 1].price ? 'HL' : 'LL';
-    }
-
-    // Count consecutive HH/HL vs LH/LL (using the last N pivots)
-    const recentHighs = highs.slice(-3);
-    const recentLows  = lows.slice(-3);
-
-    const hhCount = recentHighs.filter(h => h.label === 'HH').length;
-    const lhCount = recentHighs.filter(h => h.label === 'LH').length;
-    const hlCount = recentLows.filter(l => l.label === 'HL').length;
-    const llCount = recentLows.filter(l => l.label === 'LL').length;
-
-    // Check for RANGE: recent highs and lows within 0.1% of each other
-    const avgPrice = candles15m[candles15m.length - 1].close;
-    const tolerance = avgPrice * 0.001; // 0.1%
-
-    const highsInRange = recentHighs.length >= 2 &&
-      Math.abs(recentHighs[recentHighs.length - 1].price - recentHighs[recentHighs.length - 2].price) <= tolerance;
-    const lowsInRange = recentLows.length >= 2 &&
-      Math.abs(recentLows[recentLows.length - 1].price - recentLows[recentLows.length - 2].price) <= tolerance;
-
-    let structure;
-    if (highsInRange && lowsInRange) {
+  let structure = 'UNDEFINED', bias = 'NONE';
+  if (hh && hl) { structure = 'TREND_UP';   bias = 'BULL'; }
+  else if (lh && ll) { structure = 'TREND_DOWN'; bias = 'BEAR'; }
+  else {
+    // Mixed pivots → check last close vs midrange of last 10 bars
+    const recent = candles15m.slice(-10);
+    const mid = (Math.max(...recent.map(c => c.high)) + Math.min(...recent.map(c => c.low))) / 2;
+    const last = candles15m[candles15m.length - 1].close;
+    if (Math.abs(last - mid) / mid < 0.002) {
       structure = 'RANGE';
-    } else if (hhCount >= 2 && hlCount >= 1) {
-      structure = 'TREND_UP';
-    } else if (lhCount >= 2 && llCount >= 1) {
-      structure = 'TREND_DOWN';
-    } else if (hhCount >= 1 && hlCount >= 1) {
-      structure = 'TREND_UP';   // Weaker but still valid
-    } else if (lhCount >= 1 && llCount >= 1) {
-      structure = 'TREND_DOWN'; // Weaker but still valid
+      bias = 'NONE';
     } else {
       structure = 'UNDEFINED';
+      bias = 'NONE';
     }
-
-    const lastSwingHigh = highs[highs.length - 1]?.price || 0;
-    const lastSwingLow  = lows[lows.length - 1]?.price || 0;
-
-    if (structure !== this.lastStructure) {
-      log.info(`Structure: ${this.lastStructure || 'INIT'} → ${structure} | Pivots: ${pivots.length} (${hhCount}HH ${hlCount}HL ${lhCount}LH ${llCount}LL)`);
-      this.lastStructure = structure;
-    }
-
-    return {
-      structure,
-      pivots,
-      labeledHighs: highs,
-      labeledLows: lows,
-      lastSwingHigh,
-      lastSwingLow,
-    };
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  //  Market Phase Detection
-  // ─────────────────────────────────────────────────────────────────────────
-
-  /**
-   * Classify the current market phase.
-   *
-   *   ACCUMULATION  — ATR shrinking, price compressing (BB width < 2%)
-   *   EXPANSION     — ATR expanding, volume surge, range break
-   *   DISTRIBUTION  — Extended move, RSI divergence, rising ATR
-   *
-   * @param {Array} candles15m
-   * @returns {{ phase: string, atrRatio: number, bbWidth: number }}
-   */
-  detectPhase(candles15m) {
-    if (!candles15m || candles15m.length < 30) {
-      return { phase: 'UNDEFINED', atrRatio: 0, bbWidth: 0 };
-    }
-
-    const closes = candles15m.map(c => c.close);
-    const highs  = candles15m.map(c => c.high);
-    const lows   = candles15m.map(c => c.low);
-
-    // ATR ratio: short-term vs long-term
-    const atrShort = TechnicalIndicators.ATR(highs, lows, closes, 5);
-    const atrLong  = TechnicalIndicators.ATR(highs, lows, closes, 14);
-    const atrRatio = atrLong > 0 ? atrShort / atrLong : 1;
-
-    // Bollinger Band width (compression measure)
-    const bb = TechnicalIndicators.BollingerBands(closes, 20, 2);
-    const bbWidth = bb?.width || 0;
-
-    // Volume ratio
-    const volumes = candles15m.map(c => c.volume || 0);
-    const volShort = TechnicalIndicators.SMA(volumes, 3) || 0;
-    const volLong  = TechnicalIndicators.SMA(volumes, 14) || 1;
-    const volRatio = volShort / volLong;
-
-    // RSI for divergence check
-    const rsi = TechnicalIndicators.RSI(closes, 14);
-    const rsiPrev = TechnicalIndicators.RSI(closes.slice(0, -5), 14);
-
-    let phase;
-
-    if (bbWidth < 2 && atrRatio < 0.8) {
-      phase = 'ACCUMULATION';
-    } else if (atrRatio > 1.3 && volRatio > 1.2) {
-      // Check for distribution: extended move + RSI weakening
-      if (rsi && rsiPrev && ((rsi > 70 && rsi < rsiPrev) || (rsi < 30 && rsi > rsiPrev))) {
-        phase = 'DISTRIBUTION';
-      } else {
-        phase = 'EXPANSION';
-      }
-    } else if (rsi && rsiPrev && Math.abs(rsi - rsiPrev) > 10 && atrRatio > 1.1) {
-      phase = 'DISTRIBUTION';
-    } else {
-      phase = 'EXPANSION'; // Default to expansion if no clear compression
-    }
-
-    if (phase !== this.lastPhase) {
-      log.info(`Phase: ${this.lastPhase || 'INIT'} → ${phase} | ATR Ratio: ${atrRatio.toFixed(2)} | BB Width: ${bbWidth.toFixed(2)}%`);
-      this.lastPhase = phase;
-    }
-
-    return { phase, atrRatio: +atrRatio.toFixed(3), bbWidth: +bbWidth.toFixed(2), volRatio: +volRatio.toFixed(2) };
+  // Most recent Break-of-Structure: did price close above last HTF swing high
+  // (bullish BoS) or below last swing low (bearish BoS)?
+  const lastClose = candles15m[candles15m.length - 1].close;
+  let lastBoS = null;
+  if (lastClose > h1.price) {
+    lastBoS = { direction: 'BULL', level: h1.price, brokenAt: candles15m.length - 1 };
+  } else if (lastClose < l1.price) {
+    lastBoS = { direction: 'BEAR', level: l1.price, brokenAt: candles15m.length - 1 };
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  //  Fibonacci Retracement
-  // ─────────────────────────────────────────────────────────────────────────
-
-  /**
-   * Compute Fibonacci retracement levels of the last swing move.
-   * Used by setup detector for pullback validation (38.2%–61.8% zone).
-   *
-   * @param {number} swingHigh
-   * @param {number} swingLow
-   * @param {'UP'|'DOWN'} direction — direction of the move
-   * @returns {{ fib_382: number, fib_500: number, fib_618: number, inPullbackZone: function }}
-   */
-  fibonacciLevels(swingHigh, swingLow, direction = 'UP') {
-    const range = swingHigh - swingLow;
-    if (range <= 0) return null;
-
-    let fib_382, fib_500, fib_618, fib_786;
-
-    if (direction === 'UP') {
-      // Retracement from high: pullback levels are below the high
-      fib_382 = swingHigh - range * 0.382;
-      fib_500 = swingHigh - range * 0.500;
-      fib_618 = swingHigh - range * 0.618;
-      fib_786 = swingHigh - range * 0.786;
-    } else {
-      // Retracement from low: pullback levels are above the low
-      fib_382 = swingLow + range * 0.382;
-      fib_500 = swingLow + range * 0.500;
-      fib_618 = swingLow + range * 0.618;
-      fib_786 = swingLow + range * 0.786;
+  // Fallback bias: when pivot pattern is mixed/undefined but a recent BoS is
+  // still in force, trade with the BoS until price reclaims the broken level.
+  if (bias === 'NONE' && lastBoS) {
+    if (lastBoS.direction === 'BULL' && lastClose > lastBoS.level) {
+      bias = 'BULL';
+      if (structure === 'UNDEFINED') structure = 'BOS_BULL';
+    } else if (lastBoS.direction === 'BEAR' && lastClose < lastBoS.level) {
+      bias = 'BEAR';
+      if (structure === 'UNDEFINED') structure = 'BOS_BEAR';
     }
-
-    return {
-      fib_382: +fib_382.toFixed(2),
-      fib_500: +fib_500.toFixed(2),
-      fib_618: +fib_618.toFixed(2),
-      fib_786: +fib_786.toFixed(2),
-      swingHigh,
-      swingLow,
-      /**
-       * Check if a price is within the 38.2%–61.8% retracement zone.
-       * @param {number} price
-       */
-      inPullbackZone(price) {
-        const lower = Math.min(fib_382, fib_618);
-        const upper = Math.max(fib_382, fib_618);
-        return price >= lower && price <= upper;
-      },
-    };
   }
 
-  // ─────────────────────────────────────────────────────────────────────────
-  //  Full Analysis
-  // ─────────────────────────────────────────────────────────────────────────
+  // Find the highest unbroken swing high above current price (real upside target
+  // for bull setups) and lowest unbroken swing low below (for bear setups).
+  // This avoids the bug of capping a bull target at the swing we just broke.
+  let nextOpposingHigh = null, nextOpposingLow = null;
+  for (let i = highs.length - 1; i >= 0; i--) {
+    if (highs[i].price > lastClose) { nextOpposingHigh = highs[i].price; break; }
+  }
+  for (let i = lows.length - 1; i >= 0; i--) {
+    if (lows[i].price < lastClose) { nextOpposingLow = lows[i].price; break; }
+  }
+
+  return {
+    bias,
+    structure,
+    pivots,
+    lastSwingHigh: h2.price,
+    lastSwingLow:  l2.price,
+    prevSwingHigh: h1.price,
+    prevSwingLow:  l1.price,
+    nextOpposingHigh,
+    nextOpposingLow,
+    lastBoS,
+  };
+}
+
+// ─── MTF (5-min) — zone identification ───────────────────────────────────────
+
+/**
+ * Fair Value Gap: 3-candle imbalance where C3.low > C1.high (bullish) or
+ * C3.high < C1.low (bearish). Returns only fresh, unmitigated gaps.
+ */
+function findFVGs(candles, maxAge = 30) {
+  const out = [];
+  if (!candles || candles.length < 3) return out;
+  const lastIdx = candles.length - 1;
+
+  for (let i = 2; i < candles.length; i++) {
+    const c1 = candles[i - 2], c3 = candles[i];
+    const age = lastIdx - i;
+    if (age > maxAge) continue;
+
+    if (c3.low > c1.high) {
+      // Bullish FVG: gap between c1.high (bottom) and c3.low (top)
+      const fvg = { type: 'BULL', low: c1.high, high: c3.low, age, formedAt: i };
+      // Mitigated if any later candle has dipped into the gap
+      const mitigated = candles.slice(i + 1).some(c => c.low <= fvg.high && c.high >= fvg.low);
+      if (!mitigated) out.push(fvg);
+    } else if (c3.high < c1.low) {
+      const fvg = { type: 'BEAR', low: c3.high, high: c1.low, age, formedAt: i };
+      const mitigated = candles.slice(i + 1).some(c => c.low <= fvg.high && c.high >= fvg.low);
+      if (!mitigated) out.push(fvg);
+    }
+  }
+  return out;
+}
+
+/**
+ * Order Block: the last opposite-coloured candle before an impulsive move.
+ * Identified by checking for a 2× ATR move in the next 3 candles after a
+ * candidate candle. Returns the OB's high/low range as the active zone.
+ */
+function findOrderBlocks(candles, maxAge = 50) {
+  const out = [];
+  if (!candles || candles.length < 10) return out;
+  const lastIdx = candles.length - 1;
+
+  const closes = candles.map(c => c.close);
+  const highs  = candles.map(c => c.high);
+  const lows   = candles.map(c => c.low);
+  const atr = TechnicalIndicators.ATR(highs, lows, closes, 14);
+  if (!atr || atr <= 0) return out;
+
+  for (let i = 5; i < candles.length - 3; i++) {
+    const ob = candles[i - 1];          // candidate OB candle
+    const move = candles.slice(i, i + 3); // next 3-candle move
+    const moveRange = Math.abs(move[2].close - move[0].open);
+    if (moveRange < atr * 2) continue;  // not impulsive enough
+
+    const isBullish = move[2].close > move[0].open;
+    const isBullCandle = ob.close > ob.open;
+    // Bullish OB = the last bearish candle before a strong rally
+    if (isBullish && isBullCandle)  continue;
+    if (!isBullish && !isBullCandle) continue;
+
+    const age = lastIdx - i;
+    if (age > maxAge) continue;
+
+    const obZone = {
+      type: isBullish ? 'BULL' : 'BEAR',
+      low: ob.low,
+      high: ob.high,
+      age,
+      formedAt: i - 1,
+    };
+    // Mitigated if price has fully traded back through the OB
+    const mitigated = candles.slice(i + 1).some(c =>
+      isBullish ? c.low <= obZone.low : c.high >= obZone.high
+    );
+    if (!mitigated) out.push(obZone);
+  }
+  return out;
+}
+
+/**
+ * Liquidity sweep: prior swing high/low was wicked but the candle closed back
+ * inside. Classic SMC stop-hunt signature.
+ */
+function findLiquiditySweeps(candles, lookback = 30) {
+  const out = [];
+  if (!candles || candles.length < 8) return out;
+
+  const last = candles[candles.length - 1];
+  const window = candles.slice(-lookback - 1, -1);
+  if (window.length < 5) return out;
+
+  const swingHigh = Math.max(...window.map(c => c.high));
+  const swingLow  = Math.min(...window.map(c => c.low));
+
+  // Bearish sweep: wicked above swing high, closed back below
+  if (last.high > swingHigh && last.close < swingHigh) {
+    out.push({ type: 'BEAR', sweptLevel: swingHigh, closeBelow: last.close, formedAt: candles.length - 1 });
+  }
+  // Bullish sweep: wicked below swing low, closed back above
+  if (last.low < swingLow && last.close > swingLow) {
+    out.push({ type: 'BULL', sweptLevel: swingLow, closeAbove: last.close, formedAt: candles.length - 1 });
+  }
+  return out;
+}
+
+function fibonacciLevels(swingHigh, swingLow, direction) {
+  const range = swingHigh - swingLow;
+  if (range <= 0) return null;
+  const lvl = (pct) => direction === 'BULL'
+    ? swingHigh - range * pct
+    : swingLow  + range * pct;
+  return {
+    fib_382: +lvl(0.382).toFixed(2),
+    fib_500: +lvl(0.500).toFixed(2),
+    fib_618: +lvl(0.618).toFixed(2),
+    fib_786: +lvl(0.786).toFixed(2),
+    inDiscountZone(price) { // 50–78.6% pullback
+      const a = lvl(0.500), b = lvl(0.786);
+      return price >= Math.min(a, b) && price <= Math.max(a, b);
+    },
+  };
+}
+
+function classifyMTF(candles5m, htfBias) {
+  if (!candles5m || candles5m.length < 20) {
+    return { fvgs: [], orderBlocks: [], sweeps: [], fibonacci: null, reason: 'insufficient 5m bars' };
+  }
+
+  const allFvgs = findFVGs(candles5m, 30);
+  const allObs  = findOrderBlocks(candles5m, 50);
+  const sweeps  = findLiquiditySweeps(candles5m, 30);
+
+  // Filter zones by HTF bias — never trade FVG/OB against the trend
+  const wantedType = htfBias === 'BULL' ? 'BULL' : htfBias === 'BEAR' ? 'BEAR' : null;
+  const fvgs = wantedType ? allFvgs.filter(f => f.type === wantedType) : allFvgs;
+  const orderBlocks = wantedType ? allObs.filter(o => o.type === wantedType) : allObs;
+
+  // Fibonacci of the most recent 5m swing
+  const pivots = findPivots(candles5m, 2, 2);
+  let fibonacci = null;
+  if (pivots.length >= 2) {
+    const last = pivots[pivots.length - 1];
+    const prev = pivots[pivots.length - 2];
+    if (last.kind !== prev.kind) {
+      const sh = Math.max(last.price, prev.price);
+      const sl = Math.min(last.price, prev.price);
+      fibonacci = fibonacciLevels(sh, sl, htfBias);
+    }
+  }
+
+  return { fvgs, orderBlocks, sweeps, fibonacci };
+}
+
+// ─── LTF (1-min) — entry trigger ─────────────────────────────────────────────
+
+/**
+ * Inspect the latest 1-min candle for a confirmed entry trigger.
+ * Returns null unless a clean rejection / momentum / micro-BoS prints.
+ */
+function detectLTFTrigger(candles1m, htfBias) {
+  if (!candles1m || candles1m.length < 5) return null;
+  if (htfBias === 'NONE') return null;
+
+  const c0 = candles1m[candles1m.length - 1];
+  const c1 = candles1m[candles1m.length - 2];
+  const c2 = candles1m[candles1m.length - 3];
+
+  const body  = Math.abs(c0.close - c0.open);
+  const range = c0.high - c0.low;
+  if (range <= 0) return null;
+  const bodyPct = body / range;
+
+  // Bullish trigger family
+  if (htfBias === 'BULL') {
+    // 1. Bullish engulfing: c0 closes above c1.high with strong body
+    if (c0.close > c1.high && c0.close > c0.open && bodyPct > 0.55) {
+      return { type: 'BULL_ENGULF', direction: 'BUY_CALL', triggerPrice: c0.close,
+               invalidation: Math.min(c0.low, c1.low) };
+    }
+    // 2. Pin-bar rejection: long lower wick, close in upper third
+    const lowerWick = Math.min(c0.open, c0.close) - c0.low;
+    if (lowerWick > body * 1.5 && c0.close > c0.open && c0.close > c0.high - range * 0.33) {
+      return { type: 'BULL_PIN', direction: 'BUY_CALL', triggerPrice: c0.close,
+               invalidation: c0.low };
+    }
+    // 3. Micro-BoS: c0 closes above the highest of last 3 highs
+    const recentHigh = Math.max(c1.high, c2.high);
+    if (c0.close > recentHigh && c0.close > c0.open) {
+      return { type: 'BULL_MICRO_BOS', direction: 'BUY_CALL', triggerPrice: c0.close,
+               invalidation: Math.min(c0.low, c1.low) };
+    }
+  }
+
+  // Bearish trigger family
+  if (htfBias === 'BEAR') {
+    if (c0.close < c1.low && c0.close < c0.open && bodyPct > 0.55) {
+      return { type: 'BEAR_ENGULF', direction: 'BUY_PUT', triggerPrice: c0.close,
+               invalidation: Math.max(c0.high, c1.high) };
+    }
+    const upperWick = c0.high - Math.max(c0.open, c0.close);
+    if (upperWick > body * 1.5 && c0.close < c0.open && c0.close < c0.low + range * 0.33) {
+      return { type: 'BEAR_PIN', direction: 'BUY_PUT', triggerPrice: c0.close,
+               invalidation: c0.high };
+    }
+    const recentLow = Math.min(c1.low, c2.low);
+    if (c0.close < recentLow && c0.close < c0.open) {
+      return { type: 'BEAR_MICRO_BOS', direction: 'BUY_PUT', triggerPrice: c0.close,
+               invalidation: Math.max(c0.high, c1.high) };
+    }
+  }
+
+  return null;
+}
+
+// ─── Public API ──────────────────────────────────────────────────────────────
+
+export class StructureDetector {
+  constructor() {
+    this.lastBias = null;
+  }
 
   /**
-   * Run full structure + phase analysis on 15m candles.
+   * Full multi-timeframe analysis. Pass the 1-min view; it handles the rest.
    *
-   * @param {Array} candles5m - base 5-min candles (will be resampled to 15m internally)
-   * @returns {object} { structure, phase, pivots, lastSwingHigh, lastSwingLow, fibonacci, ... }
+   * @param {{ m1: Array, m5: Array, m15: Array }} view
+   * @returns {{ htf, mtf, ltf }}
    */
-  analyze(candles5m) {
-    // Resample 5m → 15m
-    const candles15m = TechnicalIndicators.resample(candles5m, 3);
+  analyzeMultiTF(view) {
+    const htf = classifyHTF(view.m15);
+    const mtf = classifyMTF(view.m5, htf.bias);
+    const ltf = { trigger: detectLTFTrigger(view.m1, htf.bias) };
 
-    const structureResult = this.classify(candles15m);
-    const phaseResult     = this.detectPhase(candles15m);
-
-    // Compute Fibonacci retracement of the last swing
-    let fibonacci = null;
-    if (structureResult.lastSwingHigh > 0 && structureResult.lastSwingLow > 0) {
-      const dir = structureResult.structure === 'TREND_UP' ? 'UP' : 'DOWN';
-      fibonacci = this.fibonacciLevels(structureResult.lastSwingHigh, structureResult.lastSwingLow, dir);
+    if (htf.bias !== this.lastBias) {
+      log.info(`HTF bias: ${this.lastBias || 'INIT'} → ${htf.bias} | structure=${htf.structure} | swings=${htf.lastSwingHigh?.toFixed?.(0)}/${htf.lastSwingLow?.toFixed?.(0)}`);
+      this.lastBias = htf.bias;
     }
 
-    return {
-      ...structureResult,
-      ...phaseResult,
-      fibonacci,
-    };
+    return { htf, mtf, ltf };
   }
 }
+
+// Standalone exports for tests / external composition
+export { findPivots, findFVGs, findOrderBlocks, findLiquiditySweeps, fibonacciLevels };
 
 export default StructureDetector;

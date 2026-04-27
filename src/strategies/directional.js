@@ -1,34 +1,27 @@
 /**
- * Directional Strategy v3.0 — Gate-Based Entry Model
+ * Directional Strategy v4 — Layered SMC Multi-Timeframe Pipeline.
  *
- * Implements the intraday_bot_prompt.md decision pipeline:
- *   Structure → Phase → Level → Bias → Setup → Confirmation → Entry → SL → Mgmt
+ *   15m HTF  → bias direction (BULL / BEAR / NONE)
+ *    5m MTF  → institutional zone (FVG / OB) aligned with HTF, or fresh liquidity sweep
+ *    1m LTF  → confirmed entry trigger (engulf / pin / micro-BoS)
  *
- * Entry Gate (ALL 3 required):
- *   1. LEVEL — Price is at a mapped key level (PDH/PDL/OR/Zone)
- *   2. STRUCTURE — Structure direction agrees with bias (HH/HL or LH/LL)
- *   3. CONFIRMATION — Setup detected (BREAKOUT/PULLBACK/RANGE_REVERSION/SWEEP)
+ * All three layers must agree. The setup-detector enforces this internally —
+ * no separate "gate" pass and no confluence-vote stack here. If a trade prints,
+ * it has institutional structure on every timeframe.
  *
- * Confluence Scoring (≥3/5 required):
- *   [1] Structure alignment
- *   [2] Bias alignment (structural + futures + FII)
- *   [3] Phase (EXPANSION for breakout, ACCUMULATION for pullback)
- *   [4] PCR supports direction
- *   [5] Existing indicator scoring (VWAP, Supertrend, RSI, Volume)
+ * Stop loss: anchored to the MTF zone that produced the trade (zone opposite
+ * edge for FVG/OB, swept level + buffer for sweeps).
  *
- * Position Sizing: 1% risk per trade (NOT Kelly)
- *   qty = (capital * 0.01) / (SL_points * lot_value), capped at 2 lots
- *
- * Stop Loss: Structural (where thesis dies), NOT flat percentage
+ * Position sizing: 1% capital risk per trade with a 1-lot fallback so a ₹12k
+ * account can still trade. Strike selection defaults to OTM2 — to be revisited
+ * once capital scales.
  */
 
 import { createLogger } from '../utils/logger.js';
-import SignalGenerator from '../analytics/signals.js';
-import TechnicalIndicators from '../analytics/indicators.js';
 import PreMarketEngine from '../analytics/pre-market.js';
 import { StructureDetector } from '../analytics/structure-detector.js';
-import BiasEngine from '../analytics/bias-engine.js';
 import SetupDetector from '../analytics/setup-detector.js';
+import { buildTimeframeView } from '../analytics/timeframe.js';
 import { getDTE } from '../utils/date-utils.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
@@ -47,229 +40,143 @@ export class DirectionalStrategy {
     this.capital = Number(process.env.PAPER_CAPITAL || 12000);
     this.lotSize = Number(process.env.NIFTY_LOT_SIZE || defaultConfig.instrument.lotSize);
 
-    // New foundational modules
     this.preMarket = new PreMarketEngine();
     this.structureDetector = new StructureDetector();
-    this.biasEngine = new BiasEngine();
     this.setupDetector = new SetupDetector();
+    this.volumeProfile = marketData.volumeProfile;
   }
 
   /**
-   * Evaluate the market using the gate-based decision pipeline.
+   * Evaluate the market via the multi-TF SMC pipeline.
    *
-   * @param {Array} candles - recent 5-min OHLCV candles
-   * @param {object} [regime] - from the existing regime detector (used for PCR, FII, etc.)
-   * @returns {object|null} trade recommendation
+   * @param {Array} candles   — 1-min OHLCV candles (rolling window)
+   * @param {object} [regime] — optional live regime/PCR/FII context (unused in
+   *                            backtest; kept for live wiring)
+   * @returns {object|null}   trade recommendation or null
    */
   async evaluate(candles, regime = null) {
     const vix = this.marketData.data.indiaVIX;
     const spot = this.marketData.data.niftySpot;
 
-    if (!candles || candles.length < 50 || !spot) {
-      return null;
+    // Need ≥ 60 1-min bars to resample to ≥ 4 15-min bars + pivots
+    if (!candles || candles.length < 60 || !spot) return null;
+
+    const referenceTs = this.marketData.data.timestamp || null;
+
+    // Build the multi-TF view once per evaluation
+    const view = buildTimeframeView(candles);
+    if (view.m15.length < 12 || view.m5.length < 20) {
+      return null; // not enough resampled history yet
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 1: PRE-MARKET ENGINE (Module 1)
-    // ═══════════════════════════════════════════════════════════════
-
-    // Build futures data for bias engine
-    let futuresData = null;
-    const futRaw = this.marketData.data.niftyFutures;
-    if (futRaw && futRaw.ltp && futRaw.prevClose) {
-      futuresData = BiasEngine.classifyFuturesOI(
-        futRaw.ltp, futRaw.prevClose,
-        futRaw.oi, futRaw.prevOI,
-        spot
-      );
-    }
-
+    // ─── STEP 1: Pre-market context (PDH/PDL/OR — used for diagnostics + future caps) ──
     const preMarketCtx = this.preMarket.build({
-      candles5m: candles,
+      candles5m: view.m5,
       spot,
       vix,
-      pcr: regime?.pcr || this.optionsChain.getPCR(),
-      maxPain: regime?.maxPain || this.optionsChain.getMaxPain(),
-      fiiBias: regime?.fiiBias || null,
-      futuresData,
+      pcr: regime?.pcr || this.optionsChain.getPCR?.() || 0,
+      maxPain: regime?.maxPain || this.optionsChain.getMaxPain?.() || 0,
+      fiiBias: null,       // Live-only signal; bias comes from HTF structure now
+      futuresData: null,   // Same — kept out of backtest; live wiring revisits
+      referenceTs,
     });
 
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 2: STRUCTURE DETECTION (Module 2) — 15min via resampling
-    // ═══════════════════════════════════════════════════════════════
+    // ─── STEP 2: Multi-TF structure analysis ─────────────────────────────
+    const structure = this.structureDetector.analyzeMultiTF(view);
+    const { htf, ltf } = structure;
 
-    const structureResult = this.structureDetector.analyze(candles);
-    const { structure, phase, lastSwingHigh, lastSwingLow, fibonacci } = structureResult;
+    // ─── STEP 3: Setup composition (HTF + MTF zone + LTF trigger) ────────
+    // The setup detector enforces the HTF / MTF / LTF gates internally and
+    // accumulates rejection counts so we can diagnose the funnel.
+    const setup = this.setupDetector.detect({ view, structure, preMarket: preMarketCtx });
 
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 3: BIAS ENGINE (Module 3)
-    // ═══════════════════════════════════════════════════════════════
-
-    const biasResult = this.biasEngine.compute({
-      spot,
-      preMarket: preMarketCtx,
-      structure,
-      futuresData,
-      fiiBias: regime?.fiiBias,
-    });
-
-    // Hard stop: NO_TRADE or NEUTRAL bias = stand aside
-    if (biasResult.bias === 'NO_TRADE') {
-      log.info(`⛔ BIAS: NO_TRADE — ${biasResult.reasons.join('; ')}`);
-      this.lastSignal = { direction: 'NEUTRAL', score: 0, reason: 'Bias: NO_TRADE', bias: biasResult };
-      return null;
-    }
-
-    if (biasResult.bias === 'NEUTRAL') {
-      log.debug(`BIAS: NEUTRAL — waiting for directional setup`);
-      this.lastSignal = { direction: 'NEUTRAL', score: 0, reason: 'Bias: NEUTRAL', bias: biasResult };
-      return null;
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 4: SETUP DETECTION (Module 4) + Liquidity Trap (Module 5)
-    // ═══════════════════════════════════════════════════════════════
-
-    const setupResult = this.setupDetector.detect({
-      candles5m: candles,
-      structure,
-      bias: biasResult.bias,
-      fibonacci,
-      zones: preMarketCtx.zones,
-      lastSwingHigh,
-      lastSwingLow,
-      preMarket: preMarketCtx,
-    });
-
-    // No valid setup = no trade
-    if (!setupResult || !setupResult.setup) {
-      const reason = setupResult?.reason || 'No valid setup detected';
-      log.debug(`No setup: ${reason} | Bias: ${biasResult.bias} | Structure: ${structure}`);
+    if (!setup || !setup.setup) {
       this.lastSignal = {
         direction: 'NEUTRAL',
         score: 0,
-        reason: `No setup (${reason})`,
-        bias: biasResult,
-        structure: structureResult,
-        diagnostics: setupResult?.diagnostics,
+        reason: setup?.reason || 'no setup',
+        structure,
+        diagnostics: setup?.diagnostics,
       };
       return null;
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 5: ENTRY GATE (Module 6) — ALL 3 REQUIRED
-    // ═══════════════════════════════════════════════════════════════
+    // ─── STEP 4: Strike selection ────────────────────────────────────────
+    const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
 
-    const gate = this._evaluateGate(spot, preMarketCtx, structure, biasResult, setupResult);
-
-    if (!gate.passed) {
-      log.info(`🚫 GATE REJECTED: ${gate.failedGates.join(', ')} | Setup: ${setupResult.setup}`);
-      this.lastSignal = {
-        direction: 'NEUTRAL',
-        score: 0,
-        reason: `Gate failed: ${gate.failedGates.join(', ')}`,
-        gate,
-        setup: setupResult,
-        bias: biasResult,
-        diagnostics: setupResult.diagnostics,
-      };
-      return null;
-    }
-
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 6: CONFLUENCE SCORING (≥3/5 required)
-    // ═══════════════════════════════════════════════════════════════
-
-    // Run existing indicator scoring as a confirmation/refinement layer
-    const candles75 = TechnicalIndicators.resample(candles, 15);
-    const signalContext = {
-      pcr: regime?.pcr,
-      fiiBias: regime?.fiiBias,
-      regime: regime?.regime,
-      ivRank: this.marketData.data.ivRank || 0,
-      niftyFutures: this.marketData.data.niftyFutures,
-      threshold: cfg.entryRules.minSignalScore,
-      candles75,
-      maxVwapDist: 0.4,
-      atmBuildup: this.optionsChain.chain.get(Math.round(spot / 50) * 50),
-    };
-    const indicatorSignal = SignalGenerator.generate(candles, vix, signalContext);
-    this.lastSignal = {
-      ...indicatorSignal,
-      bias: biasResult,
-      structure: structureResult,
-      setup: setupResult,
-      gate,
-      diagnostics: setupResult.diagnostics,
-    };
-
-    const confluence = this._scoreConfluence(biasResult, structureResult, phase, preMarketCtx, indicatorSignal);
-
-    if (confluence.score < 3) {
-      log.info(`📉 Confluence too low: ${confluence.score}/5 — ${confluence.details.join(', ')}`);
-      return null;
-    }
-
-    log.info(`✅ CONFLUENCE: ${confluence.score}/5 — ${confluence.details.join(', ')}`);
-
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 7: STRIKE SELECTION + STRUCTURAL SL + 1% SIZING
-    // ═══════════════════════════════════════════════════════════════
-
-    const optionType = setupResult.direction === 'BUY_CALL' ? 'CE' : 'PE';
-
-    // DTE filter: skip if too close to expiry
+    // DTE filter — applies in both live and backtest.
+    // Expiry day (DTE < 1): allowed when avoidExpiryDay=false; forces ITM strike for delta.
+    // Below 0.25 DTE the spread blows out and BSM pricing becomes unreliable.
     const expiry = this.optionsChain.currentExpiry;
+    let isExpiryDay = false;
     if (expiry) {
-      const dte = getDTE(expiry);
-      const minDte = cfg.strikeSelection.preferredDTE?.min ?? 0;
+      const dte = getDTE(expiry, referenceTs);
+      isExpiryDay = dte < 1;
+
+      if (isExpiryDay && cfg.entryRules.avoidExpiryDay) {
+        log.info(`Expiry day — skipping (avoidExpiryDay=true)`);
+        return null;
+      }
+
+      const minDte = isExpiryDay ? 0.25 : Math.max(cfg.strikeSelection.preferredDTE?.min ?? 0, 0.5);
       if (dte < minDte) {
         log.info(`DTE too low: ${dte.toFixed(1)} < ${minDte}`);
         return null;
       }
     }
 
-    // Select ITM strike for high delta (institutional approach)
-    let selectedStrike = this.optionsChain.selectStrike(optionType, { ...cfg.strikeSelection, mode: 'ITM' });
-    let sizing = selectedStrike ? this._calculatePositionSize(selectedStrike.price, setupResult.stopLoss, spot) : null;
+    const strikeParams = this._strikeParams(this.capital, isExpiryDay);
+    let selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...cfg.strikeSelection, ...strikeParams,
+    });
+    let sizing = selectedStrike
+      ? this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta)
+      : null;
 
-    // Fallback: adaptive OTM search if ITM is unaffordable
+    // Adaptive OTM hunt: if first pick is unaffordable / low delta, walk further OTM
     const MIN_DELTA = 0.30;
     if (selectedStrike && (!sizing || sizing.lots <= 0 || Math.abs(selectedStrike.delta) < MIN_DELTA)) {
-      log.info(`ITM strike unaffordable/low-delta. Hunting OTM alternatives...`);
       for (let offset = 1; offset <= 10; offset++) {
-        const candidate = this.optionsChain.selectStrike(optionType, { ...cfg.strikeSelection, mode: 'OTM', otmOffset: offset });
+        const candidate = this.optionsChain.selectStrike(optionType, {
+          ...cfg.strikeSelection, mode: 'OTM', otmOffset: offset,
+        });
         if (!candidate || Math.abs(candidate.delta) < MIN_DELTA) continue;
 
-        const candidateSizing = this._calculatePositionSize(candidate.price, setupResult.stopLoss, spot);
+        const candidateSizing = this._calculatePositionSize(candidate.price, setup.stopLoss, spot, candidate.delta);
         if (candidateSizing && candidateSizing.lots > 0) {
           selectedStrike = candidate;
           sizing = candidateSizing;
-          log.info(`Adaptive Hunt: Found ${selectedStrike.symbol} @ ₹${selectedStrike.price} (Delta: ${selectedStrike.delta})`);
           break;
         }
       }
     }
 
     if (!selectedStrike || !sizing || sizing.lots <= 0) {
-      log.info(`No affordable strikes with delta ≥ ${MIN_DELTA}`);
+      log.info(`No affordable strike with delta ≥ ${MIN_DELTA}`);
       return null;
     }
 
-    // ═══════════════════════════════════════════════════════════════
-    //  STEP 8: BUILD TRADE RECOMMENDATION
-    // ═══════════════════════════════════════════════════════════════
+    // Minimum entry premium: options below ₹20 have near-zero time value relative
+    // to the structural SL distance — any hesitation wipes the premium entirely.
+    const MIN_ENTRY_PREMIUM = 20;
+    if (selectedStrike.price < MIN_ENTRY_PREMIUM) {
+      log.info(`Skip: entry premium ₹${selectedStrike.price.toFixed(1)} < min ₹${MIN_ENTRY_PREMIUM}`);
+      return null;
+    }
 
-    const lotSize = this.optionsChain.currentLotSize;
+    // ─── STEP 5: Convert structural SL → premium space; use premium-based target ─
+    const slIndexPts = Math.abs(spot - setup.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    // Target is premium-based (80% gain) — spot-level targetIndex kept for diagnostics only.
+    // This ensures OTM options actually need to appreciate in premium to count as a win.
+    const premiumTarget = +(selectedStrike.price * 1.8).toFixed(2);
+
     const lots = sizing.lots;
-
-    // Structural Stop Loss (converted to premium via delta)
-    const slIndexPoints = Math.abs(spot - setupResult.stopLoss);
-    const premiumSL = Math.max(1, +(selectedStrike.price - slIndexPoints * Math.abs(selectedStrike.delta)).toFixed(2));
-
-    // Target: 2x risk (defined by SL distance)
-    const premiumRisk = selectedStrike.price - premiumSL;
-    const premiumTarget = +(selectedStrike.price + premiumRisk * 2).toFixed(2);
+    const lotSize = this.optionsChain.currentLotSize || this.lotSize;
 
     const trade = {
       action: 'BUY',
@@ -285,248 +192,127 @@ export class DirectionalStrategy {
       totalCost: selectedStrike.price * lots * lotSize,
       capitalRiskPct: sizing.capitalRiskPct,
 
-      // STRUCTURAL exit levels (not flat %)
       stopLoss: premiumSL,
-      stopLossIndex: setupResult.stopLoss, // The actual index level where thesis dies
-      target: premiumTarget,
+      stopLossIndex: setup.stopLoss,
+      target: premiumTarget,           // premium target (entry × 1.8) — display
+      targetIndex: setup.target,       // diagnostic only — NOT the exit trigger
       trailingStop: cfg.exitRules.trailingStopPct,
       trailingActivationPct: cfg.exitRules.trailingActivationPct,
 
-      // Greeks
       iv: selectedStrike.iv,
       delta: selectedStrike.delta,
       theta: selectedStrike.theta,
       gamma: selectedStrike.gamma,
       vega: selectedStrike.vega,
 
-      // Decision pipeline context
       signal: {
-        direction: setupResult.direction,
-        score: confluence.score,
-        confidence: biasResult.confidence,
-        confirmations: confluence.score,
-        setup: setupResult.setup,
-        setupReason: setupResult.reason,
-        indicators: indicatorSignal.indicators,
-        signals: indicatorSignal.signals,
-        reason: `${setupResult.setup} @ ${setupResult.level?.label || 'level'} | Bias: ${biasResult.bias} | Phase: ${phase}`,
+        direction: setup.direction,
+        score: 3,                                  // all 3 multi-TF gates passed
+        confidence: htf.bias === 'BULL' || htf.bias === 'BEAR' ? 70 : 50,
+        confirmations: 3,
+        setup: setup.setup,
+        setupReason: setup.reason,
+        reason: `${setup.setup} ${setup.direction} | HTF=${htf.bias} | trigger=${ltf.trigger.type}`,
       },
 
-      // Pipeline metadata
-      bias: biasResult.bias,
-      biasConfidence: biasResult.confidence,
-      structure,
-      phase,
-      setupType: setupResult.setup,
-      gate: gate,
-      confluence: confluence,
+      bias: htf.bias,
+      biasConfidence: 70,
+      structure: htf.structure,
+      setupType: setup.setup,
+      htf,
+      mtf: { zonesAvailable: setup.diagnostics?.mtf?.zonesAvailable, hitZone: setup.diagnostics?.mtf?.hitZoneType, hitSweep: setup.diagnostics?.mtf?.hitSweepType },
+      ltfTrigger: ltf.trigger.type,
 
-      // Market context
       spot,
       vix,
       pcr: preMarketCtx.pcr,
       pdh: preMarketCtx.pdh,
       pdl: preMarketCtx.pdl,
-      futuresBasis: futuresData?.basis,
-      dte: expiry ? getDTE(expiry).toFixed(1) : null,
-      timestamp: new Date().toISOString(),
+      expiry: expiry || null,    // needed by backtest BSM pricing (T = DTE/365)
+      dte: expiry ? getDTE(expiry, referenceTs).toFixed(1) : null,
+      timestamp: new Date(referenceTs || Date.now()).toISOString(),
     };
 
-    log.info(`🎯 TRADE RECOMMENDATION:`, {
-      setup: `${trade.setupType} (${trade.bias})`,
+    this.lastSignal = {
+      direction: setup.direction,
+      score: 3,
+      reason: trade.signal.reason,
+      setup,
+      structure,
+    };
+
+    log.info(`🎯 TRADE:`, {
+      setup: setup.setup,
+      dir: setup.direction,
       symbol: trade.symbol,
       premium: `₹${trade.premium}`,
-      lots: trade.lots,
-      cost: `₹${trade.totalCost}`,
-      SL: `₹${trade.stopLoss} (Index: ${setupResult.stopLoss.toFixed(0)})`,
-      target: `₹${trade.target}`,
-      confluence: `${confluence.score}/5`,
-      riskPct: `${trade.capitalRiskPct.toFixed(2)}%`,
+      lots,
+      cost: `₹${trade.totalCost.toFixed(0)}`,
+      SL: `₹${premiumSL} (Index ${setup.stopLoss.toFixed(0)})`,
+      target: `₹${premiumTarget} (+80% prem | IndexRef ${setup.target.toFixed(0)})`,
+      strikeMode: strikeParams.mode + (strikeParams.otmOffset ? strikeParams.otmOffset : ''),
+      risk: `${sizing.capitalRiskPct.toFixed(2)}%`,
+      trigger: ltf.trigger.type,
     });
 
     return trade;
   }
 
-  // ═══════════════════════════════════════════════════════════════════════
-  //  ENTRY GATE — ALL 3 MUST PASS
-  // ═══════════════════════════════════════════════════════════════════════
-
-  /**
-   * Gate check: Level + Structure + Confirmation all required.
-   */
-  _evaluateGate(spot, preMarket, structure, biasResult, setupResult) {
-    const gates = {};
-    const failedGates = [];
-
-    // Gate 1: LEVEL — price is at or near a key mapped level
-    const nearestZone = this.preMarket.getNearestZone(spot, 0.20); // 0.20% tolerance
-    gates.level = nearestZone?.atLevel || false;
-    if (!gates.level) {
-      // Exception: SWEEP_REVERSAL setups create their own level
-      if (setupResult.setup === 'SWEEP_REVERSAL') {
-        gates.level = true;
-      } else {
-        failedGates.push(`LEVEL (nearest: ${nearestZone?.zone?.label || 'none'} at ${nearestZone?.distancePct?.toFixed(2)}%)`);
-      }
-    }
-
-    // Gate 2: STRUCTURE — structure agrees with trade direction
-    const directionIsBullish = setupResult.direction === 'BUY_CALL';
-    if (setupResult.setup === 'RANGE_REVERSION') {
-      // Range reversion requires RANGE structure
-      gates.structure = structure === 'RANGE';
-      if (!gates.structure) failedGates.push(`STRUCTURE (need RANGE, got ${structure})`);
-    } else {
-      // Trend setups require matching structure (or UNDEFINED for breakouts)
-      const structureOk =
-        (directionIsBullish && (structure === 'TREND_UP' || structure === 'UNDEFINED')) ||
-        (!directionIsBullish && (structure === 'TREND_DOWN' || structure === 'UNDEFINED'));
-      gates.structure = structureOk;
-      if (!gates.structure) failedGates.push(`STRUCTURE (${directionIsBullish ? 'need UP' : 'need DOWN'}, got ${structure})`);
-    }
-
-    // Gate 3: CONFIRMATION — a valid setup has been detected
-    gates.confirmation = setupResult.setup != null;
-    if (!gates.confirmation) failedGates.push('CONFIRMATION (no valid setup)');
-
-    const passed = gates.level && gates.structure && gates.confirmation;
-
-    return { passed, gates, failedGates };
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════
-  //  CONFLUENCE SCORING — ≥3/5 required
-  // ═══════════════════════════════════════════════════════════════════════
-
-  _scoreConfluence(biasResult, structureResult, phase, preMarket, indicatorSignal) {
-    let score = 0;
-    const details = [];
-
-    // [1] Structure alignment (from StructureDetector)
-    if (structureResult.structure === 'TREND_UP' || structureResult.structure === 'TREND_DOWN') {
-      score++;
-      details.push(`Structure: ${structureResult.structure}`);
-    }
-
-    // [2] Bias alignment (all 3 sources agreeing)
-    if (biasResult.confidence >= 60) {
-      score++;
-      details.push(`Bias: ${biasResult.bias} (${biasResult.confidence}%)`);
-    }
-
-    // [3] Phase supports the setup type
-    // EXPANSION for breakout, ACCUMULATION for pullback
-    if (phase === 'EXPANSION' || phase === 'ACCUMULATION') {
-      score++;
-      details.push(`Phase: ${phase}`);
-    }
-
-    // [4] PCR supports direction
-    const pcr = preMarket.pcr;
-    if (pcr) {
-      const dirBullish = biasResult.bias === 'BULLISH';
-      const pcrSupports = (dirBullish && pcr > 1.0) || (!dirBullish && pcr < 0.8);
-      if (pcrSupports) {
-        score++;
-        details.push(`PCR: ${pcr.toFixed(2)} (supports ${biasResult.bias})`);
-      }
-    }
-
-    // [5] Existing indicator scoring (VWAP, Supertrend, RSI, Volume) as bonus
-    if (indicatorSignal.score >= 4) {
-      score++;
-      details.push(`Indicators: ${indicatorSignal.score}/10`);
-    }
-
-    return { score, details };
-  }
-
-  // ═══════════════════════════════════════════════════════════════════════
-  //  1% RISK POSITION SIZING (replaces Kelly)
-  // ═══════════════════════════════════════════════════════════════════════
-
   /**
    * Calculate position size using fixed 1% risk per trade.
-   *
-   * Formula: qty = (capital * 0.01) / (SL_distance_in_index_points * delta * lotSize_value)
-   * Capped at maxLotsPerTrade (default: 2).
-   *
-   * @param {number} premium    — option premium per unit
-   * @param {number} slIndex    — structural SL as index level (e.g. 24150)
-   * @param {number} spot       — current spot price
-   * @returns {{ lots: number, capitalRiskPct: number }}
+   * Falls back to 1 lot at elevated risk if 1% < single-lot risk (small accounts).
    */
-  _calculatePositionSize(premium, slIndex, spot) {
+  _calculatePositionSize(premium, slIndex, spot, delta = 0.5) {
     const capital = this.capital;
+    const riskPct = risk.riskPerTrade?.percent || 1.0;
+    const riskBudget = capital * (riskPct / 100);
 
-    // Risk budget = 1% of capital
-    const riskBudget = capital * 0.01;
-
-    // SL distance in index points
     const slDistance = Math.abs(spot - slIndex);
-    if (slDistance <= 0) {
-      log.warn('SL distance is 0 — cannot size position');
-      return { lots: 0, capitalRiskPct: 0 };
-    }
+    if (slDistance <= 0) return { lots: 0, capitalRiskPct: 0 };
 
-    // Risk per lot = SL_distance * premium_movement_per_point * lotSize
-    // For simplicity, use the premium-based SL: if SL = premium * (1 - SL%),
-    // then risk_per_lot ≈ SL_distance * delta * lotSize
-    // But delta may be inaccurate for far OTM, so also cap by premium cost
     const costPerLot = premium * this.lotSize;
-    const premiumRiskPerLot = slDistance * 0.5 * this.lotSize; // Conservative: assume delta ~0.5
-
-    // Use the smaller of the two estimates (conservative)
-    const riskPerLot = Math.min(premiumRiskPerLot, costPerLot);
-    if (riskPerLot <= 0) return { lots: 0, capitalRiskPct: 0 };
+    const riskPerLot = Math.max(1, slDistance * Math.abs(delta) * this.lotSize);
 
     const maxLotsByRisk = Math.floor(riskBudget / riskPerLot);
-    const maxLotsByCost = Math.floor(capital * 0.90 / costPerLot); // Don't exceed 90% capital
+    const maxLotsByCost = Math.floor(capital * 0.90 / costPerLot);
     const configMaxLots = risk.positionLimits.maxLotsPerTrade;
 
     let lots = Math.min(maxLotsByRisk, maxLotsByCost, configMaxLots);
 
-    // Minimum 1 lot if affordable
+    // Small-account fallback: take 1 lot at elevated risk if affordable
     if (lots <= 0 && costPerLot <= capital * 0.90) {
       lots = 1;
-      log.info(`1% risk budget (₹${riskBudget.toFixed(0)}) < lot risk (₹${riskPerLot.toFixed(0)}), allowing 1 lot with elevated risk`);
     }
 
-    if (lots <= 0) {
-      log.info(`Cannot afford even 1 lot (₹${costPerLot.toFixed(0)} > 90% of ₹${capital.toFixed(0)})`);
-      return { lots: 0, capitalRiskPct: 0 };
-    }
+    if (lots <= 0) return { lots: 0, capitalRiskPct: 0 };
 
     const capitalRiskPct = (lots * riskPerLot) / capital * 100;
-
-    log.debug('Position sizing (1% risk model)', {
-      riskBudget: `₹${riskBudget.toFixed(0)}`,
-      slDistance: `${slDistance.toFixed(1)} pts`,
-      riskPerLot: `₹${riskPerLot.toFixed(0)}`,
-      costPerLot: `₹${costPerLot.toFixed(0)}`,
-      lots,
-      capitalRiskPct: `${capitalRiskPct.toFixed(2)}%`,
-    });
-
     return { lots, capitalRiskPct };
   }
 
-  /** Record a completed trade for analysis */
-  recordTrade(trade) {
-    this.tradeHistory.push(trade);
+  /**
+   * Capital-adaptive strike tier: as capital grows, use higher-delta strikes
+   * so winning trades actually recover meaningful premium.
+   *
+   *   < ₹20k  → OTM2  (delta ~0.25) — small account survives on 1 lot
+   *   ₹20-35k → OTM1  (delta ~0.35) — better R:R as capital builds
+   *   ₹35-60k → ATM   (delta ~0.50) — standard directional trade
+   *   > ₹60k  → ITM1  (delta ~0.65) — high delta, trades like a futures proxy
+   *
+   * On expiry day, gamma burst requires high delta regardless of capital —
+   * ITM1 forces us to the right side of the move without chasing OTM lotto.
+   */
+  _strikeParams(capital, isExpiryDay = false) {
+    if (isExpiryDay) return { mode: 'ITM', otmOffset: 1 };
+    if (capital >= 60000) return { mode: 'ITM', otmOffset: 1 };
+    if (capital >= 35000) return { mode: 'ATM', otmOffset: 0 };
+    if (capital >= 20000) return { mode: 'OTM', otmOffset: 1 };
+    return { mode: 'OTM', otmOffset: 2 };
   }
 
-  /** Keep sizing aligned with current account state */
-  setCapital(capital) {
-    if (Number.isFinite(capital) && capital > 0) {
-      this.capital = capital;
-    }
-  }
-
-  /** Get the last generated signal */
-  getLastSignal() {
-    return this.lastSignal;
-  }
+  recordTrade(trade) { this.tradeHistory.push(trade); }
+  setCapital(capital) { if (Number.isFinite(capital) && capital > 0) this.capital = capital; }
+  getLastSignal() { return this.lastSignal; }
 }
 
 export default DirectionalStrategy;

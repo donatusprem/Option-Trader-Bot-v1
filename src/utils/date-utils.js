@@ -100,9 +100,9 @@ export function getMonthlyExpiry(year, month, targetDayOfWeek = 2) {
  * @param {string|Date} expiryDate
  * @returns {number} fractional days remaining
  */
-export function getDTE(expiryDate) {
+export function getDTE(expiryDate, nowOverride = null) {
   const expiry = new Date(expiryDate);
-  const now = nowIST();
+  const now = nowOverride ? new Date(nowOverride) : nowIST();
   const msDiff = expiry.getTime() - now.getTime();
   return Math.max(0, msDiff / (1000 * 60 * 60 * 24));
 }

@@ -127,7 +127,8 @@ export class TradeLogger {
       winRate: closed.length > 0 ? (wins.length / closed.length * 100).toFixed(1) : '0',
       totalPnL: totalPnL.toFixed(0),
       avgWin: wins.length > 0 ? (wins.reduce((s, t) => s + t.exit.pnl, 0) / wins.length).toFixed(0) : '0',
-      avgLoss: losses.length > 0 ? (losses.reduce((s, t) => s + t.exit.pnl, 0) / losses.length).toFixed(0) : '0'
+      avgLoss: losses.length > 0 ? (losses.reduce((s, t) => s + t.exit.pnl, 0) / losses.length).toFixed(0) : '0',
+      lastTrades: this.trades.slice(-5).reverse() // Return last 5 trades, newest first
     };
   }
 }

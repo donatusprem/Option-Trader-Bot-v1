@@ -22,22 +22,21 @@ const PARAMS_FILE = path.resolve(__dirname, '../../data/optimized-params.json');
 const PARAM_GRID = {
   rsi: {
     period: [10, 14, 20],
-    overbought: [65, 70, 75, 80],
-    oversold: [20, 25, 30, 35]
+    overbought: [65, 70, 75],
+    oversold: [25, 30, 35]
   },
-  macd: {
-    fast: [8, 12, 16],
-    slow: [21, 26, 30],
-    signal: [7, 9, 12]
-  },
-  bollinger: {
-    period: [15, 20, 25],
-    stdDev: [1.5, 2, 2.5]
+  supertrend: {
+    period: [10, 12, 14],
+    multiplier: [2, 2.5, 3]
   },
   ema: {
     fast: [5, 9, 13],
     medium: [15, 21, 26],
     slow: [40, 50, 60]
+  },
+  bollinger: {
+    period: [15, 20, 25],
+    stdDev: [1.5, 2, 2.5]
   }
 };
 
@@ -197,17 +196,17 @@ export class ParameterOptimizer {
   _generateCombinations() {
     const combos = [];
 
-    for (const rsiPeriod of PARAM_GRID.rsi.period) {
-      for (const ob of PARAM_GRID.rsi.overbought) {
-        for (const os of PARAM_GRID.rsi.oversold) {
-          if (ob <= os + 20) continue; // invalid combo
+    // Cartesian product (sampled)
+    for (const rsiP of PARAM_GRID.rsi.period) {
+      for (const stM of PARAM_GRID.supertrend.multiplier) {
+        for (const emaF of PARAM_GRID.ema.fast) {
           combos.push({
-            rsi: { period: rsiPeriod, overbought: ob, oversold: os },
-            macd: { fast: 12, slow: 26, signal: 9 }, // keep MACD default for now
+            rsi: { period: rsiP, overbought: 70, oversold: 30 },
+            supertrend: { period: 10, multiplier: stM },
+            ema: { fast: emaF, medium: 21, slow: 50 },
+            macd: { fast: 12, slow: 26, signal: 9 },
             bollinger: { period: 20, stdDev: 2 },
-            ema: { fast: 9, medium: 21, slow: 50 },
-            atr: { period: 14 },
-            supertrend: { period: 10, multiplier: 3 }
+            atr: { period: 14 }
           });
         }
       }

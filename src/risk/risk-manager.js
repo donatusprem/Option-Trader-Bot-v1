@@ -20,9 +20,11 @@ export class RiskManager {
     this.haltReason = null;
     this.cooldownUntil = null;
     this.tradeLog = [];
-    this.startingCapital = 15000; // Realistic base for low-capital scalping
+    this.startingCapital = 100000; // Scaled for Professional Simulation (1L)
     this.lastWeeklyReset = new Date().toISOString().split('T')[0];
     this.lastMonthlyReset = new Date().toISOString().split('T')[0];
+    this.dailyTradeCount = 0;
+    this.lastDailyReset = new Date().toISOString().split('T')[0];
   }
 
   /** Check and perform periodic resets */
@@ -106,6 +108,19 @@ export class RiskManager {
     }
     checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: maxConcurrent });
 
+    // 6b. Daily trade count — reset at start of each new session day
+    const todayStr = new Date().toISOString().split('T')[0];
+    if (this.lastDailyReset !== todayStr) {
+      this.dailyTradeCount = 0;
+      this.lastDailyReset = todayStr;
+    }
+    const maxDailyTrades = cfg.positionLimits.maxTradesPerDay ?? 1;
+    if (this.dailyTradeCount >= maxDailyTrades) {
+      checks.push({ rule: 'Daily Trades', status: 'FAIL', value: this.dailyTradeCount, limit: maxDailyTrades });
+      return { approved: false, reason: `Daily trade limit reached (${this.dailyTradeCount}/${maxDailyTrades})`, checks };
+    }
+    checks.push({ rule: 'Daily Trades', status: 'PASS', value: this.dailyTradeCount, limit: maxDailyTrades });
+
     // 7. Capital check
     const tradeCost = trade.totalCost || (trade.premium * trade.quantity);
     if (tradeCost > availableCapital) {
@@ -157,7 +172,8 @@ export class RiskManager {
       entryTime: Date.now(),
       id: position.orderId
     });
-    log.info(`Position added. Open: ${this.openPositions.length}`);
+    this.dailyTradeCount++;
+    log.info(`Position added. Open: ${this.openPositions.length}, today: ${this.dailyTradeCount}`);
   }
 
   /** Record a position close and PnL */

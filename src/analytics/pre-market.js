@@ -24,6 +24,8 @@ export class PreMarketEngine {
     this.context = null;
     this._orCaptured = false;
     this._todayDate = null;
+    /** Reference timestamp ("now") used for date math. Defaults to wall clock; backtests inject the bar's timestamp so PDH/PDL/OR resolve to the simulated day, not real today. */
+    this._referenceTs = null;
   }
 
   // ─────────────────────────────────────────────────────────────────────────
@@ -184,7 +186,8 @@ export class PreMarketEngine {
    * @param {object} [params.futuresData] — { basis, oiBuildup }
    * @returns {object} pre-market context
    */
-  build({ candles5m, spot, vix, pcr, maxPain, fiiBias, futuresData }) {
+  build({ candles5m, spot, vix, pcr, maxPain, fiiBias, futuresData, referenceTs = null }) {
+    this._referenceTs = referenceTs;
     const today = this._todayStr();
 
     // Reset on new day
@@ -242,11 +245,13 @@ export class PreMarketEngine {
     }
 
     const distPct = (minDist / spot) * 100;
+    const isAtLevel = distPct <= tolerancePct && nearest.type !== 'round';
+    
     return {
       zone: nearest,
       distance: minDist,
       distancePct: +distPct.toFixed(3),
-      atLevel: distPct <= tolerancePct,
+      atLevel: isAtLevel,
     };
   }
 
@@ -256,7 +261,7 @@ export class PreMarketEngine {
   // ─── Helpers ──────────────────────────────────────────────────────────────
 
   _todayStr() {
-    const now = nowIST();
+    const now = this._referenceTs ? new Date(this._referenceTs) : nowIST();
     return `${now.getFullYear()}-${String(now.getMonth() + 1).padStart(2, '0')}-${String(now.getDate()).padStart(2, '0')}`;
   }
 

@@ -1,0 +1,140 @@
+﻿2026-04-23 19:34:48.446 [32MINFO[39M [KiteClient] Loaded cached access token for today
+2026-04-23 19:34:48.447 [32MINFO[39M [ReBacktestToday] Authenticating...
+2026-04-23 19:34:48.447 [32MINFO[39M [AutoLogin] Starting automated Kite login sequence...
+2026-04-23 19:34:49.853 [32MINFO[39M [AutoLogin] Waiting for login form to render...
+2026-04-23 19:34:49.926 [32MINFO[39M [AutoLogin] Waiting for TOTP sequence...
+2026-04-23 19:34:49.979 [32MINFO[39M [AutoLogin] Generated TOTP code successfully: 953352
+2026-04-23 19:34:49.996 [32MINFO[39M [AutoLogin] Waiting for redirect to grab request_token...
+2026-04-23 19:34:53.510 [32MINFO[39M [AutoLogin] Retrieved request token. Exchanging for access_token...
+2026-04-23 19:34:53.737 [32MINFO[39M [AutoLogin] Γ£à Auto-login complete! Access token valid for today.
+2026-04-23 19:34:53.738 [32MINFO[39M [KiteClient] Access token updated
+2026-04-23 19:34:53.739 [32MINFO[39M [ReBacktestToday] 
+≡ƒÜÇ RE-BACKTESTING (v2.4 Surgical Scalper)
+2026-04-23 19:34:53.739 [32MINFO[39M [ReBacktestToday] Settings: Threshold=8, MaxTrades=2/day, KillSwitch=2 losses
+2026-04-23 19:34:53.740 [32MINFO[39M [Backtest] Fetching minute candles from 2025-10-03 00:00:00 to 2026-04-23 23:59:59
+2026-04-23 19:34:53.740 [34MDEBUG[39M [Backtest] Fetching chunk: 2025-10-02 00:00:00 to 2025-12-01 23:59:59
+2026-04-23 19:34:53.910 [34MDEBUG[39M [Backtest] Fetching chunk: 2025-12-02 00:00:00 to 2026-01-31 23:59:59
+2026-04-23 19:34:54.085 [34MDEBUG[39M [Backtest] Fetching chunk: 2026-02-01 00:00:00 to 2026-04-02 23:59:59
+2026-04-23 19:34:54.251 [34MDEBUG[39M [Backtest] Fetching chunk: 2026-04-03 00:00:00 to 2026-04-23 23:59:59
+2026-04-23 19:34:54.365 [32MINFO[39M [Backtest] Warmup: 22560 bars | Backtest bars: 28125
+2026-04-23 19:35:12.494 [34MDEBUG[39M [Backtest] Strike 23750 too expensive (Γé╣7862 > Γé╣6673). Hunting OTM...
+2026-04-23 19:35:12.499 [34MDEBUG[39M [Backtest] Strike 23750 too expensive (Γé╣7945 > Γé╣7310). Hunting OTM...
+2026-04-23 19:35:14.258 [34MDEBUG[39M [Backtest] Strike 24150 too expensive (Γé╣8976 > Γé╣5319). Hunting OTM...
+2026-04-23 19:35:14.260 [34MDEBUG[39M [Backtest] Strike 24100 too expensive (Γé╣8358 > Γé╣5741). Hunting OTM...
+2026-04-23 19:35:14.276 [34MDEBUG[39M [Backtest] Strike 24150 too expensive (Γé╣7178 > Γé╣5187). Hunting OTM...
+2026-04-23 19:35:15.871 [34MDEBUG[39M [Backtest] Strike 24400 too expensive (Γé╣9922 > Γé╣4299). Hunting OTM...
+2026-04-23 19:35:15.909 [34MDEBUG[39M [Backtest] Strike 24350 too expensive (Γé╣10123 > Γé╣4358). Hunting OTM...
+2026-04-23 19:35:15.911 [34MDEBUG[39M [Backtest] Strike 24200 too expensive (Γé╣9014 > Γé╣4415). Hunting OTM...
+2026-04-23 19:35:16.033 [34MDEBUG[39M [Backtest] Strike 24150 too expensive (Γé╣8323 > Γé╣4220). Hunting OTM...
+2026-04-23 19:35:16.035 [32MINFO[39M [Backtest] Backtest complete: 100 trades | PnL: Γé╣-35630 | WinRate: 27%
+
+--- PERFORMANCE SUMMARY (TODAY) ---
+Total Trades:   100
+Win Rate:       27%
+Total P&L:      Γé╣-35630
+Return:         -89.1%
+By Reason:      {"STOP_LOSS":20,"SPOT_PIVOT_BREAK":24,"TIME_STALE_90MIN":10,"TAKE_PROFIT":5,"TIME_LOSS_60MIN":23,"TRAILING_STOP":13,"BREAKEVEN_LOCK":5}
+
+--- TRADE LOG ---
+2026-01-05 | BUY_PUT | undefined | Entry: Γé╣81.21 | Exit: Γé╣71.76934999999999 | PnL: Γé╣-674 (STOP_LOSS)
+2026-01-05 | BUY_PUT | undefined | Entry: Γé╣81.94 | Exit: Γé╣72.3763 | PnL: Γé╣-682 (STOP_LOSS)
+2026-01-06 | BUY_PUT | undefined | Entry: Γé╣68.09 | Exit: Γé╣51.5609 | PnL: Γé╣-1134 (STOP_LOSS)
+2026-01-06 | BUY_PUT | undefined | Entry: Γé╣51.11 | Exit: Γé╣33.5116 | PnL: Γé╣-1204 (SPOT_PIVOT_BREAK)
+2026-01-07 | BUY_PUT | undefined | Entry: Γé╣166.01 | Exit: Γé╣169.36271370230793 | PnL: Γé╣158 (TIME_STALE_90MIN)
+2026-01-07 | BUY_PUT | undefined | Entry: Γé╣169.12 | Exit: Γé╣160.27460000000002 | PnL: Γé╣-635 (SPOT_PIVOT_BREAK)
+2026-01-08 | BUY_PUT | undefined | Entry: Γé╣152.14 | Exit: Γé╣142.59345 | PnL: Γé╣-681 (SPOT_PIVOT_BREAK)
+2026-01-08 | BUY_PUT | undefined | Entry: Γé╣139.48 | Exit: Γé╣180.42335 | PnL: Γé╣2601 (TAKE_PROFIT)
+2026-01-09 | BUY_PUT | undefined | Entry: Γé╣118.98 | Exit: Γé╣108.4540212030926 | PnL: Γé╣-744 (TIME_LOSS_60MIN)
+2026-01-09 | BUY_PUT | undefined | Entry: Γé╣119.1 | Exit: Γé╣154.05585000000002 | PnL: Γé╣2212 (TAKE_PROFIT)
+2026-01-12 | BUY_PUT | undefined | Entry: Γé╣60.59 | Exit: Γé╣40.8547 | PnL: Γé╣-1343 (SPOT_PIVOT_BREAK)
+2026-01-12 | BUY_PUT | undefined | Entry: Γé╣57.33 | Exit: Γé╣42.088499999999996 | PnL: Γé╣-1051 (SPOT_PIVOT_BREAK)
+2026-01-13 | BUY_PUT | undefined | Entry: Γé╣62.55 | Exit: Γé╣49.988800000000005 | PnL: Γé╣-876 (STOP_LOSS)
+2026-01-13 | BUY_PUT | undefined | Entry: Γé╣63.19 | Exit: Γé╣51.1231 | PnL: Γé╣-844 (STOP_LOSS)
+2026-01-14 | BUY_PUT | undefined | Entry: Γé╣156.9 | Exit: Γé╣144.7327 | PnL: Γé╣-851 (SPOT_PIVOT_BREAK)
+2026-01-14 | BUY_PUT | undefined | Entry: Γé╣164.64 | Exit: Γé╣158.3706600868092 | PnL: Γé╣-468 (TIME_LOSS_60MIN)
+2026-01-16 | BUY_PUT | undefined | Entry: Γé╣132.46 | Exit: Γé╣123.5989 | PnL: Γé╣-636 (STOP_LOSS)
+2026-01-19 | BUY_PUT | undefined | Entry: Γé╣74.7 | Exit: Γé╣51.600699999999996 | PnL: Γé╣-1561 (SPOT_PIVOT_BREAK)
+2026-01-19 | BUY_PUT | undefined | Entry: Γé╣79.86 | Exit: Γé╣89.28135 | PnL: Γé╣552 (TRAILING_STOP)
+2026-01-20 | BUY_PUT | undefined | Entry: Γé╣44.31 | Exit: Γé╣26.8451 | PnL: Γé╣-1195 (STOP_LOSS)
+2026-01-20 | BUY_PUT | undefined | Entry: Γé╣50.36 | Exit: Γé╣31.2828 | PnL: Γé╣-1300 (STOP_LOSS)
+2026-01-21 | BUY_PUT | undefined | Entry: Γé╣148.81 | Exit: Γé╣155.03462194958755 | PnL: Γé╣345 (TIME_STALE_90MIN)
+2026-01-22 | BUY_PUT | undefined | Entry: Γé╣138.96 | Exit: Γé╣134.4323686089941 | PnL: Γé╣-354 (TIME_LOSS_60MIN)
+2026-01-22 | BUY_PUT | undefined | Entry: Γé╣146.92 | Exit: Γé╣135.52895 | PnL: Γé╣-800 (STOP_LOSS)
+2026-01-23 | BUY_PUT | undefined | Entry: Γé╣127.75 | Exit: Γé╣117.30055 | PnL: Γé╣-739 (SPOT_PIVOT_BREAK)
+2026-01-23 | BUY_PUT | undefined | Entry: Γé╣127.29 | Exit: Γé╣126.33324046423601 | PnL: Γé╣-122 (TIME_LOSS_60MIN)
+2026-01-27 | BUY_PUT | undefined | Entry: Γé╣59.41 | Exit: Γé╣26.09885 | PnL: Γé╣-2225 (STOP_LOSS)
+2026-01-27 | BUY_PUT | undefined | Entry: Γé╣55.75 | Exit: Γé╣34.705600000000004 | PnL: Γé╣-1428 (STOP_LOSS)
+2026-01-29 | BUY_PUT | undefined | Entry: Γé╣140.99 | Exit: Γé╣129.0117 | PnL: Γé╣-839 (SPOT_PIVOT_BREAK)
+2026-01-29 | BUY_PUT | undefined | Entry: Γé╣136.94 | Exit: Γé╣131.35094558429046 | PnL: Γé╣-423 (TIME_LOSS_60MIN)
+2026-01-30 | BUY_PUT | undefined | Entry: Γé╣125.21 | Exit: Γé╣107.46995000000001 | PnL: Γé╣-1213 (STOP_LOSS)
+2026-01-30 | BUY_PUT | undefined | Entry: Γé╣131.28 | Exit: Γé╣122.73072750296122 | PnL: Γé╣-616 (TIME_LOSS_60MIN)
+2026-02-01 | BUY_PUT | undefined | Entry: Γé╣76.32 | Exit: Γé╣73.83470682625706 | PnL: Γé╣-222 (TIME_LOSS_60MIN)
+2026-02-01 | BUY_PUT | undefined | Entry: Γé╣75.74 | Exit: Γé╣69.69891017695079 | PnL: Γé╣-453 (TIME_LOSS_60MIN)
+2026-02-02 | BUY_PUT | undefined | Entry: Γé╣78.95 | Exit: Γé╣78.55525 | PnL: Γé╣-86 (BREAKEVEN_LOCK)
+2026-02-02 | BUY_PUT | undefined | Entry: Γé╣79.01 | Exit: Γé╣78.61495000000001 | PnL: Γé╣-86 (BREAKEVEN_LOCK)
+2026-02-05 | BUY_PUT | undefined | Entry: Γé╣146.68 | Exit: Γé╣136.8519563468701 | PnL: Γé╣-699 (TIME_LOSS_60MIN)
+2026-02-05 | BUY_PUT | undefined | Entry: Γé╣141.57 | Exit: Γé╣144.33444795522323 | PnL: Γé╣120 (TIME_STALE_90MIN)
+2026-02-06 | BUY_PUT | undefined | Entry: Γé╣117.88 | Exit: Γé╣116.29337023478993 | PnL: Γé╣-163 (TIME_LOSS_60MIN)
+2026-02-06 | BUY_PUT | undefined | Entry: Γé╣127.89 | Exit: Γé╣122.53689069012212 | PnL: Γé╣-408 (TIME_LOSS_60MIN)
+2026-02-11 | BUY_PUT | undefined | Entry: Γé╣169.8 | Exit: Γé╣162.55315000000002 | PnL: Γé╣-531 (SPOT_PIVOT_BREAK)
+2026-02-11 | BUY_PUT | undefined | Entry: Γé╣160.23 | Exit: Γé╣153.827 | PnL: Γé╣-476 (STOP_LOSS)
+2026-02-12 | BUY_PUT | undefined | Entry: Γé╣141.42 | Exit: Γé╣139.5295977466114 | PnL: Γé╣-183 (TIME_LOSS_60MIN)
+2026-02-12 | BUY_PUT | undefined | Entry: Γé╣153.42 | Exit: Γé╣151.33452449957076 | PnL: Γé╣-196 (TIME_LOSS_60MIN)
+2026-02-13 | BUY_PUT | undefined | Entry: Γé╣120.63 | Exit: Γé╣123.73205942356246 | PnL: Γé╣142 (TIME_STALE_90MIN)
+2026-02-13 | BUY_PUT | undefined | Entry: Γé╣127.25 | Exit: Γé╣128.14967865443035 | PnL: Γé╣-2 (TIME_STALE_90MIN)
+2026-02-16 | BUY_PUT | undefined | Entry: Γé╣60.46 | Exit: Γé╣78.207 | PnL: Γé╣1094 (TAKE_PROFIT)
+2026-02-16 | BUY_PUT | undefined | Entry: Γé╣60.42 | Exit: Γé╣43.84965 | PnL: Γé╣-1137 (SPOT_PIVOT_BREAK)
+2026-02-19 | BUY_PUT | undefined | Entry: Γé╣152.46 | Exit: Γé╣147.82892718588434 | PnL: Γé╣-361 (TIME_LOSS_60MIN)
+2026-02-19 | BUY_PUT | undefined | Entry: Γé╣152.37 | Exit: Γé╣145.27 | PnL: Γé╣-521 (SPOT_PIVOT_BREAK)
+2026-02-20 | BUY_PUT | undefined | Entry: Γé╣129.96 | Exit: Γé╣119.599 | PnL: Γé╣-733 (SPOT_PIVOT_BREAK)
+2026-02-20 | BUY_PUT | undefined | Entry: Γé╣121.17 | Exit: Γé╣116.88773016256577 | PnL: Γé╣-338 (TIME_LOSS_60MIN)
+2026-02-24 | BUY_PUT | undefined | Entry: Γé╣68.2 | Exit: Γé╣51.23255 | PnL: Γé╣-1163 (SPOT_PIVOT_BREAK)
+2026-02-24 | BUY_PUT | undefined | Entry: Γé╣58.89 | Exit: Γé╣46.6058 | PnL: Γé╣-858 (STOP_LOSS)
+2026-02-25 | BUY_PUT | undefined | Entry: Γé╣160.78 | Exit: Γé╣167.5486021491545 | PnL: Γé╣380 (TIME_STALE_90MIN)
+2026-02-25 | BUY_PUT | undefined | Entry: Γé╣145.05 | Exit: Γé╣136.19559999999998 | PnL: Γé╣-636 (SPOT_PIVOT_BREAK)
+2026-02-26 | BUY_PUT | undefined | Entry: Γé╣131.32 | Exit: Γé╣119.1811 | PnL: Γé╣-849 (SPOT_PIVOT_BREAK)
+2026-02-26 | BUY_PUT | undefined | Entry: Γé╣134.83 | Exit: Γé╣124.94215 | PnL: Γé╣-703 (STOP_LOSS)
+2026-02-27 | BUY_PUT | undefined | Entry: Γé╣130.34 | Exit: Γé╣168.5928 | PnL: Γé╣2426 (TAKE_PROFIT)
+2026-02-27 | BUY_PUT | undefined | Entry: Γé╣116.11 | Exit: Γé╣109.20125 | PnL: Γé╣-509 (SPOT_PIVOT_BREAK)
+2026-03-02 | BUY_PUT | undefined | Entry: Γé╣78.75 | Exit: Γé╣78.35625 | PnL: Γé╣-86 (BREAKEVEN_LOCK)
+2026-03-02 | BUY_PUT | undefined | Entry: Γé╣60.2 | Exit: Γé╣59.899 | PnL: Γé╣-80 (BREAKEVEN_LOCK)
+2026-03-04 | BUY_PUT | undefined | Entry: Γé╣150.06 | Exit: Γé╣127.6983 | PnL: Γé╣-1514 (SPOT_PIVOT_BREAK)
+2026-03-04 | BUY_PUT | undefined | Entry: Γé╣138.9 | Exit: Γé╣126.05655 | PnL: Γé╣-895 (STOP_LOSS)
+2026-03-06 | BUY_PUT | undefined | Entry: Γé╣108.49 | Exit: Γé╣104.89089966117305 | PnL: Γé╣-294 (TIME_LOSS_60MIN)
+2026-03-06 | BUY_PUT | undefined | Entry: Γé╣108.25 | Exit: Γé╣107.27672541089771 | PnL: Γé╣-123 (TIME_LOSS_60MIN)
+2026-03-09 | BUY_PUT | undefined | Entry: Γé╣56.67 | Exit: Γé╣47.6152774904463 | PnL: Γé╣-649 (TIME_LOSS_60MIN)
+2026-03-09 | BUY_PUT | undefined | Entry: Γé╣55.23 | Exit: Γé╣60.76465 | PnL: Γé╣300 (TRAILING_STOP)
+2026-03-11 | BUY_PUT | undefined | Entry: Γé╣138.11 | Exit: Γé╣141.29285523321775 | PnL: Γé╣147 (TIME_STALE_90MIN)
+2026-03-11 | BUY_PUT | undefined | Entry: Γé╣136.77 | Exit: Γé╣134.08280673110832 | PnL: Γé╣-235 (TIME_LOSS_60MIN)
+2026-03-12 | BUY_PUT | undefined | Entry: Γé╣124.15 | Exit: Γé╣122.55521897205182 | PnL: Γé╣-164 (TIME_LOSS_60MIN)
+2026-03-12 | BUY_PUT | undefined | Entry: Γé╣128.91 | Exit: Γé╣115.13144999999999 | PnL: Γé╣-956 (SPOT_PIVOT_BREAK)
+2026-03-13 | BUY_PUT | undefined | Entry: Γé╣117.87 | Exit: Γé╣130.19575 | PnL: Γé╣741 (TRAILING_STOP)
+2026-03-13 | BUY_PUT | undefined | Entry: Γé╣120.15 | Exit: Γé╣109.33059999999999 | PnL: Γé╣-763 (STOP_LOSS)
+2026-03-16 | BUY_PUT | undefined | Entry: Γé╣63.72 | Exit: Γé╣82.42580000000001 | PnL: Γé╣1156 (TAKE_PROFIT)
+2026-03-16 | BUY_PUT | undefined | Entry: Γé╣57.2 | Exit: Γé╣56.914 | PnL: Γé╣-79 (BREAKEVEN_LOCK)
+2026-03-19 | BUY_PUT | undefined | Entry: Γé╣118.43 | Exit: Γé╣130.743 | PnL: Γé╣740 (TRAILING_STOP)
+2026-03-19 | BUY_PUT | undefined | Entry: Γé╣116.17 | Exit: Γé╣118.04527437577049 | PnL: Γé╣62 (TIME_STALE_90MIN)
+2026-03-23 | BUY_PUT | undefined | Entry: Γé╣53.96 | Exit: Γé╣59.55075 | PnL: Γé╣303 (TRAILING_STOP)
+2026-03-23 | BUY_PUT | undefined | Entry: Γé╣54.69 | Exit: Γé╣60.52585 | PnL: Γé╣319 (TRAILING_STOP)
+2026-03-27 | BUY_PUT | undefined | Entry: Γé╣107.54 | Exit: Γé╣119.55919999999999 | PnL: Γé╣721 (TRAILING_STOP)
+2026-03-27 | BUY_PUT | undefined | Entry: Γé╣117.37 | Exit: Γé╣129.81765 | PnL: Γé╣749 (TRAILING_STOP)
+2026-03-30 | BUY_PUT | undefined | Entry: Γé╣72.13 | Exit: Γé╣35.884674999999994 | PnL: Γé╣-2416 (SPOT_PIVOT_BREAK)
+2026-03-30 | BUY_PUT | undefined | Entry: Γé╣50.34 | Exit: Γé╣56.754799999999996 | PnL: Γé╣357 (TRAILING_STOP)
+2026-04-01 | BUY_PUT | undefined | Entry: Γé╣137.27 | Exit: Γé╣124.14614999999999 | PnL: Γé╣-913 (STOP_LOSS)
+2026-04-02 | BUY_PUT | undefined | Entry: Γé╣120.12 | Exit: Γé╣113.11103268573954 | PnL: Γé╣-516 (TIME_LOSS_60MIN)
+2026-04-02 | BUY_PUT | undefined | Entry: Γé╣124.81 | Exit: Γé╣137.47914999999998 | PnL: Γé╣763 (TRAILING_STOP)
+2026-04-07 | BUY_PUT | undefined | Entry: Γé╣40.07 | Exit: Γé╣12.546949999999999 | PnL: Γé╣-1849 (STOP_LOSS)
+2026-04-07 | BUY_PUT | undefined | Entry: Γé╣43.57 | Exit: Γé╣21.5517 | PnL: Γé╣-1491 (STOP_LOSS)
+2026-04-09 | BUY_PUT | undefined | Entry: Γé╣101.44 | Exit: Γé╣113.25089999999999 | PnL: Γé╣708 (TRAILING_STOP)
+2026-04-09 | BUY_PUT | undefined | Entry: Γé╣102.56 | Exit: Γé╣89.00275 | PnL: Γé╣-941 (SPOT_PIVOT_BREAK)
+2026-04-13 | BUY_PUT | undefined | Entry: Γé╣66.2 | Exit: Γé╣41.8497 | PnL: Γé╣-1643 (SPOT_PIVOT_BREAK)
+2026-04-13 | BUY_PUT | undefined | Entry: Γé╣61.19 | Exit: Γé╣67.8391 | PnL: Γé╣372 (TRAILING_STOP)
+2026-04-16 | BUY_PUT | undefined | Entry: Γé╣81.4 | Exit: Γé╣89.54005 | PnL: Γé╣469 (TRAILING_STOP)
+2026-04-16 | BUY_PUT | undefined | Entry: Γé╣74.82 | Exit: Γé╣66.267 | PnL: Γé╣-616 (SPOT_PIVOT_BREAK)
+2026-04-17 | BUY_PUT | undefined | Entry: Γé╣73.94 | Exit: Γé╣59.7 | PnL: Γé╣-986 (SPOT_PIVOT_BREAK)
+2026-04-22 | BUY_PUT | undefined | Entry: Γé╣55.11 | Exit: Γé╣57.02876506716476 | PnL: Γé╣65 (TIME_STALE_90MIN)
+2026-04-22 | BUY_PUT | undefined | Entry: Γé╣56.5 | Exit: Γé╣58.392501392272614 | PnL: Γé╣63 (TIME_STALE_90MIN)
+2026-04-23 | BUY_PUT | undefined | Entry: Γé╣67.36 | Exit: Γé╣64.96029609844801 | PnL: Γé╣-216 (TIME_LOSS_60MIN)
+2026-04-23 | BUY_PUT | undefined | Entry: Γé╣60.99 | Exit: Γé╣57.000143959953434 | PnL: Γé╣-319 (TIME_LOSS_60MIN)
+---------------------------
+

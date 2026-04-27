@@ -12,17 +12,19 @@ import { createLogger } from './utils/logger.js';
 import { isMarketOpen, nowIST, formatDateTime, getNextWeeklyExpiry } from './utils/date-utils.js';
 import KiteClient from './core/kite-client.js';
 import MarketDataEngine from './core/market-data.js';
+import TickerManager from './core/kite-ticker.js';
 import OptionsChainBuilder from './core/options-chain.js';
 import DirectionalStrategy from './strategies/directional.js';
 import RiskManager from './risk/risk-manager.js';
 import TradeLogger from './execution/trade-logger.js';
 import DataCollector from './execution/data-collector.js';
-import PaperPositionMonitor from './execution/paper-position-monitor.js';
 import RegimeDetector from './analytics/regime-detector.js';
+import TradeLifecycleManager, { TradeState } from './execution/lifecycle-manager.js';
 import TradeAnalyzer from './analytics/trade-analyzer.js';
 import ParameterOptimizer from './analytics/parameter-optimizer.js';
 import KiteAuthenticator from './auth/auto-login.js';
 import { startDashboard } from './dashboard-server.js';
+import VolumeProfileEngine from './analytics/volume-profile.js';
 import defaultConfig from '../config/default.json' with { type: 'json' };
 import riskConfig from '../config/risk.json' with { type: 'json' };
 
@@ -31,28 +33,27 @@ const log = createLogger('Main');
 class TradingSystem {
   constructor() {
     this.kite = new KiteClient();
-    this.marketData = new MarketDataEngine(this.kite);
-    this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
-    this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+    this.marketData = null; // Initialized in start()
+    this.ticker = null;     // Initialized in start()
+    this.optionsChain = null;
+    this.strategy = null;
     this.riskManager = new RiskManager();
     this.tradeLogger = new TradeLogger();
-    this.paperMonitor = new PaperPositionMonitor({
-      kite: this.kite,
-      tradeLogger: this.tradeLogger,
-      riskManager: this.riskManager,
-      tradeAnalyzer: this.tradeAnalyzer,
-      broadcast: (event, data) => this._broadcastDashboard(event, data)
-    });
-
+    
     // Self-improvement modules
-    this.regimeDetector = new RegimeDetector();
     this.tradeAnalyzer = new TradeAnalyzer();
+    this.regimeDetector = new RegimeDetector();
     this.paramOptimizer = new ParameterOptimizer();
+    
+    this.lifecycle = null; // Initialized in start()
+
     this.authenticator = new KiteAuthenticator();
     this.dataCollector = new DataCollector();
 
     this.running = false;
     this.evalInterval = null;
+    this.heartbeatInterval = null;
+    this.volumeProfile = new VolumeProfileEngine(0.5); // 0.5 tick size for Nifty
     this.mode = process.env.TRADING_MODE || 'paper'; // 'paper' or 'live'
     this.evalCount = 0;
   }
@@ -89,8 +90,24 @@ class TradingSystem {
       }
       
       this.riskManager.startingCapital = available;
-      this.strategy.setCapital(available);
       log.info(`Available margin: ₹${available.toFixed(2)}`);
+
+      // ─── Initialize Core with Auth ─────────────────────────────
+      this.ticker = new TickerManager(this.kite.apiKey, this.kite.accessToken);
+      this.marketData = new MarketDataEngine(this.kite, this.ticker);
+      this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
+      this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+      this.strategy.setCapital(available);
+
+      this.lifecycle = new TradeLifecycleManager({
+        kite: this.kite,
+        marketData: this.marketData,
+        tradeLogger: this.tradeLogger,
+        riskManager: this.riskManager,
+        tradeAnalyzer: this.tradeAnalyzer,
+        broadcast: (event, data) => this._broadcastDashboard(event, data)
+      });
+
     } catch (e) {
       log.warn('Could not connect to Kite API — running in offline/demo mode', { error: e.message });
       if (this.mode === 'paper') {
@@ -122,7 +139,9 @@ class TradingSystem {
     }
 
     // Start market data feeds
+    this.ticker.connect();
     this.marketData.start();
+    this.lifecycle.start();
     this.running = true;
 
     // Listen for data events
@@ -135,8 +154,11 @@ class TradingSystem {
     });
 
     // Start strategy evaluation loop
-    const evalInterval = defaultConfig.dataRefresh.evaluationInterval || 10000;
+    const evalInterval = 5000; // v3.1: 5s precision
     this.evalInterval = setInterval(() => this._evaluationLoop(), evalInterval);
+
+    // Session Heartbeat (Refresh auth every 15 mins)
+    this.heartbeatInterval = setInterval(() => this._sessionHeartbeat(), 15 * 60 * 1000);
 
     // Fast chain refresh every 15s — keeps LTPs current on dashboard
     this.chainInterval = setInterval(async () => {
@@ -164,11 +186,7 @@ class TradingSystem {
     // Start dashboard
     this.dashboardServer = startDashboard(this);
 
-    if (this.mode === 'paper') {
-      this.paperMonitor.start();
-    }
-
-    log.info('System started. Waiting for market data...');
+    log.info('System started. Real-time WebSocket enabled.');
   }
 
   async _evaluationLoop() {
@@ -327,7 +345,10 @@ class TradingSystem {
         const orderType = recommendation.orderType || 'MARKET';
         log.info(`📋 PAPER ${orderType} TRADE: ${recommendation.symbol} @ ₹${recommendation.entryPrice}`);
         
-        recommendation.status = orderType === 'LIMIT' ? 'PENDING' : 'OPEN';
+        // Tag trade for lifecycle manager
+        recommendation.lifecycleState = TradeState.OPEN; 
+        recommendation.status = 'OPEN';
+        
         const tradeId = this.tradeLogger.logEntry(recommendation);
         
         this.riskManager.addPosition({ ...recommendation, tradeId });
@@ -337,6 +358,25 @@ class TradingSystem {
 
     } catch (e) {
       log.error('Evaluation loop error', { error: e.message, stack: e.stack });
+    }
+  }
+
+  async _sessionHeartbeat() {
+    if (this.mode !== 'live') return;
+    try {
+      log.info('💓 Session Heartbeat: Verifying auth...');
+      await this.kite.getProfile();
+    } catch (e) {
+      log.warn('💓 Heartbeat Failed. Re-authenticating...');
+      try {
+        const newAccessToken = await this.authenticator.generateSession();
+        this.kite.setAccessToken(newAccessToken);
+        this.ticker.accessToken = newAccessToken;
+        this.ticker.reconnect();
+        log.info('💓 Heartbeat: Re-auth successful.');
+      } catch (err) {
+        log.error('💓 Heartbeat: Re-auth CRITICAL FAILURE', { error: err.message });
+      }
     }
   }
 
@@ -480,8 +520,6 @@ class TradingSystem {
     }
     const prev = this.mode;
     this.mode = mode;
-    if (mode === 'paper') this.paperMonitor.start();
-    if (mode === 'live') this.paperMonitor.stop();
     log.info(`Mode changed: ${prev.toUpperCase()} → ${mode.toUpperCase()}`);
     this._broadcastDashboard('mode-change', { mode, prev });
     return true;
@@ -580,7 +618,8 @@ class TradingSystem {
     this.running = false;
     if (this.evalInterval) clearInterval(this.evalInterval);
     if (this.chainInterval) clearInterval(this.chainInterval);
-    this.paperMonitor.stop();
+    this.lifecycle.stop();
+    this.ticker.disconnect();
     this.marketData.stop();
     // Run final analysis before shutdown
     this._endOfDayAnalysis();

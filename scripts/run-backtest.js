@@ -45,31 +45,18 @@ async function run() {
     // 3. Define Scenarios
     const scenarios = [
       {
-        name: 'Realistic Scalper (Capital ₹15,000)',
+        name: 'Institutional Vulture (Capital ₹100,000)',
         params: {
           fromDate,
           toDate: today,
-          interval: '5minute',
-          capital: 15000,
-          positionPct: 90, // Allow high utilization for small account
-          signalThreshold: 6,
-          adxThreshold: 15,
-          strikeMode: 'OTM',
-          otmOffset: 1
-        }
-      },
-      {
-        name: 'Growth Scalper (Capital ₹40,000)',
-        params: {
-          fromDate,
-          toDate: today,
-          interval: '5minute',
-          capital: 40000,
-          positionPct: 50, 
-          signalThreshold: 6,
-          adxThreshold: 15,
-          strikeMode: 'ITM',
-          otmOffset: 1
+          interval: 'minute',
+          capital: 100000,
+          positionPct: 50, // 50% max margin deployment
+          signalThreshold: 10,
+          adxThreshold: 20,
+          strikeMode: 'ITM', // Professional Institutional preference
+          otmOffset: 0,
+          slippagePct: 0.5 
         }
       }
     ];

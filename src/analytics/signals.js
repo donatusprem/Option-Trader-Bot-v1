@@ -126,9 +126,9 @@ export class SignalGenerator {
     // STEP 3: CONFIRMATION — Volume + Smart Money
     // ═══════════════════════════════════════════════════════════════════
 
-    // ─── 3a. Volume Surge (±2 if > 1.2x) ────────────────────────────
+    // ─── 3a. Volume Surge (±2 if > 1.5x) ────────────────────────────
     const volRatio = indicators.volumeRatio || 1.0;
-    if (volRatio >= 1.2) {
+    if (volRatio >= 1.5) {
       const volScore = totalScore > 0 ? 2 : (totalScore < 0 ? -2 : 0);
       if (volScore !== 0) {
         signals.push({ name: 'Volume', value: `${volRatio.toFixed(1)}x`, direction: volScore > 0 ? 'BULLISH' : 'BEARISH', score: 2, reason: `Volume Surge (${volRatio.toFixed(1)}x avg)` });
@@ -258,8 +258,9 @@ export class SignalGenerator {
     // STEP 5: DECISION — Score threshold + Hard Veto Filters
     // ═══════════════════════════════════════════════════════════════════
 
-    let threshold = context.threshold || 12; // v2.5: Increased for high-conviction SMC setups
-
+    // v3.1 Vulture Hardening: High conviction required for small accounts (₹12k)
+    let threshold = context.threshold || 10; 
+    
     // VIX adaptation: only bump threshold in extreme volatility
     if (vix && vix > 25) threshold += 2;
 

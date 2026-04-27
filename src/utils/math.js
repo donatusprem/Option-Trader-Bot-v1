@@ -33,13 +33,22 @@ export function normPDF(x) {
  */
 export function bsmPrice(type, S, K, T, r, sigma) {
   if (T <= 0) return type === 'CE' ? Math.max(S - K, 0) : Math.max(K - S, 0);
+  if (sigma <= 0) return type === 'CE' ? Math.max(S - K, 0) : Math.max(K - S, 0);
+
   const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * Math.sqrt(T));
   const d2 = d1 - sigma * Math.sqrt(T);
+  
+  let price;
   if (type === 'CE') {
-    return S * normCDF(d1) - K * Math.exp(-r * T) * normCDF(d2);
+    price = S * normCDF(d1) - K * Math.exp(-r * T) * normCDF(d2);
   } else {
-    return K * Math.exp(-r * T) * normCDF(-d2) - S * normCDF(-d1);
+    price = K * Math.exp(-r * T) * normCDF(-d2) - S * normCDF(-d1);
   }
+
+  if (isNaN(price)) {
+    console.error(`BSM_PRICE_NAN: type=${type}, S=${S}, K=${K}, T=${T}, r=${r}, sigma=${sigma}`);
+  }
+  return price;
 }
 
 /**
@@ -85,8 +94,15 @@ export function impliedVolatility(type, marketPrice, S, K, T, r, maxIter = 100, 
 
 export function bsmDelta(type, S, K, T, r, sigma) {
   if (T <= 0) return type === 'CE' ? (S > K ? 1 : 0) : (S < K ? -1 : 0);
+  if (sigma <= 0) return type === 'CE' ? (S > K ? 1 : 0) : (S < K ? -1 : 0);
+
   const d1 = (Math.log(S / K) + (r + 0.5 * sigma * sigma) * T) / (sigma * Math.sqrt(T));
-  return type === 'CE' ? normCDF(d1) : normCDF(d1) - 1;
+  const delta = type === 'CE' ? normCDF(d1) : normCDF(d1) - 1;
+
+  if (isNaN(delta)) {
+    console.error(`BSM_DELTA_NAN: type=${type}, S=${S}, K=${K}, T=${T}, r=${r}, sigma=${sigma}`);
+  }
+  return delta;
 }
 
 export function bsmGamma(S, K, T, r, sigma) {

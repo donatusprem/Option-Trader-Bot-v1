@@ -96,6 +96,7 @@ for (let dayIdx = 0; dayIdx < tradingDays.length; dayIdx++) {
   let dayTrades = [];
   let dayTrade = null;
   let tradeResult = null;
+  let dayTradesTaken = 0;
 
   // Reset pre-market for new day
   preMarket.context = null;
@@ -114,11 +115,17 @@ for (let dayIdx = 0; dayIdx < tradingDays.length; dayIdx++) {
       const ltp = candle.close;
       
       // Check exit conditions
-      if (ltp <= dayTrade.stopLoss) {
+      if (ltp <= dayTrade.stopLoss && dayTrade.direction === 'BUY_CALL') {
         const pnl = dayTrade.stopLoss - dayTrade.entryPrice;
         tradeResult = { exitPrice: dayTrade.stopLoss, exitReason: 'SL Hit', pnl, exitCandle: i, exitTime: candle.date };
-      } else if (ltp >= dayTrade.target) {
+      } else if (ltp >= dayTrade.target && dayTrade.direction === 'BUY_CALL') {
         const pnl = dayTrade.target - dayTrade.entryPrice;
+        tradeResult = { exitPrice: dayTrade.target, exitReason: 'Target Hit', pnl, exitCandle: i, exitTime: candle.date };
+      } else if (ltp >= dayTrade.stopLoss && dayTrade.direction === 'BUY_PUT') {
+        const pnl = dayTrade.entryPrice - dayTrade.stopLoss;
+        tradeResult = { exitPrice: dayTrade.stopLoss, exitReason: 'SL Hit', pnl, exitCandle: i, exitTime: candle.date };
+      } else if (ltp <= dayTrade.target && dayTrade.direction === 'BUY_PUT') {
+        const pnl = dayTrade.entryPrice - dayTrade.target;
         tradeResult = { exitPrice: dayTrade.target, exitReason: 'Target Hit', pnl, exitCandle: i, exitTime: candle.date };
       }
 
@@ -126,7 +133,7 @@ for (let dayIdx = 0; dayIdx < tradingDays.length; dayIdx++) {
       const candleTime = new Date(candle.date);
       const mins = candleTime.getHours() * 60 + candleTime.getMinutes();
       if (mins >= 15 * 60 + 20 && !tradeResult) {
-        const pnl = ltp - dayTrade.entryPrice;
+        const pnl = dayTrade.direction === 'BUY_CALL' ? ltp - dayTrade.entryPrice : dayTrade.entryPrice - ltp;
         tradeResult = { exitPrice: ltp, exitReason: 'Cutoff 15:20', pnl, exitCandle: i, exitTime: candle.date };
       }
 
@@ -248,16 +255,51 @@ for (let dayIdx = 0; dayIdx < tradingDays.length; dayIdx++) {
     let confluence = 0;
     const confDetails = [];
 
-    if (structure === 'TREND_UP' || structure === 'TREND_DOWN') { confluence++; confDetails.push(`Struct:${structure}`); }
-    if (biasResult.confidence >= 60) { confluence++; confDetails.push(`Bias:${biasResult.confidence}%`); }
-    if (phase === 'EXPANSION' || phase === 'ACCUMULATION') { confluence++; confDetails.push(`Phase:${phase}`); }
-    if (fiiData.sentiment.includes('Bullish') && dirBullish) { confluence++; confDetails.push('FII:Aligned'); }
-    if (fiiData.sentiment.includes('Bearish') && !dirBullish) { confluence++; confDetails.push('FII:Aligned'); }
-    // Bonus: strong setup types
-    if (setupResult.setup === 'SWEEP_REVERSAL' || setupResult.setup === 'PULLBACK') { confluence++; confDetails.push(`Setup:${setupResult.setup}`); }
+    // 1. Structure alignment
+    if (structure === 'TREND_UP' || structure === 'TREND_DOWN') {
+      confluence++;
+      confDetails.push(`Struct:${structure}`);
+    }
+
+    // 2. Bias alignment
+    if (biasResult.confidence >= 60) {
+      confluence++;
+      confDetails.push(`Bias:${biasResult.confidence}%`);
+    }
+
+    // 3. Regime-Specific Indicator Alignment (New Adaptive Rule)
+    if (structure === 'TREND_UP' || structure === 'TREND_DOWN') {
+      // In TREND: Supertrend + EMA alignment
+      const stAligned = setupResult.diagnostics?.supertrend === (dirBullish ? 'UP' : 'DOWN');
+      const emaAligned = setupResult.diagnostics?.momentumOk === (dirBullish ? 'BULLISH' : 'BEARISH');
+      if (stAligned && emaAligned) {
+        confluence += 1.5;
+        confDetails.push('Regime:TrendAligned');
+      }
+    } else if (structure === 'RANGE') {
+      // In RANGE: VWAP divergence
+      const vwapDist = setupResult.diagnostics?.vwapDist;
+      if (Math.abs(vwapDist || 0) > 0.3) {
+        confluence += 1.5;
+        confDetails.push('Regime:RangeExtreme');
+      }
+    }
+
+    // 4. Phase alignment
+    if (phase === 'EXPANSION' || phase === 'ACCUMULATION') {
+      confluence++;
+      confDetails.push(`Phase:${phase}`);
+    }
+
+    // 5. Institutional Alignment (FII)
+    if ((fiiData.sentiment.includes('Bullish') && dirBullish) || 
+        (fiiData.sentiment.includes('Bearish') && !dirBullish)) {
+      confluence += 0.5;
+      confDetails.push('FII:Aligned');
+    }
 
     if (confluence < 3) {
-      console.log(`    📉 Confluence: ${confluence}/5 — rejected [${confDetails.join(', ')}]`);
+      console.log(`    📉 Confluence: ${confluence.toFixed(1)}/5 — rejected [${confDetails.join(', ')}]`);
       continue;
     }
 
