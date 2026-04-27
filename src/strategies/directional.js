@@ -21,11 +21,16 @@ import { createLogger } from '../utils/logger.js';
 import PreMarketEngine from '../analytics/pre-market.js';
 import { StructureDetector } from '../analytics/structure-detector.js';
 import SetupDetector from '../analytics/setup-detector.js';
+import RegimeDetector from '../analytics/regime-detector.js';
 import { buildTimeframeView } from '../analytics/timeframe.js';
 import { getDTE } from '../utils/date-utils.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
 import defaultConfig from '../../config/default.json' with { type: 'json' };
+
+// Regime gate: directional buying only fires in trending/breakout regimes.
+// RANGEBOUND, HIGH_VOLATILE, UNKNOWN → skip (chop kills directional scalps).
+const TRENDING_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
 
 const log = createLogger('DirectionalStrategy');
 const cfg = strategyConfig.directional;
@@ -43,6 +48,7 @@ export class DirectionalStrategy {
     this.preMarket = new PreMarketEngine();
     this.structureDetector = new StructureDetector();
     this.setupDetector = new SetupDetector();
+    this.regimeDetector = new RegimeDetector();
     this.volumeProfile = marketData.volumeProfile;
   }
 
@@ -62,6 +68,30 @@ export class DirectionalStrategy {
     if (!candles || candles.length < 60 || !spot) return null;
 
     const referenceTs = this.marketData.data.timestamp || null;
+
+    // ─── REGIME GATE ─────────────────────────────────────────────────────
+    // Directional buying only fires when the broader market is trending or
+    // breaking out. RANGEBOUND/HIGH_VOLATILE chop is the #1 source of whipsaw
+    // losses for momentum scalps. Regime is computed internally so this gate
+    // works in both backtest (where the orchestrator's regime is not passed)
+    // and live (where it is).
+    const pcr = regime?.pcr || this.optionsChain.getPCR?.() || 1.0;
+    const regimeView = this.regimeDetector.detect(candles, vix, pcr);
+    if (!TRENDING_REGIMES.has(regimeView.regime)) {
+      this.lastSignal = {
+        direction: 'NEUTRAL',
+        score: 0,
+        reason: `regime gate: ${regimeView.regime} (conf ${regimeView.confidence})`,
+        regime: regimeView.regime,
+      };
+      return null;
+    }
+
+    // Direction alignment: TRENDING_UP only allows CALL, TRENDING_DOWN only PUT.
+    // BREAKOUT is direction-agnostic (the structural setup decides).
+    const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
+                          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
+                          : null;
 
     // Build the multi-TF view once per evaluation
     const view = buildTimeframeView(candles);
@@ -101,6 +131,18 @@ export class DirectionalStrategy {
       return null;
     }
 
+    // Reject setups that fight the regime: in TRENDING_UP only buy CALLs,
+    // in TRENDING_DOWN only buy PUTs. BREAKOUT is direction-agnostic.
+    if (regimeDirection && setup.direction !== regimeDirection) {
+      this.lastSignal = {
+        direction: 'NEUTRAL',
+        score: 0,
+        reason: `regime conflict: setup=${setup.direction} regime=${regimeView.regime}`,
+        regime: regimeView.regime,
+      };
+      return null;
+    }
+
     // ─── STEP 4: Strike selection ────────────────────────────────────────
     const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
 
@@ -133,10 +175,14 @@ export class DirectionalStrategy {
       ? this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta)
       : null;
 
-    // Adaptive OTM hunt: if first pick is unaffordable / low delta, walk further OTM
-    const MIN_DELTA = 0.30;
+    // Gamma-first strike selection: enforce ATM band (delta ≥ 0.40). The old
+    // 0.30 floor + 10-strike OTM walk was buying near-zero-delta lottery tickets
+    // that bled theta. Cap the walk at 2 strikes so we stay close to the money;
+    // if no affordable strike exists in that band, the trade is correctly skipped.
+    const MIN_DELTA = 0.40;
+    const MAX_OTM_OFFSET = 2;
     if (selectedStrike && (!sizing || sizing.lots <= 0 || Math.abs(selectedStrike.delta) < MIN_DELTA)) {
-      for (let offset = 1; offset <= 10; offset++) {
+      for (let offset = 1; offset <= MAX_OTM_OFFSET; offset++) {
         const candidate = this.optionsChain.selectStrike(optionType, {
           ...cfg.strikeSelection, mode: 'OTM', otmOffset: offset,
         });
@@ -171,10 +217,11 @@ export class DirectionalStrategy {
     let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
     if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
 
-    // Target: 50% premium gain — primary exit ceiling after DTE-correct pricing.
-    // The trailing stop (activates at +25%, trails at 8%) handles early capture;
-    // this cap ensures clean exits on explosive moves without giving back gains.
-    const premiumTarget = +(selectedStrike.price * 1.5).toFixed(2);
+    // Target premium: read from config so it stays in sync with exit-rules.
+    // For 1-lot accounts the trail is the primary exit; this is the hard ceiling
+    // on explosive moves that gap past the trail activation level.
+    const targetMultiple = 1 + (cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
 
     const lots = sizing.lots;
     const lotSize = this.optionsChain.currentLotSize || this.lotSize;

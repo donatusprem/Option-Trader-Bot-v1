@@ -37,6 +37,8 @@ async function run() {
 
     const daysArg = process.argv.find(arg => arg.startsWith('--days='));
     const days = daysArg ? parseInt(daysArg.split('=')[1]) : 30; // default 30 days
+    const capitalArg = process.argv.find(arg => arg.startsWith('--capital='));
+    const capital = capitalArg ? parseInt(capitalArg.split('=')[1]) : 100000;
     const today = new Date().toISOString().split('T')[0];
     const startDate = new Date();
     startDate.setDate(startDate.getDate() - days);
@@ -45,12 +47,12 @@ async function run() {
     // 3. Define Scenarios
     const scenarios = [
       {
-        name: 'Institutional Vulture (Capital ₹100,000)',
+        name: `NAD Sniper v4.0 (Capital ₹${capital.toLocaleString('en-IN')})`,
         params: {
           fromDate,
           toDate: today,
           interval: 'minute',
-          capital: 100000,
+          capital,
           positionPct: 50, // 50% max margin deployment
           signalThreshold: 10,
           adxThreshold: 20,

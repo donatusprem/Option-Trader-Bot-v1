@@ -36,7 +36,10 @@
       "Bash(awk 'NR%30==1')",
       "Bash(node scripts/run-backtest.js)",
       "Bash(pkill -f \"node.*src/index.js\")",
-      "Bash(DASHBOARD_PORT=3002 WS_PORT=3003 nohup npm start)"
+      "Bash(DASHBOARD_PORT=3002 WS_PORT=3003 nohup npm start)",
+      "mcp__notebooklm__get_health",
+      "mcp__notebooklm__setup_auth",
+      "mcp__notebooklm__cleanup_data"
     ]
   },
   "enableAllProjectMcpServers": true,

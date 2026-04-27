@@ -6,13 +6,19 @@
       "minSignalScore": 6,
       "requiredConfirmations": 2,
       "minVolumeMultiple": 1.2,
-      "adx": { "threshold": 20 },
+      "adx": {
+        "threshold": 20
+      },
       "avoidExpiryDay": false,
       "expiryDayStrikeMode": "ITM",
       "avoidFirstHour": false,
       "avoidLastHour": false,
       "maxVwapDistancePct": 0.5,
-      "gateRequired": ["LEVEL", "STRUCTURE", "CONFIRMATION"],
+      "gateRequired": [
+        "LEVEL",
+        "STRUCTURE",
+        "CONFIRMATION"
+      ],
       "minConfluence": 3,
       "note": "Entry requires ALL 3 gates + confluence ≥ 3/5"
     },
@@ -22,14 +28,17 @@
       "minOI": 100000,
       "maxIVPercentile": 90,
       "preferredDelta": 0.6,
-      "preferredDTE": { "min": 1, "max": 10 }
+      "preferredDTE": {
+        "min": 1,
+        "max": 10
+      }
     },
     "exitRules": {
       "stopLossMode": "structural",
       "stopLossPct": 10,
-      "targetProfitPct": 30,
-      "trailingStopPct": 7,
-      "trailingActivationPct": 15,
+      "targetProfitPct": 40,
+      "trailingStopPct": 12,
+      "trailingActivationPct": 28,
       "timeDecayExitDTE": 1,
       "intradayCutoff": "15:20",
       "holdMinMinutes": 15,
@@ -37,14 +46,36 @@
       "note": "SL = where thesis dies (structural). Flat % is fallback only."
     },
     "indicators": {
-      "rsi": { "period": 14, "overbought": 70, "oversold": 30 },
-      "macd": { "fast": 12, "slow": 26, "signal": 9 },
+      "rsi": {
+        "period": 14,
+        "overbought": 70,
+        "oversold": 30
+      },
+      "macd": {
+        "fast": 12,
+        "slow": 26,
+        "signal": 9
+      },
       "bollinger": null,
-      "ema": { "fast": 9, "medium": 21, "slow": 50 },
-      "atr": { "period": 14 },
-      "vwap": { "enabled": true },
-      "supertrend": { "period": 10, "multiplier": 3 },
-      "adx": { "period": 14, "threshold": 18 }
+      "ema": {
+        "fast": 9,
+        "medium": 21,
+        "slow": 50
+      },
+      "atr": {
+        "period": 14
+      },
+      "vwap": {
+        "enabled": true
+      },
+      "supertrend": {
+        "period": 10,
+        "multiplier": 3
+      },
+      "adx": {
+        "period": 14,
+        "threshold": 18
+      }
     }
   },
   "debitSpread": {
