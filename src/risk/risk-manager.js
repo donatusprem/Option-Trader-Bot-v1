@@ -25,6 +25,10 @@ export class RiskManager {
     this.lastMonthlyReset = new Date().toISOString().split('T')[0];
     this.dailyTradeCount = 0;
     this.lastDailyReset = new Date().toISOString().split('T')[0];
+    
+    // Config overrides from environment
+    this.maxConcurrentPositions = process.env.MAX_CONCURRENT_POSITIONS ? parseInt(process.env.MAX_CONCURRENT_POSITIONS) : (cfg.positionLimits.maxConcurrentPositions || 1);
+    this.maxTradesPerDay = process.env.MAX_TRADES_PER_DAY ? parseInt(process.env.MAX_TRADES_PER_DAY) : (cfg.positionLimits.maxTradesPerDay || 3);
   }
 
   /** Check and perform periodic resets */
@@ -103,7 +107,7 @@ export class RiskManager {
     checks.push({ rule: 'Consecutive Losses', status: 'PASS', value: this.consecutiveLosses, limit: cfg.circuitBreakers.maxConsecutiveLosses });
 
     // 6. Position limit (Adaptive)
-    const maxConcurrent = adaptations?.maxConcurrentPositions || cfg.positionLimits.maxConcurrentPositions;
+    const maxConcurrent = adaptations?.maxConcurrentPositions || this.maxConcurrentPositions;
     if (this.openPositions.length >= maxConcurrent) {
       log.warn(`Trade REJECTED: Max concurrent positions reached (${maxConcurrent})`);
       checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: maxConcurrent });
@@ -117,7 +121,7 @@ export class RiskManager {
       this.dailyTradeCount = 0;
       this.lastDailyReset = todayStr;
     }
-    const maxDailyTrades = cfg.positionLimits.maxTradesPerDay ?? 1;
+    const maxDailyTrades = this.maxTradesPerDay;
     if (this.dailyTradeCount >= maxDailyTrades) {
       checks.push({ rule: 'Daily Trades', status: 'FAIL', value: this.dailyTradeCount, limit: maxDailyTrades });
       return { approved: false, reason: `Daily trade limit reached (${this.dailyTradeCount}/${maxDailyTrades})`, checks };

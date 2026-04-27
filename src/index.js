@@ -270,6 +270,9 @@ class TradingSystem {
       // v3.1: Setup Funnel Heartbeat — log why we AREN'T trading every 60 evaluations (~5-10 mins)
       if (this.evalCount % 60 === 0 && currentSignal.direction === 'NEUTRAL') {
         log.info(`Setup Heartbeat: HTF=${regime.regime} | Funnel: ${currentSignal.reason}`);
+        if (currentSignal.diagnostics?.mtf?.zonesAvailable > 0) {
+           log.info(`Available MTF Zones: ${JSON.stringify(currentSignal.diagnostics.mtf)}`);
+        }
       }
 
       // ─── 4. Protection Filters (Daily Limit / Lockout) ─────────────
@@ -414,6 +417,12 @@ class TradingSystem {
 
       trade.orderId = orderResult.order_id;
       trade.status = orderType === 'LIMIT' ? 'PENDING' : 'OPEN';
+
+      // v3.1: Subscribe to the option token for real-time PnL updates
+      if (trade.instrumentToken) {
+          this.ticker.subscribe([trade.instrumentToken]);
+          log.info(`Subscribed to real-time feed for ${trade.symbol} (${trade.instrumentToken})`);
+      }
       const tradeId = this.tradeLogger.logEntry(trade);
       
       this._broadcastDashboard('order-status-update', {

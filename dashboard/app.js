@@ -233,9 +233,30 @@ function updateRegime(regime) {
 }
 
 function updatePrice(data) {
+  // 1. Handle raw ticks array from WebSocket
+  if (Array.isArray(data)) {
+    data.forEach(tick => {
+      // If it's the Nifty Spot token, update spot UI
+      if (tick.instrument_token === 256265) {
+        const val = tick.last_price;
+        const spotEl = document.getElementById('spotPrice');
+        if (spotEl) spotEl.textContent = val.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+      }
+      // Update any matching open positions
+      updatePositionLtp({ 
+        symbol: tick.tradingsymbol, 
+        token: tick.instrument_token, 
+        ltp: tick.last_price 
+      });
+    });
+    return;
+  }
+
+  // 2. Handle spot summary object (legacy/periodic)
   if (data.spot) {
     const val = Number(data.spot);
-    document.getElementById('spotPrice').textContent = val.toLocaleString('en-IN', { maximumFractionDigits: 2 });
+    const spotEl = document.getElementById('spotPrice');
+    if (spotEl) spotEl.textContent = val.toLocaleString('en-IN', { maximumFractionDigits: 2 });
     const mPrice = document.getElementById('mSpotPrice');
     if (mPrice) mPrice.textContent = val.toFixed(1);
   }
@@ -731,10 +752,17 @@ async function loadChart(interval) {
   currentInterval = interval;
 
   // Update tab buttons
-  document.querySelectorAll('.tf-btn').forEach(b => b.classList.remove('active'));
-  const idMap = { day: 'tfDay', '75minute': 'tf75', '15minute': 'tf15', minute: 'tf1' };
-  const btn = document.getElementById(idMap[interval]);
-  if (btn) btn.classList.add('active');
+  const intervalToId = {
+    'day': 'tfDay',
+    '75minute': 'tf75',
+    '15minute': 'tf15',
+    '5minute': 'tf5',
+    'minute': 'tf1'
+  };
+  ['tfDay', 'tf75', 'tf15', 'tf5', 'tf1'].forEach(id => {
+    const btn = document.getElementById(id);
+    if (btn) btn.classList.toggle('active', id === intervalToId[interval]);
+  });
 
   try {
     const res = await fetch(`${API_URL}/candles?interval=${interval}`);

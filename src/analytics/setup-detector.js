@@ -74,32 +74,48 @@ export class SetupDetector {
       return this._reject(`HTF=NONE (${htf.structure})`);
     }
 
-    // ─── Gate 2: LTF trigger must exist and align with HTF ────────────
+    // ─── Gate 2: LTF trigger must exist ────────────
     if (!ltf.trigger) {
       return this._reject('LTF no trigger');
     }
     const directionIsBull = ltf.trigger.direction === 'BUY_CALL';
+    
+    // Bias is now a "soft" factor — we log it but don't reject
     if (directionIsBull && htf.bias !== 'BULL') {
-      return this._reject(`LTF-vs-HTF mismatch (bull trigger, HTF=${htf.bias})`);
-    }
-    if (!directionIsBull && htf.bias !== 'BEAR') {
-      return this._reject(`LTF-vs-HTF mismatch (bear trigger, HTF=${htf.bias})`);
+      log.info(`Note: Taking counter-trend BULL trade (HTF=${htf.bias})`);
+    } else if (!directionIsBull && htf.bias !== 'BEAR') {
+      log.info(`Note: Taking counter-trend BEAR trade (HTF=${htf.bias})`);
     }
 
-    // ─── Gate 3: MTF zone confluence ─────────────────────────────────
+    // ─── Gate 3: MTF zone confluence + 1m Refinement ─────────────────
     const spot = view.m1[view.m1.length - 1].close;
-    const zones = directionIsBull
+    
+    // 5m Zones (The Anchor)
+    const zones5m = directionIsBull
       ? [...mtf.fvgs.filter(f => f.type === 'BULL'), ...mtf.orderBlocks.filter(o => o.type === 'BULL')]
       : [...mtf.fvgs.filter(f => f.type === 'BEAR'), ...mtf.orderBlocks.filter(o => o.type === 'BEAR')];
 
-    const hitZone = zones.find(z => priceInZone(spot, z));
+    // 1m Zones (The Refinement)
+    const zones1m = directionIsBull
+      ? ltf.fvgs?.filter(f => f.type === 'BULL') || []
+      : ltf.fvgs?.filter(f => f.type === 'BEAR') || [];
+
+    const hitZone5m = zones5m.find(z => priceInZone(spot, z));
+    const hitZone1m = zones1m.find(z => priceInZone(spot, z));
     const hitSweep = mtf.sweeps?.find(s =>
       (directionIsBull && s.type === 'BULL') || (!directionIsBull && s.type === 'BEAR')
     );
 
-    if (!hitZone && !hitSweep) {
-      return this._reject(`MTF no-zone-at-price (${zones.length} zones available)`);
+    // v3.2 Refinement Logic: 
+    // Trigger if we hit a 5m zone OR if we see a 1m FVG forming NEAR a 5m zone
+    const nearZone5m = zones5m.find(z => priceInZone(spot, z, 0.003)); // slightly wider tolerance for "nearness"
+    
+    if (!hitZone5m && !hitSweep && !(hitZone1m && nearZone5m)) {
+      return this._reject(`MTF no-zone-at-price (${zones5m.length} 5m zones, ${zones1m.length} 1m zones)`);
     }
+
+    // Determine the primary zone for SL anchoring
+    const activeZone = hitZone5m || hitZone1m || hitSweep;
 
     // ─── Build the trade ─────────────────────────────────────────────
     const closes = view.m5.map(c => c.close);
@@ -108,18 +124,19 @@ export class SetupDetector {
     const atr5 = TechnicalIndicators.ATR(highs5, lows5, closes, 14) || spot * 0.001;
 
     let setup, level, structuralSL, reasonStr;
+    const is1mRefinement = !hitZone5m && hitZone1m;
 
-    if (hitZone) {
-      const isFvg = hitZone.formedAt !== undefined && (mtf.fvgs.includes(hitZone));
-      setup = isFvg ? 'FVG_ENTRY' : 'OB_TAP';
-      level = { price: (hitZone.low + hitZone.high) / 2, label: setup, type: 'mtf-zone' };
+    if (activeZone && activeZone !== hitSweep) {
+      const isFvg = activeZone.formedAt !== undefined;
+      setup = isFvg ? (is1mRefinement ? 'FVG_REFINED' : 'FVG_ENTRY') : 'OB_TAP';
+      level = { price: (activeZone.low + activeZone.high) / 2, label: setup, type: is1mRefinement ? 'ltf-refinement' : 'mtf-zone' };
+      
       // SL beyond the zone's opposite edge by half-ATR
       structuralSL = directionIsBull
-        ? hitZone.low - atr5 * 0.5
-        : hitZone.high + atr5 * 0.5;
-      reasonStr = `${setup} (5m ${directionIsBull ? 'BULL' : 'BEAR'}) + ${ltf.trigger.type}`;
-    } else {
-      // hitSweep
+        ? activeZone.low - atr5 * 0.5
+        : activeZone.high + atr5 * 0.5;
+      reasonStr = `${setup} (${is1mRefinement ? '1m' : '5m'} ${directionIsBull ? 'BULL' : 'BEAR'}) + ${ltf.trigger.type}`;
+    } else if (hitSweep) {
       setup = 'LIQUIDITY_SWEEP';
       level = { price: hitSweep.sweptLevel, label: 'Sweep', type: 'sweep' };
       // SL beyond the swept level + small buffer
