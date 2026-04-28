@@ -41,8 +41,19 @@ const INTRADAY_CUTOFF_MIN = 15 * 60 + 20; // 15:20 IST
  * @returns {{ reason: string, exitPrice: number } | null}
  */
 export function evaluateExit(trade, snap) {
-  const { worst, best, spotWorst, spotBest, ageMinutes, currentTime, currentVix } = snap;
+  const { worst, best, spotWorst, currentTime, currentVix } = snap;
   const isBull = trade.optionType === 'CE';
+
+  // 0. Hard premium cap — structural SL is the thesis exit; this is capital protection.
+  //    Prevents ITM option premium collapsing -40%+ before spot reaches structural level.
+  //    Exit at cap price (realistic market-order fill), not the bar's worst.
+  if (trade.entryPrice) {
+    const maxLossPct = trade.maxPremiumLossPct ?? 20;
+    const capPrice = +(trade.entryPrice * (1 - maxLossPct / 100)).toFixed(2);
+    if (worst <= capPrice) {
+      return { reason: 'hard-premium-stop', exitPrice: capPrice };
+    }
+  }
 
   // 1. Structural stop loss — SPOT-level when available, premium-level fallback
   if (trade.stopLossIndex != null && Number.isFinite(spotWorst)) {
@@ -69,9 +80,9 @@ export function evaluateExit(trade, snap) {
   // 3. Trailing stop — only after activation profit threshold from HWM
   if (trade.highWaterMark && trade.entryPrice) {
     const peakProfitPct = ((trade.highWaterMark - trade.entryPrice) / trade.entryPrice) * 100;
-    const activationPct = trade.trailingActivationPct ?? 25; // Institutional default: 25%
+    const activationPct = trade.trailingActivationPct ?? 20;
     if (peakProfitPct >= activationPct) {
-      const trailPct = trade.trailingStop ?? 10; // 10% trail to survive noise
+      const trailPct = trade.trailingStop ?? 10;
       const trailPrice = +(trade.highWaterMark * (1 - trailPct / 100)).toFixed(2);
       if (worst <= trailPrice) {
         return { reason: 'trailing-stop', exitPrice: trailPrice };
@@ -104,11 +115,19 @@ export function evaluateExit(trade, snap) {
 export function applyBreakevenShield(trade, ltp) {
   if (trade.breakevenShieldActive || !trade.entryPrice || !ltp) return null;
   const profitPct = ((ltp - trade.entryPrice) / trade.entryPrice) * 100;
-  if (profitPct < 15) return null; // Only move to breakeven after a clear 15% impulse
+  if (profitPct < 5) return null;
   const newSL = +(trade.entryPrice + 0.5).toFixed(2);
   if (trade.stopLoss != null && newSL <= trade.stopLoss) return null;
   trade.originalSL = trade.stopLoss;
   trade.stopLoss = newSL;
+  // Move the SPOT-level structural SL to the entry spot so the structural check
+  // (which uses stopLossIndex in backtest and live) also enforces breakeven.
+  // Without this, only the premium fallback was updated — which is never consulted
+  // when spotWorst is available (i.e., always in backtest and live).
+  if (trade.spot != null) {
+    trade.originalStopLossIndex = trade.stopLossIndex;
+    trade.stopLossIndex = trade.spot;
+  }
   trade.breakevenShieldActive = true;
   return newSL;
 }

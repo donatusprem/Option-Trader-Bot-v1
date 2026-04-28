@@ -3,22 +3,22 @@
  */
 
 import { bsmPrice, bsmDelta } from '../utils/math.js';
-import { getNextWeeklyExpiry, DAY_MAP }      from '../utils/date-utils.js';
-import DirectionalStrategy               from '../strategies/directional.js';
+import { getNextWeeklyExpiry, DAY_MAP } from '../utils/date-utils.js';
 import { evaluateExit, applyBreakevenShield } from '../execution/exit-rules.js';
-import { createLogger }                    from '../utils/logger.js';
-import defaultConfig                    from '../../config/default.json' with { type: 'json' };
-import { readFileSync, existsSync }         from 'fs';
+import { createLogger } from '../utils/logger.js';
+import defaultConfig from '../../config/default.json' with { type: 'json' };
+import { readFileSync, existsSync } from 'fs';
 import path from 'path';
 
-const log        = createLogger('Backtest');
-const LOT_SIZE   = Number(process.env.NIFTY_LOT_SIZE || defaultConfig.instrument.lotSize);
-const RISK_FREE  = 0.065;
-const WARMUP     = 60; 
+const log = createLogger('Backtest');
+const LOT_SIZE = Number(process.env.NIFTY_LOT_SIZE || defaultConfig.instrument.lotSize);
+const RISK_FREE = 0.065;
+const WARMUP = 60;
 
 export class BacktestEngine {
-  constructor(kite) {
+  constructor(kite, StrategyClass) {
     this.kite = kite;
+    this.StrategyClass = StrategyClass;
   }
 
   async run(p) {
@@ -40,7 +40,7 @@ export class BacktestEngine {
     if (!loadVix(path.resolve(`data_bank/historical/vix_${interval}.json`))) {
       loadVix(path.resolve(`data_bank/historical/vix_day.json`), true);
     }
-    
+
     const fiiHistory = existsSync(path.resolve(`data_bank/historical/fii_historical.json`))
       ? JSON.parse(readFileSync(path.resolve(`data_bank/historical/fii_historical.json`), 'utf8'))
       : {};
@@ -66,17 +66,17 @@ export class BacktestEngine {
         const p = bsmPrice(type, spot, strike, T, RISK_FREE, iv);
         const intrinsic = type === 'CE' ? Math.max(spot - strike, 0) : Math.max(strike - spot, 0);
         const finalPrice = Number.isFinite(p) ? Math.max(p, 0.05) : Math.max(intrinsic, 0.05);
-        return { symbol: `NIFTY_BACKTEST_${type}_${strike}`, strike, price: finalPrice, delta: bsmDelta(type, spot, strike, T, RISK_FREE, iv) || 0.5, iv: (iv * 100).toFixed(1) };
+        return { symbol: `NIFTY_BACKTEST_${type}_${strike}`, strike, price: finalPrice, delta: bsmDelta(type, spot, strike, T, RISK_FREE, iv) || 0.5, iv: (iv * 100).toFixed(1), expiry: mockOptionsChain.currentExpiry };
       }
     };
 
-    const strategy = new DirectionalStrategy(mockOptionsChain, mockMarketData);
+    const strategy = new this.StrategyClass(mockOptionsChain, mockMarketData);
     strategy.capital = capital; strategy.setCapital(capital); strategy.backtestMode = true;
 
     for (let i = 0; i < candles.length; i++) {
       const bar = candles[i], barDate = this._dateStr(bar.date), barDt = new Date(bar.date), barDateFull = barDt.toISOString();
       const currentVix = vixMap.get(barDateFull) || vixMap.get(barDate) || 15;
-      
+
       mockMarketData.data.timestamp = barDateFull;
       mockMarketData.data.niftySpot = bar.close;
       mockMarketData.data.indiaVIX = currentVix;
@@ -96,35 +96,55 @@ export class BacktestEngine {
 
       if (openTrade) {
         const t = openTrade, dteNow = Math.max(0, (new Date(t.expiry) - barDt) / 864e5), liveIv = currentVix / 100;
-        if (barDate > t.expiry) {
-          const intr = t.optionType === 'CE' ? Math.max(bar.close - t.strike, 0) : Math.max(t.strike - bar.close, 0);
-          trades.push(this._closeTrade(t, Math.max(intr, 0.05), barDate, 'expiry', i - t._entryIdx));
+        if (barDate >= this._dateStr(t.expiry)) {
+          let exitPrem = 0.05;
+          if (t.strategy === 'VERTICAL_SPREAD') {
+            const longIntr = t.longLeg.optionType === 'CE' ? Math.max(bar.close - t.longLeg.strike, 0) : Math.max(t.longLeg.strike - bar.close, 0);
+            const shortIntr = t.shortLeg.optionType === 'CE' ? Math.max(bar.close - t.shortLeg.strike, 0) : Math.max(t.shortLeg.strike - bar.close, 0);
+            exitPrem = Math.max(longIntr - shortIntr, 0.05);
+          } else {
+            exitPrem = t.optionType === 'CE' ? Math.max(bar.close - t.strike, 0) : Math.max(t.strike - bar.close, 0);
+          }
+          trades.push(this._closeTrade(t, Math.max(exitPrem, 0.05), barDate, 'expiry', i - t._entryIdx));
           openTrade = null; continue;
         }
+
         const safePrice = (s) => {
-          const p = bsmPrice(t.optionType, s, t.strike, dteNow/365, RISK_FREE, liveIv);
+          if (t.strategy === 'VERTICAL_SPREAD') {
+            const p1 = bsmPrice(t.longLeg.optionType, s, t.longLeg.strike, dteNow / 365, RISK_FREE, liveIv);
+            const p2 = bsmPrice(t.shortLeg.optionType, s, t.shortLeg.strike, dteNow / 365, RISK_FREE, liveIv);
+            return (Number.isFinite(p1) && Number.isFinite(p2)) ? Math.max(p1 - p2, 0.05) : 0.05;
+          }
+          const p = bsmPrice(t.optionType, s, t.strike, dteNow / 365, RISK_FREE, liveIv);
           const intr = t.optionType === 'CE' ? Math.max(s - t.strike, 0) : Math.max(t.strike - s, 0);
           return Number.isFinite(p) ? Math.max(p, 0.05) : Math.max(intr, 0.05);
         };
+
         const checkExit = (s) => {
           const p = safePrice(s); if (!t.highWaterMark || p > t.highWaterMark) t.highWaterMark = p;
-          applyBreakevenShield(t, p);
+          if (t.strategy !== 'VERTICAL_SPREAD') applyBreakevenShield(t, p);
           return evaluateExit(t, { worst: p, best: p, spotWorst: s, spotBest: s, ageMinutes: i - t._entryIdx, currentTime: barDt });
         };
-        const exit = (t.optionType === 'CE') 
+
+        const exit = (t.optionType === 'CE' || t.longLeg?.optionType === 'CE')
           ? (bar.close >= bar.open ? (checkExit(bar.low) || checkExit(bar.high)) : (checkExit(bar.high) || checkExit(bar.low)))
           : (bar.close < bar.open ? (checkExit(bar.high) || checkExit(bar.low)) : (checkExit(bar.low) || checkExit(bar.high)));
+
         if (exit) {
-          let f = exit.exitPrice; if (exit.reason === 'structural-stop-loss' && t.stopLossIndex != null) f = safePrice(t.stopLossIndex);
+          let f = exit.exitPrice;
+          if (exit.reason === 'structural-stop-loss' && t.stopLossIndex != null) f = safePrice(t.stopLossIndex);
           trades.push(this._closeTrade(t, f, barDate, exit.reason, i - t._entryIdx)); openTrade = null;
         }
         continue;
       }
 
-      if (lastDate !== barDate) { dailyTrades = 0; dailyDirection = null; lastDate = barDate; }
+      if (lastDate !== barDate) { 
+        dailyTrades = 0; dailyDirection = null; lastDate = barDate; 
+        mockOptionsChain.currentExpiry = getNextWeeklyExpiry(barDt);
+      }
       if (dailyTrades >= 1) continue;
-      const tMin = barDt.getHours()*60 + barDt.getMinutes();
-      if (interval !== 'day' && (tMin < 9*60+30 || tMin >= 14*60+30)) continue;
+      const tMin = barDt.getHours() * 60 + barDt.getMinutes();
+      if (interval !== 'day' && (tMin < 9 * 60 + 30 || tMin >= 15 * 60 + 15)) continue;
 
       const window = candles.slice(Math.max(0, i - 500), i + 1);
       mockMarketData.data.historicalCandles = window;
@@ -135,23 +155,32 @@ export class BacktestEngine {
       }
     }
 
-    if (openTrade) trades.push(this._closeTrade(openTrade, openTrade.entryPrice * 0.85, this._dateStr(candles[candles.length-1].date), 'END_OF_DATA', candles.length-1-openTrade._entryIdx));
-    
+    if (openTrade) trades.push(this._closeTrade(openTrade, openTrade.entryPrice * 0.85, this._dateStr(candles[candles.length - 1].date), 'END_OF_DATA', candles.length - 1 - openTrade._entryIdx));
+
     const metrics = this._computeMetrics(trades, capital);
     log.info(`🏁 Backtest Finished: ${trades.length} trades | PnL: ₹${metrics.totalPnl}`);
     return { trades, metrics, equityCurve: this._buildEquityCurve(trades, capital), candleCount: candles.length - startIdx, params: p };
   }
 
   _closeTrade(open, exitPrice, exitDate, exitReason, durationBars) {
-    const effectiveExit = exitPrice * 0.995;
-    const finalPnl = +((effectiveExit - open.entryPrice) * open.quantity - 60 * open.lots).toFixed(0);
+    const slippage = open.strategy === 'VERTICAL_SPREAD' ? 0.99 : 0.995; // Higher slippage for multi-leg
+    const effectiveExit = exitPrice * slippage;
+    const brokerage = open.strategy === 'VERTICAL_SPREAD' ? 120 : 60; // ₹60 per leg
+    const finalPnl = +((effectiveExit - open.entryPrice) * open.quantity - brokerage * open.lots).toFixed(0);
     return { ...open, exitPrice: effectiveExit, exitDate, exitReason, pnl: finalPnl, pnlPct: +(((effectiveExit - open.entryPrice) / open.entryPrice) * 100).toFixed(1), durationBars };
   }
   _dateStr(d) { return new Date(d).toISOString().split('T')[0]; }
   _computeMetrics(trades, capital) {
+    if (!trades.length) return { totalTrades: 0, winRate: 0, totalPnl: 0, returnPct: 0, maxDrawdownPct: 0, profitFactor: 0, byReason: {}, message: 'No trades generated' };
     const wins = trades.filter(t => t.pnl > 0);
+    const losses = trades.filter(t => t.pnl <= 0);
     const totalPnl = trades.reduce((s, t) => s + t.pnl, 0);
-    return { totalTrades: trades.length, winRate: trades.length ? +((wins.length / trades.length) * 100).toFixed(1) : 0, totalPnl, returnPct: +((totalPnl / capital) * 100).toFixed(1), byReason: trades.reduce((acc, t) => { acc[t.exitReason] = (acc[t.exitReason] || 0) + 1; return acc; }, {}) };
+    const grossWin = wins.reduce((s, t) => s + t.pnl, 0);
+    const grossLoss = Math.abs(losses.reduce((s, t) => s + t.pnl, 0));
+    const profitFactor = grossLoss > 0 ? +(grossWin / grossLoss).toFixed(2) : grossWin > 0 ? 999 : 0;
+    let peak = capital, maxDD = 0, cum = 0;
+    for (const t of trades) { cum += t.pnl; const eq = capital + cum; if (eq > peak) peak = eq; const dd = (peak - eq) / peak * 100; if (dd > maxDD) maxDD = dd; }
+    return { totalTrades: trades.length, winRate: +((wins.length / trades.length) * 100).toFixed(1), totalPnl, returnPct: +((totalPnl / capital) * 100).toFixed(1), maxDrawdownPct: +maxDD.toFixed(1), profitFactor, byReason: trades.reduce((acc, t) => { acc[t.exitReason] = (acc[t.exitReason] || 0) + 1; return acc; }, {}) };
   }
   _buildEquityCurve(trades, capital) { let cum = 0; return trades.map(t => ({ date: t.exitDate, equity: +(capital + (cum += t.pnl)).toFixed(0) })); }
   async _fetchCandles(interval, from, to) {

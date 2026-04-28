@@ -16,7 +16,8 @@ services:
       - SYS_MODULE
     restart: unless-stopped
     ports:
-      - "3000:3000" # Maps host 3000 to tailscale 3000 (which is also trader 3000)
+      - "3005:3005"
+      - "3001:3001"
 
   nifty-trader:
     build: .
@@ -29,7 +30,7 @@ services:
     environment:
       - TRADING_MODE=${TRADING_MODE:-paper}
       - PAPER_CAPITAL=${PAPER_CAPITAL:-15000}
-      - PORT=3000
+      - PORT=3005
       - PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
       - TZ=Asia/Kolkata
     volumes:
@@ -38,7 +39,7 @@ services:
       - ./.sessions:/app/.sessions
       - ./dashboard:/app/dashboard
     healthcheck:
-      test: ["CMD", "curl", "-f", "http://localhost:3000/api/state"]
+      test: ["CMD", "curl", "-f", "http://localhost:3005/api/state"]
       interval: 30s
       timeout: 10s
       retries: 3

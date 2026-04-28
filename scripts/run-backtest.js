@@ -33,7 +33,8 @@ async function run() {
     }
 
     // 2. Setup Engine
-    const engine = new BacktestEngine(kite);
+    const { default: DirectionalStrategy } = await import('../src/strategies/directional.js');
+    const engine = new BacktestEngine(kite, DirectionalStrategy);
 
     const daysArg = process.argv.find(arg => arg.startsWith('--days='));
     const days = daysArg ? parseInt(daysArg.split('=')[1]) : 30; // default 30 days

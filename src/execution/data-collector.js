@@ -38,14 +38,14 @@ export class DataCollector {
           ce: context.atmBuildup.CE?.buildup,
           pe: context.atmBuildup.PE?.buildup
         } : null,
-        signal: {
+        signal: signal ? {
           direction: signal.direction,
           score: signal.score,
           indicators: signal.indicators,
           fullSignals: signal.signals?.map(s => ({ name: s.name, score: s.score, reason: s.reason })),
           smc: context.smc,
           mtf: context.mtf
-        }
+        } : null
       };
 
       appendFileSync(this.todayFile, JSON.stringify(snapshot) + '\n');

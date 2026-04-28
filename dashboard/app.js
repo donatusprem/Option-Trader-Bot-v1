@@ -2,8 +2,9 @@
  * Dashboard App — WebSocket client, state management, UI rendering.
  */
 
-const WS_URL = `ws://${location.hostname}:3001`;
-const API_URL = `http://${location.hostname}:3000/api`;
+const WS_PORT = 3001; // Keep WS port fixed as per .env
+const WS_URL = `ws://${location.hostname}:${WS_PORT}`;
+const API_URL = `http://${location.hostname}:${location.port}/api`;
 
 let ws = null;
 let state = {};

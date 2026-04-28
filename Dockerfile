@@ -47,7 +47,8 @@ COPY . .
 RUN mkdir -p logs data .sessions
 
 # Expose the dashboard port
-EXPOSE 3000
+EXPOSE 3005
+EXPOSE 3001
 
 # Start the trading server
 CMD ["npm", "start"]

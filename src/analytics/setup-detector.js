@@ -82,17 +82,6 @@ export class SetupDetector {
       return this._reject(`HTF=NONE (${htf.structure})`);
     }
 
-    // ─── Gate 0: Institutional Bias (FII Alignment) ──────────────────
-    // Reject trades that fight strong institutional flow.
-    /*
-    if (fiiSentiment.includes('Strongly Bullish') && !directionIsBull) {
-      return this._reject(`FII Bias=BULLISH (Setup=PUT)`);
-    }
-    if (fiiSentiment.includes('Strongly Bearish') && directionIsBull) {
-      return this._reject(`FII Bias=BEARISH (Setup=CALL)`);
-    }
-    */
-    
     // HTF bias is a confidence filter, not a hard gate.
     // Counter-trend trades at premium MTF zones (FVG/OB) are valid SMC setups —
     // the zone quality (Gate 3) already ensures there's institutional structure behind it.
@@ -226,6 +215,13 @@ export class SetupDetector {
         mtf: { zonesAvailable: zones5m.length, hitZoneType: activeZone?.type, hitSweepType: hitSweep?.type },
         ltf: { trigger: ltf.trigger.type },
         atr5: atr5.toFixed(1),
+        confluence: (() => {
+          let score = 2; // Base for trigger + mtf zone
+          if (htf.bias === (directionIsBull ? 'BULL' : 'BEAR')) score++;
+          if (activeZone && activeZone.type === (directionIsBull ? 'OB_BULL' : 'OB_BEAR')) score++;
+          if (hitSweep) score++;
+          return score;
+        })()
       },
     };
   }

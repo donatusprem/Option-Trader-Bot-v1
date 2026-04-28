@@ -13,6 +13,8 @@
       "expiryDayStrikeMode": "ITM",
       "avoidFirstHour": false,
       "avoidLastHour": false,
+      "entryWindowStart": "09:45",
+      "entryWindowEnd": "14:30",
       "maxVwapDistancePct": 0.5,
       "gateRequired": [
         "LEVEL",
@@ -36,9 +38,10 @@
     "exitRules": {
       "stopLossMode": "structural",
       "stopLossPct": 10,
-      "targetProfitPct": 50,
+      "maxPremiumLossPct": 20,
+      "targetProfitPct": 40,
       "trailingStopPct": 10,
-      "trailingActivationPct": 25,
+      "trailingActivationPct": 20,
       "timeDecayExitDTE": 1,
       "intradayCutoff": "15:20",
       "holdMinMinutes": 15,
@@ -76,6 +79,29 @@
         "period": 14,
         "threshold": 18
       }
+    }
+  },
+  "verticalSpread": {
+    "enabled": true,
+    "description": "Institutional Vertical Spreads — Fixed-risk Bull Call / Bear Put",
+    "entryRules": {
+      "minConfluence": 3,
+      "avoidFirstHour": true,
+      "avoidExpiryDay": false,
+      "maxVixBull": 18,
+      "maxVixBear": 22,
+      "requireVolumeConfirm": true
+    },
+    "strikeSelection": {
+      "longMode": "ATM",
+      "shortMode": "OTM",
+      "width": 100
+    },
+    "exitRules": {
+      "targetProfitPct": 70,
+      "stopLossPct": 75,
+      "useStructuralSL": true,
+      "timeExit": "Wednesday 15:15"
     }
   },
   "debitSpread": {

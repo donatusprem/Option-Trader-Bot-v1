@@ -15,6 +15,7 @@ import MarketDataEngine from './core/market-data.js';
 import TickerManager from './core/kite-ticker.js';
 import OptionsChainBuilder from './core/options-chain.js';
 import DirectionalStrategy from './strategies/directional.js';
+import VerticalSpreadStrategy from './strategies/vertical-spread.js';
 import RiskManager from './risk/risk-manager.js';
 import TradeLogger from './execution/trade-logger.js';
 import DataCollector from './execution/data-collector.js';
@@ -27,6 +28,7 @@ import { startDashboard } from './dashboard-server.js';
 import VolumeProfileEngine from './analytics/volume-profile.js';
 import defaultConfig from '../config/default.json' with { type: 'json' };
 import riskConfig from '../config/risk.json' with { type: 'json' };
+import strategyConfig from '../config/strategies.json' with { type: 'json' };
 
 const log = createLogger('Main');
 
@@ -72,7 +74,15 @@ class TradingSystem {
     this.ticker = new TickerManager(this.kite.apiKey, this.kite.accessToken);
     this.marketData = new MarketDataEngine(this.kite, this.ticker);
     this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
-    this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+
+    // Initialize the appropriate strategy based on config
+    if (strategyConfig.verticalSpread?.enabled) {
+      log.info('Using Strategy: VERTICAL_SPREAD');
+      this.strategy = new VerticalSpreadStrategy(this.optionsChain, this.marketData);
+    } else {
+      log.info('Using Strategy: DIRECTIONAL_SNIPER');
+      this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+    }
 
     this.lifecycle = new TradeLifecycleManager({
       kite: this.kite,
@@ -297,7 +307,8 @@ class TradingSystem {
         return;
       }
 
-      // v3.0 Rule: No Options Buy on Expiry Day
+      // v3.0 Rule: No Options Buy on Expiry Day (Removed in v4.2 for strategic ITM rolling)
+      /*
       const today = nowIST();
       const nextExpiry = getNextWeeklyExpiry(today);
       const todayStr = `${today.getFullYear()}-${String(today.getMonth()+1).padStart(2,'0')}-${String(today.getDate()).padStart(2,'0')}`;
@@ -306,6 +317,7 @@ class TradingSystem {
         log.debug('Skipping: Expiry day — no fresh option buys (theta decay too high)');
         return;
       }
+      */
 
       // v2.1 Rule: Session Lockout
       if (sessionLocked) return;

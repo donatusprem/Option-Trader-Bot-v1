@@ -30,7 +30,7 @@ import defaultConfig from '../../config/default.json' with { type: 'json' };
 
 // Regime gate: directional buying only fires in trending/breakout regimes.
 // RANGEBOUND, HIGH_VOLATILE, UNKNOWN → skip (chop kills directional scalps).
-const TRENDING_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
+const TRENDING_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN']);
 
 const log = createLogger('DirectionalStrategy');
 const cfg = strategyConfig.directional;
@@ -90,8 +90,8 @@ export class DirectionalStrategy {
     // Direction alignment: TRENDING_UP only allows CALL, TRENDING_DOWN only PUT.
     // BREAKOUT is direction-agnostic (the structural setup decides).
     const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
-                          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
-                          : null;
+      : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
+        : null;
 
     // Build the multi-TF view once per evaluation
     const view = buildTimeframeView(candles);
@@ -175,30 +175,41 @@ export class DirectionalStrategy {
       ? this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta)
       : null;
 
-    // Gamma-first strike selection: enforce ATM band (delta ≥ 0.40). The old
-    // 0.30 floor + 10-strike OTM walk was buying near-zero-delta lottery tickets
-    // that bled theta. Cap the walk at 2 strikes so we stay close to the money;
-    // if no affordable strike exists in that band, the trade is correctly skipped.
+    // Gamma-first: require delta ≥ 0.40. If the capital-adaptive pick falls short
+    // (OTM1/OTM2 at small accounts), walk toward ATM then ITM1 — higher delta,
+    // not further OTM. Hard-skip if nothing in that band is affordable.
     const MIN_DELTA = 0.40;
-    const MAX_OTM_OFFSET = 2;
-    if (selectedStrike && (!sizing || sizing.lots <= 0 || Math.abs(selectedStrike.delta) < MIN_DELTA)) {
-      for (let offset = 1; offset <= MAX_OTM_OFFSET; offset++) {
+    if (!selectedStrike || !sizing || sizing.lots <= 0 || Math.abs(selectedStrike.delta) < MIN_DELTA) {
+      let upgraded = null;
+      let upgradedSizing = null;
+      for (const params of [
+        { mode: 'ATM', otmOffset: 0 },
+        { mode: 'ITM', otmOffset: 1 },
+      ]) {
         const candidate = this.optionsChain.selectStrike(optionType, {
-          ...cfg.strikeSelection, mode: 'OTM', otmOffset: offset,
+          ...cfg.strikeSelection, ...params,
         });
         if (!candidate || Math.abs(candidate.delta) < MIN_DELTA) continue;
-
         const candidateSizing = this._calculatePositionSize(candidate.price, setup.stopLoss, spot, candidate.delta);
         if (candidateSizing && candidateSizing.lots > 0) {
-          selectedStrike = candidate;
-          sizing = candidateSizing;
+          upgraded = candidate;
+          upgradedSizing = candidateSizing;
           break;
         }
       }
+      selectedStrike = upgraded;
+      sizing = upgradedSizing;
     }
 
+    // Hard gate: no affordable strike at delta ≥ 0.40 → skip the trade entirely.
     if (!selectedStrike || !sizing || sizing.lots <= 0) {
       log.info(`No affordable strike with delta ≥ ${MIN_DELTA}`);
+      return null;
+    }
+
+    // Final delta check — belt-and-suspenders after all the selection paths above.
+    if (Math.abs(selectedStrike.delta) < MIN_DELTA) {
+      log.info(`Strike delta ${selectedStrike.delta.toFixed(2)} < min ${MIN_DELTA} — skipping`);
       return null;
     }
 
@@ -246,6 +257,7 @@ export class DirectionalStrategy {
       targetIndex: setup.target,       // diagnostic only — NOT the exit trigger
       trailingStop: cfg.exitRules.trailingStopPct,
       trailingActivationPct: cfg.exitRules.trailingActivationPct,
+      maxPremiumLossPct: cfg.exitRules.maxPremiumLossPct ?? 20,
 
       iv: selectedStrike.iv,
       delta: selectedStrike.delta,
@@ -273,6 +285,7 @@ export class DirectionalStrategy {
 
       spot,
       vix,
+      vixAtEntry: vix,
       pcr: preMarketCtx.pcr,
       pdh: preMarketCtx.pdh,
       pdl: preMarketCtx.pdl,
@@ -297,7 +310,7 @@ export class DirectionalStrategy {
       lots,
       cost: `₹${trade.totalCost.toFixed(0)}`,
       SL: `₹${premiumSL} (Index ${setup.stopLoss.toFixed(0)})`,
-      target: `₹${premiumTarget} (+50% prem | IndexRef ${setup.target.toFixed(0)})`,
+      target: `₹${premiumTarget} (+${cfg.exitRules.targetProfitPct}% prem | IndexRef ${setup.target.toFixed(0)})`,
       strikeMode: strikeParams.mode + (strikeParams.otmOffset ? strikeParams.otmOffset : ''),
       risk: `${sizing.capitalRiskPct.toFixed(2)}%`,
       trigger: ltf.trigger.type,
