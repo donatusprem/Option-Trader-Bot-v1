@@ -66,17 +66,17 @@ export class SetupDetector {
    * @param {object}             params.preMarket  — PDH/PDL/OR context (for opposing-level cap)
    * @returns {object|null} setup result or null
    */
-  detect({ view, structure, preMarket }) {
+  detect({ view, structure, preMarket, vwap, smc, avwap }) {
     const { htf, mtf, ltf } = structure;
     const fiiSentiment = preMarket?.fii_sentiment || 'Neutral';
 
-    // ─── Gate 2: LTF trigger must exist ────────────
+    // ─── Gate 1: LTF trigger must exist ────────────
     if (!ltf.trigger) {
       return this._reject('LTF no trigger');
     }
     const directionIsBull = ltf.trigger.direction === 'BUY_CALL';
     
-    // ─── Gate 1: HTF bias ────────────────────────────────────────────
+    // ─── Gate 2: HTF bias ────────────────────────────────────────────
     const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
     if (htf.bias === 'NONE' && !isRangeBoundary) {
       return this._reject(`HTF=NONE (${htf.structure})`);
@@ -99,14 +99,20 @@ export class SetupDetector {
       ? [...mtf.fvgs.filter(f => f.type === 'BULL'), ...mtf.orderBlocks.filter(o => o.type === 'BULL')]
       : [...mtf.fvgs.filter(f => f.type === 'BEAR'), ...mtf.orderBlocks.filter(o => o.type === 'BEAR')];
 
-    // 1m Zones (The Refinement)
+    // 1m Zones (The Refinement) - Now using our dedicated 1m SMC Engine if available
+    const smcFvgs = smc?.fvgs || { bullish: [], bearish: [] };
+    const smcOBs = smc?.orderBlocks || { bullish: [], bearish: [] };
+    const smcSweeps = smc?.sweeps || [];
+    
     const zones1m = directionIsBull
-      ? ltf.fvgs?.filter(f => f.type === 'BULL') || []
-      : ltf.fvgs?.filter(f => f.type === 'BEAR') || [];
+      ? [...smcFvgs.bullish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BULL' })),
+         ...smcOBs.bullish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BULL' }))]
+      : [...smcFvgs.bearish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BEAR' })),
+         ...smcOBs.bearish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BEAR' }))];
 
     const hitZone5m = zones5m.find(z => priceInZone(spot, z));
     const hitZone1m = zones1m.find(z => priceInZone(spot, z));
-    const hitSweep = mtf.sweeps?.find(s =>
+    const hitSweep = [...(mtf.sweeps || []), ...smcSweeps].find(s =>
       (directionIsBull && s.type === 'BULL') || (!directionIsBull && s.type === 'BEAR')
     );
 
@@ -133,6 +139,22 @@ export class SetupDetector {
 
     // Determine the primary zone for SL anchoring
     const activeZone = hitZone5m || hitZone1m || hitSweep;
+
+    // ─── Gate 4: AVWAP Confluence (futures-fed, session anchor) ──────────
+    // Replaces the previous spot-VWAP gate. Spot has no tape, so spot-VWAP
+    // was a TWAP in disguise. Session AVWAP from continuous futures is the
+    // real liquidity-weighted reference. Basis tolerance (0.10% of spot)
+    // accounts for spot-vs-futures premium without giving up the gate.
+    const sessionAvwap = avwap?.session?.vwap;
+    if (sessionAvwap && spot) {
+      const tol = spot * 0.001;
+      if (directionIsBull && spot < sessionAvwap - tol) {
+        return this._reject(`AVWAP CONFLICT: BUY_CALL spot ${spot.toFixed(0)} < session AVWAP ${sessionAvwap.toFixed(0)} - tol`);
+      }
+      if (!directionIsBull && spot > sessionAvwap + tol) {
+        return this._reject(`AVWAP CONFLICT: BUY_PUT spot ${spot.toFixed(0)} > session AVWAP ${sessionAvwap.toFixed(0)} + tol`);
+      }
+    }
 
     // ─── Build the trade ─────────────────────────────────────────────
     const closes = view.m5.map(c => c.close);

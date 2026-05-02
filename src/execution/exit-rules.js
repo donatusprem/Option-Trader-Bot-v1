@@ -91,7 +91,9 @@ export function evaluateExit(trade, snap) {
   }
 
   // 4. VIX spike exit — only if entry VIX recorded
-  if (trade.vixAtEntry && currentVix && currentVix > trade.vixAtEntry * 1.03) {
+  // v4.3: Raised from 1.03 to 1.10 — 3% was too tight, normal intraday VIX
+  // fluctuation is 5-10%. Only exit on genuine vol spikes (≥10% increase).
+  if (trade.vixAtEntry && currentVix && currentVix > trade.vixAtEntry * 1.10) {
     return { reason: 'vix-spike-exit', exitPrice: worst };
   }
 
@@ -120,14 +122,12 @@ export function applyBreakevenShield(trade, ltp) {
   if (trade.stopLoss != null && newSL <= trade.stopLoss) return null;
   trade.originalSL = trade.stopLoss;
   trade.stopLoss = newSL;
-  // Move the SPOT-level structural SL to the entry spot so the structural check
-  // (which uses stopLossIndex in backtest and live) also enforces breakeven.
-  // Without this, only the premium fallback was updated — which is never consulted
-  // when spotWorst is available (i.e., always in backtest and live).
-  if (trade.spot != null) {
-    trade.originalStopLossIndex = trade.stopLossIndex;
-    trade.stopLossIndex = trade.spot;
-  }
+  // Use the hard premium cap (rule 0) to enforce breakeven instead of moving
+  // stopLossIndex to entry spot. Entry-spot SL is too tight — normal Nifty intraday
+  // ATR (~20-30pt/min) triggers it immediately, causing most trades to stop at -0.5%.
+  // Setting maxPremiumLossPct=0 means rule 0 fires when premium drops below entry price,
+  // which is the correct "don't let a winner become a loser" invariant.
+  trade.maxPremiumLossPct = 0;
   trade.breakevenShieldActive = true;
   return newSL;
 }

@@ -5,7 +5,9 @@
 import { bsmPrice, bsmDelta } from '../utils/math.js';
 import { getNextWeeklyExpiry, DAY_MAP } from '../utils/date-utils.js';
 import { evaluateExit, applyBreakevenShield } from '../execution/exit-rules.js';
-import { createLogger } from '../utils/logger.js';
+import { createLogger, setLogSilent } from '../utils/logger.js';
+import { TrendRider } from '../strategies/trend-rider.js';
+import VolumeProfile from './volume-profile.js';
 import defaultConfig from '../../config/default.json' with { type: 'json' };
 import { readFileSync, existsSync } from 'fs';
 import path from 'path';
@@ -13,7 +15,9 @@ import path from 'path';
 const log = createLogger('Backtest');
 const LOT_SIZE = Number(process.env.NIFTY_LOT_SIZE || defaultConfig.instrument.lotSize);
 const RISK_FREE = 0.065;
-const WARMUP = 60;
+
+// Module-level cache so repeated walk-forward window calls don't re-read disk
+const _candleCache = new Map();
 
 export class BacktestEngine {
   constructor(kite, StrategyClass) {
@@ -51,8 +55,7 @@ export class BacktestEngine {
     const trades = [];
     let openTrade = null, pendingOrder = null, lastDate = null, dailyTrades = 0, dailyDirection = null;
 
-    const volumeProfileModule = await import('./volume-profile.js');
-    const volumeProfile = new volumeProfileModule.default(0.5);
+    const volumeProfile = new VolumeProfile(0.5);
 
     const mockMarketData = { data: { niftySpot: 0, indiaVIX: 15, historicalCandles: [], volumeProfile } };
     const mockOptionsChain = {
@@ -70,7 +73,7 @@ export class BacktestEngine {
       }
     };
 
-    const strategy = new this.StrategyClass(mockOptionsChain, mockMarketData);
+    const strategy = new this.StrategyClass(mockOptionsChain, mockMarketData, p.customConfig);
     strategy.capital = capital; strategy.setCapital(capital); strategy.backtestMode = true;
 
     for (let i = 0; i < candles.length; i++) {
@@ -185,8 +188,160 @@ export class BacktestEngine {
   _buildEquityCurve(trades, capital) { let cum = 0; return trades.map(t => ({ date: t.exitDate, equity: +(capital + (cum += t.pnl)).toFixed(0) })); }
   async _fetchCandles(interval, from, to) {
     const dataBankPath = path.resolve(`data_bank/historical/nifty_${interval}.json`);
-    if (existsSync(dataBankPath)) return JSON.parse(readFileSync(dataBankPath, 'utf8')).candles.map(c => ({ ...c, date: new Date(c.date) }));
-    return [];
+    if (!existsSync(dataBankPath)) return [];
+    if (!_candleCache.has(interval)) {
+      log.info(`Loading ${interval} candles from disk (cached for walk-forward)...`);
+      _candleCache.set(interval, JSON.parse(readFileSync(dataBankPath, 'utf8')).candles);
+    }
+    const raw = _candleCache.get(interval);
+    const fromMs = from ? new Date(from).getTime() : 0;
+    const toMs   = to   ? new Date(to + 'T23:59:59Z').getTime() : Infinity;
+    return raw
+      .filter(c => { const t = new Date(c.date).getTime(); return t >= fromMs && t <= toMs; })
+      .map(c => ({ ...c, date: new Date(c.date) }));
+  }
+
+  /**
+   * Backtest the TrendRider on daily candles.
+   * Returns trades + metrics in the same shape as run() for easy comparison.
+   */
+  async runTrendRider(p = {}) {
+    const { fromDate = '2015-01-01', toDate = new Date().toISOString().split('T')[0], capital = 100000 } = p;
+    const niftyPath = path.resolve('data_bank/historical/nifty_day.json');
+    const vixPath   = path.resolve('data_bank/historical/vix_day.json');
+    if (!existsSync(niftyPath)) throw new Error('nifty_day.json missing');
+
+    const allNifty = JSON.parse(readFileSync(niftyPath, 'utf8')).candles.map(c => ({ ...c, date: new Date(c.date) }));
+    const vixMap   = new Map();
+    if (existsSync(vixPath)) {
+      JSON.parse(readFileSync(vixPath, 'utf8')).candles.forEach(c => {
+        vixMap.set(this._dateStr(c.date), c.close);
+      });
+    }
+
+    const fromMs = new Date(fromDate).getTime();
+    const toMs   = new Date(toDate + 'T23:59:59Z').getTime();
+    const candles = allNifty.filter(c => { const t = c.date.getTime(); return t >= fromMs && t <= toMs; });
+
+    log.info(`TrendRider Backtest: ${fromDate} → ${toDate} | ${candles.length} daily bars`);
+
+    const rider  = new TrendRider();
+    const trades = [];
+    const WARMUP = 60;
+
+    for (let i = WARMUP; i < candles.length; i++) {
+      const window = candles.slice(0, i + 1);
+      const today  = candles[i].date;
+      const vix    = vixMap.get(this._dateStr(today)) || 15;
+
+      const result = rider.evaluate(window, vix, capital, today);
+
+      if (result.action === 'EXIT') {
+        trades.push(result.trade);
+      }
+    }
+
+    // Close any open trade at end of data
+    if (rider.getOpenTrade()) {
+      const t = rider.getOpenTrade();
+      const lastBar = candles[candles.length - 1];
+      const daysLeft = Math.max(0, Math.round((new Date(t.expiry) - lastBar.date) / 864e5));
+      const T = Math.max(daysLeft, 0.5) / 365;
+      const iv = (t.vixAtEntry || 15) / 100;
+      const exitPrem = bsmPrice(t.optionType, lastBar.close, t.strike, T, RISK_FREE, iv) || t.entryPrice * 0.7;
+      trades.push({
+        ...t,
+        exitPrice: +(exitPrem * 0.995).toFixed(2),
+        exitReason: 'END_OF_DATA',
+        pnl: +((exitPrem * 0.995 - t.entryPrice) * t.quantity - 120).toFixed(0),
+        pnlPct: +(((exitPrem - t.entryPrice) / t.entryPrice) * 100).toFixed(1),
+      });
+    }
+
+    const metrics = this._computeMetrics(trades, capital);
+    log.info(`TrendRider Done: ${trades.length} trades | PnL: ₹${metrics.totalPnl} | WR: ${metrics.winRate}% | PF: ${metrics.profitFactor}`);
+    return { trades, metrics, equityCurve: this._buildEquityCurve(trades, capital), params: p };
+  }
+
+  /**
+   * Walk-Forward Optimization — rolls a 6-month in-sample / 1-month OOS window
+   * across the full date range. Requires ≥7 months of data to produce 1 window.
+   *
+   * Returns per-window OOS results + aggregate metrics across all windows.
+   * Use this instead of run() once ≥12 months of data is available.
+   */
+  async runWalkForward(p = {}) {
+    const {
+      interval       = 'minute',
+      capital        = 100000,
+      weeklyExpiry   = 'Thursday',
+      trainMonths    = 6,
+      testMonths     = 1,
+    } = p;
+
+    const allCandles = await this._fetchCandles(interval);
+    if (!allCandles.length) throw new Error('No candles for walk-forward');
+
+    const earliest = this._dateStr(allCandles[0].date);
+    const latest   = this._dateStr(allCandles[allCandles.length - 1].date);
+    log.info(`Walk-Forward: ${earliest} → ${latest} | Train ${trainMonths}m / Test ${testMonths}m`);
+    setLogSilent(true); // suppress per-bar noise during batch windows
+
+    const addMonths = (dateStr, n) => {
+      const d = new Date(dateStr);
+      d.setUTCMonth(d.getUTCMonth() + n);
+      return d.toISOString().split('T')[0];
+    };
+
+    const windows = [];
+    let trainStart = earliest;
+
+    while (true) {
+      const trainEnd = addMonths(trainStart, trainMonths);
+      const testEnd  = addMonths(trainEnd,  testMonths);
+      if (testEnd > latest) break;
+
+      log.info(`Window: IS ${trainStart}→${trainEnd} | OOS ${trainEnd}→${testEnd}`);
+
+      // IS pass (parameter stability check — currently just runs and records metrics)
+      const isResult  = await this.run({ fromDate: trainStart, toDate: trainEnd, interval, capital, weeklyExpiry });
+      // OOS pass (honest audit)
+      const oosResult = await this.run({ fromDate: trainEnd,   toDate: testEnd,  interval, capital, weeklyExpiry });
+
+      windows.push({
+        trainStart, trainEnd, testEnd,
+        is:  { metrics: isResult.metrics,  trades: isResult.trades.length },
+        oos: { metrics: oosResult.metrics, trades: oosResult.trades.length },
+        sharpeDrop: this._sharpeDrop(isResult.metrics, oosResult.metrics),
+      });
+
+      // Roll forward by testMonths
+      trainStart = addMonths(trainStart, testMonths);
+    }
+
+    setLogSilent(false); // restore console logging
+
+    if (!windows.length) {
+      log.warn(`Walk-Forward: not enough data. Need ${trainMonths + testMonths} months, have ~${Math.round((new Date(latest) - new Date(earliest)) / (30 * 864e5))} months.`);
+      return { windows: [], aggregate: null, dataGap: true };
+    }
+
+    const allOosTrades  = windows.flatMap(w => w.oos.trades);
+    const avgOosWR      = windows.reduce((s, w) => s + (w.oos.metrics.winRate || 0), 0) / windows.length;
+    const avgOosPF      = windows.reduce((s, w) => s + (w.oos.metrics.profitFactor || 0), 0) / windows.length;
+    const overfitFlag   = windows.some(w => w.sharpeDrop > 50);
+
+    setLogSilent(false);
+    log.info(`Walk-Forward Done: ${windows.length} windows | Avg OOS WR ${avgOosWR.toFixed(1)}% | Avg OOS PF ${avgOosPF.toFixed(2)} | Overfit: ${overfitFlag}`);
+    return { windows, aggregate: { avgOosWR, avgOosPF, overfitFlag, totalOosTrades: allOosTrades }, dataGap: false };
+  }
+
+  // Proxy for Sharpe: compares returnPct / maxDrawdownPct (calmar ratio drop)
+  _sharpeDrop(isM, oosM) {
+    const isCalmar  = isM.maxDrawdownPct  > 0 ? isM.returnPct  / isM.maxDrawdownPct  : 0;
+    const oosCalmar = oosM.maxDrawdownPct > 0 ? oosM.returnPct / oosM.maxDrawdownPct : 0;
+    if (isCalmar <= 0) return 0;
+    return +((1 - oosCalmar / isCalmar) * 100).toFixed(1); // % drop
   }
 }
 export default BacktestEngine;

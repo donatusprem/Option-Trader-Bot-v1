@@ -69,7 +69,13 @@
         "period": 14
       },
       "vwap": {
-        "enabled": true
+        "enabled": true,
+        "sdMultipliers": [1, 2, 3]
+      },
+      "smc": {
+        "swingLength": 3,
+        "fvgMinSize": 5,
+        "atrPeriod": 14
       },
       "supertrend": {
         "period": 10,
@@ -82,7 +88,7 @@
     }
   },
   "verticalSpread": {
-    "enabled": true,
+    "enabled": false,
     "description": "Institutional Vertical Spreads — Fixed-risk Bull Call / Bear Put",
     "entryRules": {
       "minConfluence": 3,

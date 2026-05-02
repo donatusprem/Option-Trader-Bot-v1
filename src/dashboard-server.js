@@ -6,7 +6,7 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import { createLogger } from './utils/logger.js';
+import { createLogger, logEvents } from './utils/logger.js';
 import { BacktestEngine } from './analytics/backtest.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
@@ -248,6 +248,12 @@ export function startDashboard(system) {
   });
 
   log.info(`🔌 WebSocket: ws://localhost:${WS_PORT}`);
+
+  // Broadcast system logs to dashboard
+  const handleLog = (data) => {
+    system._broadcastDashboard('log', data);
+  };
+  logEvents.on('log', handleLog);
 
   return {
     broadcast(message) {

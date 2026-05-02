@@ -36,6 +36,19 @@ export class VolumeProfileEngine {
     this._calculateLevels();
   }
 
+  /**
+   * Volume-weighted update from a full candle. Uses typical price (H+L+C)/3.
+   * Skips zero-volume bars — running on volumeless data (spot NIFTY) makes
+   * the profile degenerate to a TWAP histogram.
+   */
+  addCandle(candle) {
+    if (!candle) return;
+    const vol = candle.volume;
+    if (!vol || vol <= 0) return;
+    const tp = (candle.high + candle.low + candle.close) / 3;
+    this.update(tp, vol);
+  }
+
   _calculateLevels() {
     if (this.profile.size === 0) return;
 
@@ -81,13 +94,13 @@ export class VolumeProfileEngine {
     this.vaHigh = sortedPrices[highIdx];
   }
 
-  getLevels() {
+  getLevels(currentPrice) {
     return {
       poc: this.poc,
       vaHigh: this.vaHigh,
       vaLow: this.vaLow,
       totalVolume: this.totalVolume,
-      sentiment: this._getSentiment()
+      sentiment: this._getSentiment(currentPrice),
     };
   }
 

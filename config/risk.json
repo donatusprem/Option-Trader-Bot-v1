@@ -22,7 +22,7 @@
     "maxConsecutiveLosses": 3,
     "cooldownMinutes": 60,
     "vixHaltThreshold": 30,
-    "vixSpikeExitPct": 3
+    "vixSpikeExitPct": 10
   },
   "positionLimits": {
     "maxConcurrentPositions": 1,

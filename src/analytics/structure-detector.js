@@ -197,7 +197,8 @@ function findFVGs(candles, maxAge = 30) {
   if (!candles || candles.length < 3) return out;
   const lastIdx = candles.length - 1;
 
-  for (let i = 2; i < candles.length; i++) {
+  const start = Math.max(2, candles.length - maxAge - 2);
+  for (let i = start; i < candles.length; i++) {
     const c1 = candles[i - 2], c3 = candles[i];
     const age = lastIdx - i;
     if (age > maxAge) continue;
@@ -233,7 +234,8 @@ function findOrderBlocks(candles, maxAge = 50) {
   const atr = TechnicalIndicators.ATR(highs, lows, closes, 14);
   if (!atr || atr <= 0) return out;
 
-  for (let i = 5; i < candles.length - 3; i++) {
+  const start = Math.max(5, candles.length - maxAge - 5);
+  for (let i = start; i < candles.length - 3; i++) {
     const ob = candles[i - 1];          // candidate OB candle
     const move = candles.slice(i, i + 3); // next 3-candle move
     const moveRange = Math.abs(move[2].close - move[0].open);

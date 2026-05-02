@@ -27,7 +27,8 @@ export function resampleTo(candles1m, factorMinutes) {
 
   for (const c of candles1m) {
     const d = c.date instanceof Date ? c.date : new Date(c.date);
-    const minutes = d.getHours() * 60 + d.getMinutes();
+    // Use UTC methods because the historical dataset encodes IST times as UTC (e.g. 09:15:00Z)
+    const minutes = d.getUTCHours() * 60 + d.getUTCMinutes();
     const offsetFromOpen = minutes - MARKET_OPEN_MIN;
 
     // Skip pre-market bars; they don't fit the session-aligned grid

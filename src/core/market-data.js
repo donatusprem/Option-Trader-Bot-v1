@@ -21,6 +21,7 @@ export class MarketDataEngine extends EventEmitter {
       niftyToken: config.instrument.indexToken,
       indiaVIX: null,
       // Nifty Futures data for Bias Engine
+      niftyFuturesToken: null,
       niftyFutures: null,        // { ltp, oi, prevClose, prevOI }
       futuresBasis: null,        // futures LTP - spot LTP
       futuresOIBuildup: null,    // LONG_BUILDUP | SHORT_BUILDUP | SHORT_COVERING | LONG_UNWINDING
@@ -85,6 +86,15 @@ export class MarketDataEngine extends EventEmitter {
       } else if (tick.instrument_token === config.instrument.vixToken) {
         this.data.indiaVIX = tick.last_price;
         this.emit('vix-update', { vix: this.data.indiaVIX });
+      } else if (this.data.niftyFuturesToken && tick.instrument_token === this.data.niftyFuturesToken) {
+        if (this.data.niftyFutures) {
+          this.data.niftyFutures.ltp = tick.last_price;
+          this.data.niftyFutures.volume = tick.volume_traded;
+        }
+        if (this.data.currentMinuteCandle) {
+          // Use futures volume as proxy for index volume
+          this.data.currentMinuteCandle.volume = tick.volume_traded || this.data.currentMinuteCandle.volume;
+        }
       } else {
         // Option tick or unknown
         this.data.optionsQuotes.set(tick.instrument_token, {
@@ -207,6 +217,14 @@ export class MarketDataEngine extends EventEmitter {
       const result = await this.kite.getQuotes([futSymbol]);
       const futData = result[futSymbol];
       if (futData) {
+        // Sub to futures token if we haven't already to get real-time proxy volume
+        if (!this.data.niftyFuturesToken && futData.instrument_token) {
+          this.data.niftyFuturesToken = futData.instrument_token;
+          if (this.ticker) {
+            this.ticker.subscribe([this.data.niftyFuturesToken]);
+          }
+        }
+
         const prevFutures = this.data.niftyFutures;
         this.data.niftyFutures = {
           symbol: futSymbol,

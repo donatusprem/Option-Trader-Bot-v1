@@ -3,8 +3,7 @@
  * Works both embedded in index.html (single-page) and as standalone backtest.html.
  */
 
-// Use API_URL from app.js when embedded; fall back to own constant when standalone
-const BT_API = (typeof API_URL !== 'undefined') ? API_URL : `http://${location.hostname}:3000/api`;
+const BT_API = `http://${location.hostname}:${location.port}/api`;
 
 // When standalone (backtest.html): run the clock and set default toDate ourselves
 if (typeof connect === 'undefined') {

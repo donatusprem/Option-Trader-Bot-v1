@@ -24,32 +24,48 @@ import SetupDetector from '../analytics/setup-detector.js';
 import RegimeDetector from '../analytics/regime-detector.js';
 import { buildTimeframeView } from '../analytics/timeframe.js';
 import { getDTE } from '../utils/date-utils.js';
+import { VWAPEngine } from '../indicators/vwap.js';
+import { SMCEngine } from '../indicators/smc.js';
+import { ContextEngine } from '../analytics/context-engine.js';
+import { ConfluenceDetector } from '../analytics/confluence-detector.js';
+import { SetupDetectorV3 } from '../analytics/setup-detector-v3.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
 import defaultConfig from '../../config/default.json' with { type: 'json' };
 
 // Regime gate: directional buying only fires in trending/breakout regimes.
 // RANGEBOUND, HIGH_VOLATILE, UNKNOWN → skip (chop kills directional scalps).
-const TRENDING_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN']);
+// BREAKOUT included: direction-agnostic — the structural setup decides CE/PE.
+const TRENDING_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
 
 const log = createLogger('DirectionalStrategy');
 const cfg = strategyConfig.directional;
 const risk = riskConfig;
 
 export class DirectionalStrategy {
-  constructor(optionsChain, marketData) {
+  constructor(optionsChain, marketData, customConfig = null) {
     this.optionsChain = optionsChain;
     this.marketData = marketData;
     this.lastSignal = null;
     this.tradeHistory = [];
     this.capital = Number(process.env.PAPER_CAPITAL || 12000);
     this.lotSize = Number(process.env.NIFTY_LOT_SIZE || defaultConfig.instrument.lotSize);
+    this.cfg = customConfig || cfg;
 
     this.preMarket = new PreMarketEngine();
     this.structureDetector = new StructureDetector();
     this.setupDetector = new SetupDetector();
     this.regimeDetector = new RegimeDetector();
     this.volumeProfile = marketData.volumeProfile;
+    
+    // New LTF Engines
+    const smcConfig = this.cfg.indicators?.smc || { swingLength: 1, fvgMinSize: 5, atrPeriod: 14 };
+    this.smcEngine = new SMCEngine(smcConfig);
+
+    // Confluence Engine v3
+    this.contextEngine = new ContextEngine();
+    this.confluenceDetector = new ConfluenceDetector();
+    this.setupDetectorV3 = new SetupDetectorV3();
   }
 
   /**
@@ -69,14 +85,20 @@ export class DirectionalStrategy {
 
     const referenceTs = this.marketData.data.timestamp || null;
 
-    // ─── REGIME GATE ─────────────────────────────────────────────────────
-    // Directional buying only fires when the broader market is trending or
-    // breaking out. RANGEBOUND/HIGH_VOLATILE chop is the #1 source of whipsaw
-    // losses for momentum scalps. Regime is computed internally so this gate
-    // works in both backtest (where the orchestrator's regime is not passed)
-    // and live (where it is).
+    // ─── RUN LTF (1m) INDICATORS ─────────────────────────────────────────
+    const vwapState = VWAPEngine.calculate(candles);
+    const smcState = this.smcEngine.update(candles);
+    // Stash latest SMC structure on shared marketData so the lifecycle
+    // manager's Q-agent can compute smcDistPct without recomputing SMC.
+    if (this.marketData?.data) this.marketData.data.smc = smcState;
+
+    // ─── REGIME GATE ─────────────────────────────────────────────────────────
+    // v4.3: Reuse the orchestrator's regime when available (avoids double detection
+    // and ensures regime consistency). Fallback to internal detection for backtest.
     const pcr = regime?.pcr || this.optionsChain.getPCR?.() || 1.0;
-    const regimeView = this.regimeDetector.detect(candles, vix, pcr);
+    const regimeView = regime?.regime
+      ? regime
+      : this.regimeDetector.detect(candles, vix, pcr);
     if (!TRENDING_REGIMES.has(regimeView.regime)) {
       this.lastSignal = {
         direction: 'NEUTRAL',
@@ -118,7 +140,7 @@ export class DirectionalStrategy {
     // ─── STEP 3: Setup composition (HTF + MTF zone + LTF trigger) ────────
     // The setup detector enforces the HTF / MTF / LTF gates internally and
     // accumulates rejection counts so we can diagnose the funnel.
-    const setup = this.setupDetector.detect({ view, structure, preMarket: preMarketCtx });
+    const setup = this.setupDetector.detect({ view, structure, preMarket: preMarketCtx, vwap: vwapState, smc: smcState });
 
     if (!setup || !setup.setup) {
       this.lastSignal = {
@@ -155,12 +177,12 @@ export class DirectionalStrategy {
       const dte = getDTE(expiry, referenceTs);
       isExpiryDay = dte < 1;
 
-      if (isExpiryDay && cfg.entryRules.avoidExpiryDay) {
+      if (isExpiryDay && this.cfg.entryRules.avoidExpiryDay) {
         log.info(`Expiry day — skipping (avoidExpiryDay=true)`);
         return null;
       }
 
-      const minDte = isExpiryDay ? 0.25 : Math.max(cfg.strikeSelection.preferredDTE?.min ?? 0, 0.5);
+      const minDte = isExpiryDay ? 0.25 : Math.max(this.cfg.strikeSelection.preferredDTE?.min ?? 0, 0.5);
       if (dte < minDte) {
         log.info(`DTE too low: ${dte.toFixed(1)} < ${minDte}`);
         return null;
@@ -169,7 +191,7 @@ export class DirectionalStrategy {
 
     const strikeParams = this._strikeParams(this.capital, isExpiryDay);
     let selectedStrike = this.optionsChain.selectStrike(optionType, {
-      ...cfg.strikeSelection, ...strikeParams,
+      ...this.cfg.strikeSelection, ...strikeParams,
     });
     let sizing = selectedStrike
       ? this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta)
@@ -187,7 +209,7 @@ export class DirectionalStrategy {
         { mode: 'ITM', otmOffset: 1 },
       ]) {
         const candidate = this.optionsChain.selectStrike(optionType, {
-          ...cfg.strikeSelection, ...params,
+          ...this.cfg.strikeSelection, ...params,
         });
         if (!candidate || Math.abs(candidate.delta) < MIN_DELTA) continue;
         const candidateSizing = this._calculatePositionSize(candidate.price, setup.stopLoss, spot, candidate.delta);
@@ -231,7 +253,7 @@ export class DirectionalStrategy {
     // Target premium: read from config so it stays in sync with exit-rules.
     // For 1-lot accounts the trail is the primary exit; this is the hard ceiling
     // on explosive moves that gap past the trail activation level.
-    const targetMultiple = 1 + (cfg.exitRules.targetProfitPct / 100);
+    const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
 
     const lots = sizing.lots;
@@ -255,9 +277,9 @@ export class DirectionalStrategy {
       stopLossIndex: setup.stopLoss,
       target: premiumTarget,           // premium target (entry × 1.8) — display
       targetIndex: setup.target,       // diagnostic only — NOT the exit trigger
-      trailingStop: cfg.exitRules.trailingStopPct,
-      trailingActivationPct: cfg.exitRules.trailingActivationPct,
-      maxPremiumLossPct: cfg.exitRules.maxPremiumLossPct ?? 20,
+      trailingStop: this.cfg.exitRules.trailingStopPct,
+      trailingActivationPct: this.cfg.exitRules.trailingActivationPct,
+      maxPremiumLossPct: this.cfg.exitRules.maxPremiumLossPct ?? 20,
 
       iv: selectedStrike.iv,
       delta: selectedStrike.delta,
@@ -272,7 +294,7 @@ export class DirectionalStrategy {
         confirmations: 3,
         setup: setup.setup,
         setupReason: setup.reason,
-        reason: `${setup.setup} ${setup.direction} | HTF=${htf.bias} | trigger=${ltf.trigger.type}`,
+        reason: `${setup.setup} ${setup.direction} | HTF=${htf.bias} | trigger=${ltf.trigger.type} | VWAP_OK`,
       },
 
       bias: htf.bias,
@@ -282,6 +304,8 @@ export class DirectionalStrategy {
       htf,
       mtf: { zonesAvailable: setup.diagnostics?.mtf?.zonesAvailable, hitZone: setup.diagnostics?.mtf?.hitZoneType, hitSweep: setup.diagnostics?.mtf?.hitSweepType },
       ltfTrigger: ltf.trigger.type,
+      vwap: vwapState,
+      smc: smcState,
 
       spot,
       vix,
@@ -300,6 +324,8 @@ export class DirectionalStrategy {
       reason: trade.signal.reason,
       setup,
       structure,
+      vwap: vwapState,
+      smc: smcState,
     };
 
     log.info(`🎯 TRADE:`, {
@@ -310,7 +336,7 @@ export class DirectionalStrategy {
       lots,
       cost: `₹${trade.totalCost.toFixed(0)}`,
       SL: `₹${premiumSL} (Index ${setup.stopLoss.toFixed(0)})`,
-      target: `₹${premiumTarget} (+${cfg.exitRules.targetProfitPct}% prem | IndexRef ${setup.target.toFixed(0)})`,
+      target: `₹${premiumTarget} (+${this.cfg.exitRules.targetProfitPct}% prem | IndexRef ${setup.target.toFixed(0)})`,
       strikeMode: strikeParams.mode + (strikeParams.otmOffset ? strikeParams.otmOffset : ''),
       risk: `${sizing.capitalRiskPct.toFixed(2)}%`,
       trigger: ltf.trigger.type,
@@ -371,6 +397,153 @@ export class DirectionalStrategy {
     if (capital >= 35000) return { mode: 'ATM', otmOffset: 0 };
     if (capital >= 20000) return { mode: 'OTM', otmOffset: 1 };
     return { mode: 'OTM', otmOffset: 2 };
+  }
+
+  /**
+   * Performance-optimized evaluation for backtesting.
+   * Skips expensive resampling and indicator recalculation by taking pre-computed state.
+   */
+  async evaluateIncremental({ view, vwap, smc, vix, fii, avwap }) {
+    const spot = view.m1[view.m1.length - 1].close;
+    if (!spot) return null;
+
+    const referenceTs = view.m1[view.m1.length - 1].date;
+
+    // 1. Structure Analysis (Still needs arrays for pivots, but incremental view is smaller)
+    const structure = this.structureDetector.analyzeMultiTF(view);
+    const { htf, ltf } = structure;
+
+    // 2. Setup Composition
+    // We pass the pre-computed vwap and smc states directly
+    const setup = this.setupDetector.detect({
+      view,
+      structure,
+      preMarket: { fii_sentiment: fii?.sentiment },
+      vwap,
+      smc,
+      avwap,
+    });
+
+    if (!setup || !setup.setup) return null;
+
+    // 3. Strike & Position Sizing
+    const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
+    const expiry = this.optionsChain.currentExpiry;
+    const isExpiryDay = expiry && getDTE(expiry, referenceTs) < 1;
+    
+    const strikeParams = this._strikeParams(this.capital, isExpiryDay);
+    const selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection, ...strikeParams,
+    });
+
+    if (!selectedStrike) return null;
+
+    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
+    if (!sizing || sizing.lots <= 0) return null;
+
+    // 4. Return trade object (similar to evaluate)
+    const slIndexPts = Math.abs(spot - setup.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
+
+    return {
+      action: 'BUY',
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize: this.lotSize,
+      lots: sizing.lots,
+      quantity: sizing.lots * this.lotSize,
+      stopLoss: premiumSL,
+      stopLossIndex: setup.stopLoss,
+      target: premiumTarget,
+      targetIndex: setup.target,
+      expiry,
+      highWaterMark: selectedStrike.price,
+      timestamp: referenceTs.toISOString(),
+      setup: setup.setup,
+      direction: setup.direction
+    };
+  }
+
+  /**
+   * Performance-optimized evaluation for v3 Confluence Engine.
+   */
+  async evaluateConfluence({ view, vix, fii, futBar }) {
+    const spot = view.m1[view.m1.length - 1].close;
+    if (!spot) return null;
+
+    const referenceTs = view.m1[view.m1.length - 1].date;
+
+    // 1. Update Context (AVWAP, VP, etc)
+    const snapshot = this.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: vix });
+
+    // 2. Structure Analysis
+    const structure = this.structureDetector.analyzeMultiTF(view);
+
+    // 3. Detect Confluence Zones
+    const zones = this.confluenceDetector.detect(snapshot, structure);
+
+    // 4. Setup Composition
+    const setup = this.setupDetectorV3.detect({
+      view,
+      zones,
+      structure
+    });
+
+    if (!setup || !setup.setup) return null;
+
+    // 5. Strike & Position Sizing
+    const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
+    const expiry = this.optionsChain.currentExpiry;
+    const isExpiryDay = expiry && getDTE(expiry, referenceTs) < 1;
+    
+    const strikeParams = this._strikeParams(this.capital, isExpiryDay);
+    const selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection, ...strikeParams,
+    });
+
+    if (!selectedStrike) return null;
+
+    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
+    if (!sizing || sizing.lots <= 0) return null;
+
+    const slIndexPts = Math.abs(spot - setup.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
+
+    return {
+      action: 'BUY',
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize: this.lotSize,
+      lots: sizing.lots,
+      quantity: sizing.lots * this.lotSize,
+      stopLoss: premiumSL,
+      stopLossIndex: setup.stopLoss,
+      target: premiumTarget,
+      targetIndex: setup.target,
+      expiry,
+      highWaterMark: selectedStrike.price,
+      timestamp: referenceTs.toISOString(),
+      setup: setup.setup,
+      direction: setup.direction
+    };
   }
 
   recordTrade(trade) { this.tradeHistory.push(trade); }

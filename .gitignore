@@ -13,3 +13,4 @@ data/.kite-token
 tailscale-state/
 tests/backtest-data.json
 .sessions/
+data_bank/historical/

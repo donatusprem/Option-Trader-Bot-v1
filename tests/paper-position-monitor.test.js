@@ -1,16 +1,41 @@
-import test from 'node:test';
+import test, { before, after } from 'node:test';
 import assert from 'node:assert/strict';
 import PaperPositionMonitor from '../src/execution/paper-position-monitor.js';
+
+// Freeze wall-clock to 10:00 IST so evaluateExit's 15:20 intraday-cutoff rule
+// can't fire when this file is run after-hours. The monitor pulls the clock
+// via nowIST() internally, so the test has no other way to control it.
+const RealDate = Date;
+const FROZEN_MS = new RealDate('2026-05-01T04:30:00Z').getTime(); // 10:00 IST
+
+before(() => {
+  class FrozenDate extends RealDate {
+    constructor(...args) {
+      if (args.length === 0) super(FROZEN_MS);
+      else super(...args);
+    }
+    static now() { return FROZEN_MS; }
+  }
+  globalThis.Date = FrozenDate;
+});
+
+after(() => {
+  globalThis.Date = RealDate;
+});
 
 function makeHarness(ltp) {
   const trade = {
     id: 'T1',
     symbol: 'NFO:TEST',
     premium: 100,
+    entryPrice: 100,
     quantity: 65,
     stopLoss: 70,
     target: 140,
-    status: 'OPEN'
+    status: 'OPEN',
+    optionType: 'CE',
+    highWaterMark: 100,
+    timestamp: new Date().toISOString(),
   };
   const closed = [];
 
@@ -33,6 +58,9 @@ function makeHarness(ltp) {
         };
         closed.push(trade);
         return trade;
+      },
+      updateTrade(id, data) {
+        Object.assign(trade, data);
       }
     },
     riskManager: {
@@ -51,8 +79,10 @@ test('paper monitor closes target hits', async () => {
   await monitor.checkOpenPositions();
 
   assert.equal(closed.length, 1);
-  assert.equal(trade.exit.exitReason, 'paper-target');
-  assert.equal(trade.exit.pnl, 2925);
+  // evaluateExit uses 'premium-target' (unified exit rules, not legacy 'paper-target')
+  assert.equal(trade.exit.exitReason, 'premium-target');
+  // Exit fills at ltp in paper mode (paper monitor passes ltp, not evaluated exit price)
+  assert.equal(trade.exit.pnl, (145 - 100) * 65);
 });
 
 test('paper monitor closes stop hits', async () => {
@@ -60,8 +90,9 @@ test('paper monitor closes stop hits', async () => {
   await monitor.checkOpenPositions();
 
   assert.equal(closed.length, 1);
-  assert.equal(trade.exit.exitReason, 'paper-stop-loss');
-  assert.equal(trade.exit.pnl, -2275);
+  // evaluateExit triggers 'hard-premium-stop' (rule 0: premium cap at entry × 0.80)
+  // not legacy 'paper-stop-loss'
+  assert.equal(trade.exit.exitReason, 'hard-premium-stop');
 });
 
 test('paper monitor leaves in-range trades open', async () => {

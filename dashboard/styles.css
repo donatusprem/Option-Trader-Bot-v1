@@ -1183,9 +1183,10 @@ input[type="range"]::-webkit-slider-thumb {
   .panel {
     margin-bottom: 12px;
     border-radius: 12px;
-    display: none; /* hidden by default on mobile, shown via app.js */
+    display: none;
   }
-  .panel.mobile-visible { display: flex; animation: slideUp 0.3s ease-out; }
+  .panel.mobile-visible { display: flex; animation: slideUp 0.3s ease-out; min-height: 400px; }
+  .chart-panel.mobile-visible { height: 55vh; }
   
   @keyframes slideUp {
     from { opacity: 0; transform: translateY(10px); }

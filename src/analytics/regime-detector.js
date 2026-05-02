@@ -207,33 +207,6 @@ export class RegimeDetector {
     };
   }
 
-  /**
-   * Simplified trend strength (ADX-like) using directional movement.
-   * Returns 0-50 scale; >25 = trending, <20 = ranging.
-   */
-  _calcTrendStrength(closes, period = 14) {
-    if (closes.length < period * 2) return 0;
-
-    const recent = closes.slice(-period);
-    const prior = closes.slice(-period * 2, -period);
-
-    // Simple approach: absolute price change relative to average range
-    const recentChange = Math.abs(recent[recent.length - 1] - recent[0]);
-    const priorChange = Math.abs(prior[prior.length - 1] - prior[0]);
-
-    const avgPrice = (recent[recent.length - 1] + recent[0]) / 2;
-    const changePct = (recentChange / avgPrice) * 100;
-
-    // Consistency: count bars moving in same direction
-    let upBars = 0, downBars = 0;
-    for (let i = 1; i < recent.length; i++) {
-      if (recent[i] > recent[i - 1]) upBars++;
-      else downBars++;
-    }
-    const consistency = Math.abs(upBars - downBars) / period;
-
-    return Math.min(50, changePct * 10 * (0.5 + consistency));
-  }
 
   /** Get current regime adaptations for the strategy engine */
   getAdaptations() {

@@ -60,7 +60,12 @@ export class KiteClient {
   async _request(method, endpoint, body = null, params = {}) {
     const url = new URL(`${KITE_BASE}${endpoint}`);
     Object.entries(params).forEach(([k, v]) => {
-      if (v !== undefined && v !== null) url.searchParams.set(k, v);
+      if (v === undefined || v === null) return;
+      if (Array.isArray(v)) {
+        v.forEach(val => url.searchParams.append(k, val));
+      } else {
+        url.searchParams.set(k, v);
+      }
     });
 
     const headers = {
@@ -112,8 +117,8 @@ export class KiteClient {
   // ─── Market Data ───────────────────────────────────────────────────────────
 
   async getLTP(instruments) {
-    const i = instruments.join('&i=');
-    return this._request('GET', '/quote/ltp', null, { i: instruments[0] });
+    // Kite expects repeated 'i' params — pass each instrument individually
+    return this._request('GET', '/quote/ltp', null, { i: instruments });
   }
 
   async getQuotes(instruments) {
@@ -146,10 +151,13 @@ export class KiteClient {
     return data.data;
   }
 
-  async getHistoricalData(instrumentToken, interval, from, to) {
+  async getHistoricalData(instrumentToken, interval, from, to, oi = false, continuous = false) {
+    const params = { from, to };
+    if (oi) params.oi = 1;
+    if (continuous) params.continuous = 1;
     return this._request('GET',
       `/instruments/historical/${instrumentToken}/${interval}`,
-      null, { from, to }
+      null, params
     );
   }
 

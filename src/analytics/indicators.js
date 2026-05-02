@@ -20,10 +20,25 @@ export class TechnicalIndicators {
       return null;
     }
 
-    const closes = candles.map(c => c.close);
-    const highs = candles.map(c => c.high);
-    const lows = candles.map(c => c.low);
-    const volumes = candles.map(c => c.volume);
+    // Optimization: Only use the last 500 candles for indicator calculations.
+    // This prevents O(N^2) complexity as the backtest progresses.
+    // 500 candles = 500 mins = 8.3 hours, which covers a full trading day.
+    const lookback = 500;
+    const computeCandles = candles.length > lookback ? candles.slice(-lookback) : candles;
+
+    const n = computeCandles.length;
+    const closes = new Float64Array(n);
+    const highs = new Float64Array(n);
+    const lows = new Float64Array(n);
+    const volumes = new Float64Array(n);
+
+    for (let i = 0; i < n; i++) {
+      const c = computeCandles[i];
+      closes[i] = c.close;
+      highs[i] = c.high;
+      lows[i] = c.low;
+      volumes[i] = c.volume || 0;
+    }
 
     const result = {
       rsi: params.rsi ? this.RSI(closes, params.rsi.period) : null,
@@ -37,15 +52,15 @@ export class TechnicalIndicators {
       atr: params.atr ? this.ATR(highs, lows, closes, params.atr.period) : null,
       adx: params.adx ? this.ADX(highs, lows, closes, params.adx.period) : null,
       supertrend: params.supertrend ? this.Supertrend(highs, lows, closes, params.supertrend.period, params.supertrend.multiplier) : null,
-      vwap: params.vwap?.enabled ? this.VWAP(candles) : null,
-      candlePattern: this.CandlePattern(candles),
+      vwap: params.vwap?.enabled ? this.VWAP(computeCandles) : null,
+      candlePattern: this.CandlePattern(computeCandles),
       volumeAvg: this.SMA(volumes, 20),
       currentVolume: volumes[volumes.length - 1],
       currentClose: closes[closes.length - 1],
       previousClose: closes[closes.length - 2],
-      timestamp: candles[candles.length - 1].date,
-      smc: this.detectSMC(candles),
-      mtf: this.analyzeMTF(candles)
+      timestamp: computeCandles[computeCandles.length - 1].date,
+      smc: this.detectSMC(computeCandles),
+      mtf: this.analyzeMTF(computeCandles)
     };
 
     const rsis = params.rsi ? this.RSISeries(closes, params.rsi.period) : [];
@@ -365,22 +380,15 @@ export class TechnicalIndicators {
   static VWAP(candles) {
     if (!candles || candles.length === 0) return null;
 
-    // Identify today's date prefix (YYYY-MM-DD) from the last candle
-    // We use string manipulation to be timezone-independent (Kite dates are usually ISO-like)
     const lastCandle = candles[candles.length - 1];
-    const todayStr = (typeof lastCandle.date === 'string') 
-      ? lastCandle.date.substring(0, 10) 
-      : new Date(lastCandle.date).toISOString().substring(0, 10);
+    const lastDay = (lastCandle.date instanceof Date) ? lastCandle.date.getUTCDate() : new Date(lastCandle.date).getUTCDate();
 
     // Optimized: Scan backwards to find the start of the current day
-    // This is O(M) where M is today's candles, instead of O(N) filtering of all history
     let startIndex = candles.length - 1;
     while (startIndex >= 0) {
-      const cDate = (typeof candles[startIndex].date === 'string') 
-        ? candles[startIndex].date 
-        : new Date(candles[startIndex].date).toISOString();
-        
-      if (!cDate.startsWith(todayStr)) break;
+      const c = candles[startIndex];
+      const cDay = (c.date instanceof Date) ? c.date.getUTCDate() : new Date(c.date).getUTCDate();
+      if (cDay !== lastDay) break;
       startIndex--;
     }
     

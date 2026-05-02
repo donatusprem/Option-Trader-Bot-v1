@@ -3,8 +3,12 @@ import path from 'path';
 import { fileURLToPath } from 'url';
 import { existsSync, mkdirSync } from 'fs';
 
+import { EventEmitter } from 'events';
+
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const LOG_DIR = path.resolve(__dirname, '../../logs');
+
+export const logEvents = new EventEmitter();
 
 // Ensure log directory exists
 if (!existsSync(LOG_DIR)) {
@@ -47,17 +51,39 @@ const logger = winston.createLogger({
       level: 'info',
       maxsize: 5 * 1024 * 1024,
       maxFiles: 20
-    })
+    }),
+    // Custom transport for real-time dashboard events
+    new (class extends winston.Transport {
+      log(info, callback) {
+        setImmediate(() => {
+          logEvents.emit('log', {
+            timestamp: info.timestamp,
+            level: info.level,
+            module: info.module || 'System',
+            message: info.message
+          });
+        });
+        callback();
+      }
+    })()
   ]
 });
 
 /**
- * Create a child logger with a module tag
+ * Create a child logger with a module tag.
+ * Set LOG_SILENT=1 env var to suppress all console output (used during walk-forward).
  * @param {string} moduleName
  * @returns {winston.Logger}
  */
 export function createLogger(moduleName) {
   return logger.child({ module: moduleName });
+}
+
+/** Silence / restore console transport for batch runs like walk-forward */
+export function setLogSilent(silent) {
+  logger.transports.forEach(t => {
+    t.silent = silent;
+  });
 }
 
 export default logger;

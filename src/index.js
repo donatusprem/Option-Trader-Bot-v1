@@ -298,11 +298,11 @@ class TradingSystem {
       // v3.0 Rule: Adaptive Trade Limits (NAD Sniper)
       const todayTrades = this.tradeLogger.getTodayTrades();
       const isPaper = String(this.mode).toLowerCase().trim() === 'paper';
-      const isLimitReached = false; 
       const adaptiveLimit = regime.adaptations?.maxTradesPerDay || (riskConfig.positionLimits.maxTradesPerDay || 1);
       const maxTrades = isPaper ? 50 : adaptiveLimit; // Higher limit for paper, but still capped
+      const isLimitReached = todayTrades.length >= maxTrades;
       
-      if (isLimitReached && todayTrades.length >= maxTrades) {
+      if (isLimitReached) {
         log.debug(`Skipping: Adaptive limit reached (${todayTrades.length}/${maxTrades}) | Regime: ${regime.regime}`);
         return;
       }
@@ -612,7 +612,20 @@ class TradingSystem {
       regime: this.regimeDetector.getSummary(),
       analysis: this.tradeAnalyzer.getAnalysis(),
       indicatorWeights: this.tradeAnalyzer.getIndicatorWeights(),
-      tradeMemory: this.tradeAnalyzer.getTradeCount()
+      tradeMemory: this.tradeAnalyzer.getTradeCount(),
+      strategyName: 'NAD SMC v4',
+      systemHealth: {
+        kiteConnected: this.ticker?.connected ?? false,
+        evalIntervalMs: 5000,
+        engineRunning: this.running,
+        uptime: process.uptime(),
+      },
+      strategyConfig: {
+        strikeMode: 'ITM1 · Δ ~0.65',
+        slMode: 'Structural + ATR',
+        trailActivate: '+25% · trail 8%',
+        breakeven: '+5%',
+      },
     };
   }
 
