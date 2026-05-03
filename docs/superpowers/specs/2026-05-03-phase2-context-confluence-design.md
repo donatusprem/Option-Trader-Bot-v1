@@ -91,8 +91,8 @@ Static anchors (`session`, `pdh`, `pdl`, `or_high`, `or_low`) never count toward
 | `session` | First futures bar of the IST session (≥ 09:15) | New session day | Already wired in V5 (Phase 1). |
 | `pdh`, `pdl` | First bar of session, seeded from prior-day extremes (tracked internally) | New session day | Already wired in V5 (Phase 1). |
 | `or_high`, `or_low` | First bar at-or-after 09:30 IST, seeded from rolling 09:15-09:29 high/low computed from futures bars | New session day | New in Phase 2. |
-| `last_bos_bull`, `last_bos_bear` | When `structure.htf.lastBoS.timestamp` (or `mtf.lastBoS`) changes vs prior frame and direction matches | Replaced by next BoS of same direction; cleared on session roll | Pull diff — see §4.3. |
-| `last_sweep` | When `structure.mtf.sweeps.length` increases or the most-recent sweep timestamp advances | Replaced; cleared on session roll | Direction-tagged but registered as a single anchor (most recent wins). |
+| `last_bos_bull`, `last_bos_bear` | When `structure.htf.lastBoS` changes identity (`direction` + `level` tuple) vs prior frame and `direction` matches the anchor | Replaced by next BoS of same direction; cleared on session roll | BoS only flows from HTF (15m); MTF doesn't emit `lastBoS`. Pull diff by `(direction, level)` — see §4.3. `lastBoS` shape today: `{ direction, level, brokenAt }` — `brokenAt` is a candle-index that shifts as bars stream, so it's unusable as identity; `level` is stable. |
+| `last_sweep` | When `structure.mtf.sweeps` head changes identity (`type` + `sweptLevel` tuple) vs prior frame | Replaced; cleared on session roll | Direction-tagged but registered as a single anchor (most recent wins). Sweep shape today: `{ type, sweptLevel, closeBelow|closeAbove, formedAt }` — `formedAt` is a candle-index (same instability), so identity is `(type, sweptLevel)`. |
 | `vix_spike` | When current VIX exceeds rolling 60-bar mean by ≥ `vixSpikeStdevs` × stdev | Cleared on session roll OR when VIX falls back inside +1σ for 5 consecutive bars | Internal computation; ContextEngine consumes raw VIX scalar. |
 
 ### 4.3 `update(bar, ctx)` contract
@@ -107,9 +107,9 @@ contextEngine.update({
 
 ContextEngine does not consume spot candles — AVWAP/VP signals derive entirely from futures, and the consumer (setup-detector) uses spot for proximity checks against the snapshot's levels.
 
-**Diff algorithm (BoS):** maintain `_lastBosTs = { bull: null, bear: null }`. After each `update`, compare against `structure.htf.lastBoS` and `structure.mtf.lastBoS`. For each direction (BULL/BEAR), if any non-null lastBoS exists with timestamp > `_lastBosTs[dir]`, register/replace the anchor at that bar's price and update `_lastBosTs[dir]`.
+**Diff algorithm (BoS):** maintain `_lastBosId = { BULL: null, BEAR: null }` where each id is the string `"<level>"` (or null). After each `update`, read `structure.htf.lastBoS` (only HTF emits BoS — MTF does not). If non-null, compute `id = String(lastBoS.level)` and compare against `_lastBosId[lastBoS.direction]`. If different, register/replace `last_bos_bull` or `last_bos_bear` at the current futures bar and update the stored id. Note: `lastBoS.brokenAt` is a candle-array index that shifts as the rolling window slides, so it is unusable as identity — `level` is the only stable field.
 
-**Diff algorithm (sweep):** maintain `_lastSweepTs = null`. Inspect `structure.mtf.sweeps` (most recent first). If the head's timestamp > `_lastSweepTs`, register/replace `last_sweep` and update `_lastSweepTs`.
+**Diff algorithm (sweep):** maintain `_lastSweepId = null` as `"<type>:<sweptLevel>"`. Inspect `structure.mtf.sweeps[0]` (most recent — the array is appended chronologically). Compute `id = sweeps[0].type + ":" + sweeps[0].sweptLevel`. If different from stored id, register/replace `last_sweep` at the current futures bar. Same rationale: `formedAt` is a shifting index; `(type, sweptLevel)` is the stable identity.
 
 **VIX-spike:** maintain a circular buffer of length `vixWindowBars`. On each `update`, compute mean+stdev. If `vix > mean + vixSpikeStdevs * stdev` AND `vix_spike` anchor is not currently active, register it on the current futures bar. Clear when VIX returns to mean+1σ for 5 consecutive bars (debounce).
 
