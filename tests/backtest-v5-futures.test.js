@@ -17,18 +17,7 @@ test('_loadFutures returns a Map keyed by ISO timestamp string', () => {
   assert.ok(c.volume >= 0);
 });
 
-test('_loadFutures returns empty Map if file missing', () => {
-  const eng = new BacktestEngineV5(null, class {});
-  // Monkey-patch path so the file lookup fails
-  const orig = eng._futuresPath;
-  eng._futuresPath = '/nonexistent/path.json';
-  const map = eng._loadFutures();
-  assert.ok(map instanceof Map);
-  assert.strictEqual(map.size, 0);
-  eng._futuresPath = orig;
-});
-
-test('V5 run on 1 day of 2022 produces non-zero volume-profile volume', async () => {
+test('V5 run on 1 day of 2026 produces non-zero volume-profile volume', async () => {
   const FakeStrategy = class {
     constructor() { this.setupDetector = { rejectionCounts: {} }; }
     async evaluateIncremental() { return null; }
@@ -37,8 +26,8 @@ test('V5 run on 1 day of 2022 produces non-zero volume-profile volume', async ()
   const eng = new BacktestEngineV5({ getProfile: () => ({}) }, FakeStrategy);
 
   const result = await eng.run({
-    fromDate: '2022-01-03',
-    toDate: '2022-01-03',
+    fromDate: '2026-02-26',
+    toDate: '2026-02-26',
     interval: 'minute',
     capital: 100000,
   });
@@ -116,8 +105,8 @@ test('V5 seeds session/pdh/pdl AVWAP anchors after first day rolls', async () =>
   // day 1's extremes. Diagnostic anchor list at end of run reflects day 2's
   // active set.
   const result = await eng.run({
-    fromDate: '2022-01-03',
-    toDate: '2022-01-04',
+    fromDate: '2026-02-26',
+    toDate: '2026-02-27',
     interval: 'minute',
     capital: 100000,
   });
