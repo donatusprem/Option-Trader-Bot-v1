@@ -5,6 +5,48 @@
 
 ---
 
+## 2026-05-03 — Session 8: Phase 2 brainstorm — ContextEngine + ConfluenceDetector design spec
+
+**Session**: User confirmed Phase 1 done and asked to start Phase 2. Brainstormed five locked decisions and wrote the Phase 2 design spec. No code changes — spec only. Stopped before invoking `writing-plans` (out of token budget for this session).
+
+**Test suite**: 50/50 (no code changes).
+
+### Decisions locked (resolves parent spec §10 + new questions)
+
+| # | Question | Choice |
+|---|---|---|
+| 1 | Phase 2 scope | **Strict** — confluence replaces *setup composition* only; strike/SL-conversion/sizing/RR untouched. |
+| 2 | A/B mechanism | **Strategy-level mode flag** — `evaluateIncremental(args, { mode: 'legacy' \| 'confluence' })`. WFA `--mode`, default `legacy`. |
+| 3 | AVWAP anchor scope | **All 8** — Phase 1's `session/pdh/pdl` + new `or_high/or_low/last_bos_bull/last_bos_bear/last_sweep/vix_spike`. |
+| 4 | BoS/sweep/VIX-spike events | **Pull (snapshot diff)** — ContextEngine takes `structure` snapshot per bar and diffs `lastBoS.timestamp` / `sweeps[0].timestamp`; VIX-spike from internal 60-bar rolling mean+stdev. Zero changes to `StructureDetector`. |
+| 5 | Module naming | `src/analytics/context-engine.js` + `src/analytics/confluence-detector.js`. |
+
+### Spec written
+
+[docs/superpowers/specs/2026-05-03-phase2-context-confluence-design.md](docs/superpowers/specs/2026-05-03-phase2-context-confluence-design.md) — full Phase 2 design including ContextEngine `update`/`snapshot` contracts, anchor lifecycle table, composite-VP naked-POC algorithm, ConfluenceDetector clustering + scoring formula, raw-`invalidation` design (ATR pad applied in setup-detector to keep detector pure), `setup-detector.detectFromConfluence` API, mode-flag plumbing through `directional.js` / `backtest-v5.js` / WFA worker, 8-test TDD plan, exit criterion (≥60% windows beat legacy on PF and max-DD with 0.3 trades/day soft floor).
+
+### Self-review fixes (inline before commit)
+
+1. Dropped `spotCandle` from `ContextEngine.update` — wasn't actually consumed.
+2. Moved ATR padding from ConfluenceDetector to setup-detector — ConfluenceDetector stays pure / candle-history-free.
+3. Made `vp.developing.sentiment` computation explicit (uses last futures-bar close retained internally).
+
+### Next session — Action items in order
+
+1. **Read** [docs/superpowers/specs/2026-05-03-phase2-context-confluence-design.md](docs/superpowers/specs/2026-05-03-phase2-context-confluence-design.md), confirm or request edits.
+2. **Invoke `superpowers:writing-plans`** to break the spec into TDD-ordered tasks (8 tests, 8 files; expected size 1-2 sessions).
+3. **Execute the plan** (likely via `superpowers:executing-plans` + `subagent-driven-development` if quota allows).
+4. **WFA both modes** at end of phase; record PF/Max-DD deltas in CHANGELOG.
+
+### Open follow-ups (deferred — not blocking Phase 2)
+
+- Per-strike OI verification from aeron7 — Phase 3 pre-flight only.
+- Phase 4 XGBoost scope — remains gated in parent spec; not addressed.
+- Live-mode wiring of confluence path — Phase 2.5 if WFA result earns it.
+- Stale items from Sessions 6-7 still open (incremental WFA flush, gate threshold review, harvester P2 hardening, 2023-03→2026-02 futures gap).
+
+---
+
 ## 2026-05-02 — Session 7: Strategy Redesign Research + Confluence Architecture Spec
 
 **Session**: User flagged that the structure-only pipeline may not be the right fit for index trading and asked for research on XGBoost, AVWAP, volume profiling from futures, and OI buildup data. Audited existing code for reusable pieces, wrote design spec for next session.

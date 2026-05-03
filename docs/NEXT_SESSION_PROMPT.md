@@ -1,55 +1,33 @@
 # Next Session Prompt — Copy & Paste This
 
 ```
-I'm continuing work on the NAD Sniper v4.3 Nifty Options Trading Bot.
+I'm continuing work on the NAD Sniper v4.3 Nifty Options Trading Bot — Phase 2 of the Confluence Signal Architecture.
 
 ## Mandatory First Steps
-1. Read @CLAUDE.md for architecture rules and session protocol
-2. Read @docs/CHANGELOG.md for what changed recently, what broke, and what's pending
-3. Run `npm test` to verify baseline (should be 30/30 pass)
+1. Read @CLAUDE.md for architecture rules and session protocol.
+2. Read @docs/CHANGELOG.md (top entry: 2026-05-03 Session 8) for the Phase 2 brainstorm decisions and spec pointer.
+3. Read @docs/superpowers/specs/2026-05-03-phase2-context-confluence-design.md — the Phase 2 design spec, fully resolved (all 5 open questions locked: strict scope, mode-flag A/B, all 8 AVWAP anchors, pull-diff event mechanism, `context-engine.js` / `confluence-detector.js` naming).
+4. Run `npm test` to verify baseline (50/50 pass after Phase 1 commits 001df1b → 9c29aa6).
 
-## Context
-Last session (2026-05-01) was a full code audit that fixed 13 issues:
-- VIX spike exit threshold was too sensitive (3% → 10%)
-- Q-Learning VWAP/SMC features were dead in production (now populated)
-- SMC swingLength was 1 (noise) → 3 (filtered)
-- BREAKOUT regime was excluded from trading (now included)
-- VWAP session reset had a locale-dependent bug (now fixed)
-- verticalSpread was enabled in config, shadowing directional strategy (now disabled)
-- RegimeDetector was duplicated between orchestrator and strategy (now shared)
-- Deleted 376-line dead signals.js, removed dead _calcTrendStrength
-- Created missing WFA aggregator module (6 tests), fixed paper-monitor tests
-- Test suite went from 21/25 → 30/30 pass
+## Phase 2 in one paragraph
+Build `src/analytics/context-engine.js` (8 AVWAP anchors + composite VP with naked-POC tracking; consumes the per-bar `structure` snapshot via pull-diff; emits a stateful snapshot per bar) and `src/analytics/confluence-detector.js` (pure function: clusters levels within 0.20%, scores by source contributor count + HTF alignment + tri-source bonus, filters score ≥ 2, emits zones with raw `invalidation`). Add `setup-detector.detectFromConfluence(...)` as a sibling to `detect(...)`; wire a `mode: 'legacy'|'confluence'` flag through `directional.evaluateIncremental` → `backtest-v5.js` → WFA worker `--mode`. **No changes to strike selection, premium-SL conversion, position sizing, or R:R targeting** — that's the Phase 2 isolation discipline.
 
-## What Needs To Happen Next (Priority Order)
-
-### 1. Execute Walk-Forward Analysis (WFA)
-The WFA infrastructure was built in the 2026-04-30 session but NEVER run.
-- `scripts/build-5m-bank.js` — pre-aggregates 1m CSV data to 5m candles
-- `scripts/run-wfa.js` — orchestrates rolling 6mo IS / 1mo OOS backtests
-- `scripts/wfa-worker.js` — parallel parameter evaluation
-- **First**: Check if `data_bank/nifty_1m_*.csv` files exist. If not, we need to fetch historical data via Kite API.
-- **Goal**: Validate that the SMC/VWAP parameters produce positive WFOE (Walk-Forward Optimization Efficiency) across market regimes.
-
-### 2. Pre-train Q-Learning Agent
-- `scripts/pretrain-q.js` exists but the Q-table is likely empty
-- Needs WFA results to know which parameter set to pre-train against
-- **Goal**: Bootstrap the Q-agent with 50+ trade trajectories so it doesn't random-walk the first live session
-
-### 3. smcDistPct in Q-Learning (Still TODO)
-- `lifecycle-manager.js` now populates `vwapDistPct` but `smcDistPct` is hardcoded to 0
-- Needs: track the current spot distance to the nearest unmitigated SMC zone (FVG/OB) from the StructureDetector
-- This requires passing the StructureDetector state into the lifecycle manager, or computing it from marketData
-
-### 4. End-to-End Paper Mode Verification
-- Start the bot in paper mode: `TRADING_MODE=paper npm start`
-- Verify the full pipeline: regime detection → structure analysis → setup composition → strike selection → exit management
-- Check that the "Setup Heartbeat" logs show sensible rejection reasons
-- Confirm dashboard WebSocket connectivity on port 3001
+## What Needs To Happen Next (in order)
+1. **Confirm spec.** Read the Phase 2 spec end-to-end. If anything needs adjusting (especially the scoring formula in §5.4, the invalidation fallback chain in §5.5, or the exit criterion in §9), edit the spec first.
+2. **Invoke `superpowers:writing-plans`.** Break the spec into a TDD-ordered implementation plan (the §8 test table is your starting point: 8 tests, ~8 files, 1-2 sessions).
+3. **Execute the plan.** Follow `superpowers:executing-plans` discipline; one failing test → minimal impl → green → commit per task. Use `superpowers:subagent-driven-development` if subagent quota is healthy (Phase 1 hit the quota mid-plan and ran inline — fine if it happens again).
+4. **Smoke WFA both modes** at end of phase. Record PF / max-DD / trade-frequency deltas in CHANGELOG. Exit criterion: confluence mode beats legacy on ≥ 60% of windows on PF AND max-DD with ≥ 0.3 trades/day soft floor.
 
 ## Rules For This Session
-- Run `npm test` before and after changes
-- Append to docs/CHANGELOG.md when done
-- If you extend any interface, grep for ALL consumers and update them
-- Don't create new files without checking if similar functionality already exists
+- Run `npm test` before AND after every change.
+- Append to `docs/CHANGELOG.md` at end of session.
+- If extending any interface, grep for ALL consumers and update them (CLAUDE.md mandatory rule #4).
+- Phase 2 strict scope: do **not** modify strike selection, premium-SL conversion, position sizing, R:R targeting, lifecycle, exit rules, regime detector, or `directional.evaluate` (live path). Only `evaluateIncremental` gets the mode flag.
+- Both modes (`legacy` and `confluence`) must remain green in WFA after this phase — `legacy` is the rollback safety net.
+
+## Deferred (not Phase 2's job)
+- Per-strike OI verification (aeron7) — Phase 3 pre-flight.
+- BiasEngine veto rules — Phase 3.
+- XGBoost meta-filter — Phase 4, gated.
+- Live-mode wiring of confluence path — Phase 2.5 if WFA earns it.
 ```
