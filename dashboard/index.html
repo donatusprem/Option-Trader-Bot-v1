@@ -34,6 +34,8 @@
 }
 [data-density="compact"] { --row-h: 24px; --row-h-tight: 20px; --pad-x: 10px; --pad-y: 8px; }
 * { box-sizing: border-box; }
+button, .clickable { cursor: pointer; touch-action: manipulation; }
+button:active { transform: scale(0.98); }
 html, body { margin: 0; padding: 0; background: var(--bg); color: var(--text); font-family: var(--font-ui); font-size: 12px; line-height: 1.4; -webkit-font-smoothing: antialiased; font-feature-settings:"ss01","cv11","tnum"; }
 body { min-height: 100vh; overflow-x: hidden; }
 .mono { font-family: var(--font-mono); font-feature-settings:"tnum","zero"; }
@@ -200,7 +202,8 @@ body { min-height: 100vh; overflow-x: hidden; }
 .pipeline-result b { font-family: var(--font-mono); font-weight: 600; }
 
 /* ── CONTROLS ── */
-.controls-col { background: var(--panel); }
+.controls-col { background: var(--panel); position: relative; z-index: 60; }
+.controls-backdrop { position: fixed; top: 0; left: 0; right: 0; bottom: 0; z-index: 55; }
 .control-group { border-bottom: 1px solid var(--border); }
 .control-group-head { padding: 0 14px; height: 28px; display: flex; align-items: center; background: var(--bg-2); border-bottom: 1px solid var(--rule); font-size: 10px; letter-spacing: 0.10em; text-transform: uppercase; color: var(--muted); justify-content: space-between; }
 .control-row { display: flex; align-items: center; justify-content: space-between; padding: 8px 14px; border-bottom: 1px solid var(--rule); font-size: 11px; gap: 12px; }
@@ -1082,6 +1085,9 @@ function App() {
             </div>
 
             {controlsOpen && (
+              <div className="controls-backdrop" onClick={() => setControlsOpen(false)}/>
+            )}
+            {controlsOpen && (
               <div className="col controls-col">
                 <ControlsDrawer mode={mode} setMode={requestModeChange} botStatus={botStatus} setBotStatus={v => setTweak({botStatus:v})} positions={positions} openPnl={openPnl} cumPnl={cumPnl} spot={spot} sector={sector} liveRisk={liveRisk} liveHealth={liveHealth} wsConnected={wsConnected} liveStrategyConfig={liveStrategyConfig}/>
               </div>
@@ -1423,8 +1429,8 @@ function ControlsDrawer({ mode, setMode, botStatus, setBotStatus, positions, ope
   const beShield    = sc.breakeven || '+5%';
   return (
     <>
-      <div className="control-group">
-        <div className="control-group-head"><span>Operator Controls · {sector.short}</span><span className="mono" style={{color:'var(--dim)',fontSize:10}}>SHIFT+K = KILL</span></div>
+      <div className="control-group" style={{paddingTop:8}}>
+        <div className="control-group-head" style={{marginBottom:8}}><span>Operator Controls · {sector.short}</span><button onClick={() => document.querySelector('.icon-btn[title="Controls"]')?.click()} style={{background:'none',border:'none',color:'var(--dim)',cursor:'pointer',fontSize:14}} title="Close">✕</button></div>
         <div className="control-row"><span className="lbl">Trading mode <span className="hint">live ack required</span></span><button className={`toggle ${mode==='live'?'live':'paper'}`} onClick={() => setMode(mode==='paper'?'live':'paper')}><span className="slot">Paper</span><span className="slot">Live</span><span className="knob"/></button></div>
         <div className="control-row"><span className="lbl">Bot status</span><div style={{display:'flex',gap:4}}><button className={`btn ${botStatus==='running'?'primary':''}`} onClick={()=>setBotStatus('running')}>Run</button><button className={`btn ${botStatus==='cooldown'?'primary':''}`} onClick={()=>setBotStatus('cooldown')}>Cool</button><button className={`btn ${botStatus==='halted'||halted?'danger':''}`} onClick={()=>setBotStatus('halted')}>Halt</button></div></div>
         <div className="control-row"><span className="lbl">Auto-execution</span><span className={`val ${halted?'down':'accent'}`}>{halted?'HALTED':'ENABLED'}</span></div>

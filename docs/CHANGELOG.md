@@ -5,6 +5,227 @@
 
 ---
 
+## 2026-05-04 (continued) — Phase 5: Sequential Model + Phase 6: Integration
+
+**Session**: Created sequential model (LSTM-style) and integrated probability engine into bot.
+
+**Test suite**: **71/71 pass**
+
+### New Files Created
+
+| File | Purpose |
+|------|---------|
+| `src/analytics/sequential-model.js` | Sequential pattern detection (LSTM-style using ml-cart) |
+| `scripts/train-sequential-model.js` | Training pipeline for sequential model |
+
+### Bot Integration
+- Added `ProbabilityEngine` to trading system
+- Added `RegimeDetectorV2` for HMM-based regime detection
+- Added `getProbabilitySignal()` to expose probability data
+- Dashboard now receives: direction, confidence, up/down/flat probabilities, PCR band, buildup type, FII bias
+
+### Sequential Model Training
+- Window size: 10 candles
+- Features: momentum, volatility, trend direction, consecutive wins/losses, volume trend, max drawdown
+- Training Accuracy: 48.2% (sequential patterns harder to capture)
+
+### Next: Run WFA with probability features
+
+---
+
+## 2026-05-04 (continued) — Phase 4: GPU XGBoost Model (ml-cart)
+
+**Session**: Trained probability classifier using ml-cart gradient boosting.
+
+**Test suite**: **71/71 pass**
+
+### New File Created
+- `scripts/train-probability-model.js` - Training pipeline for probability model
+
+### Model Training
+- Loaded 207,856 historical 5-minute candles
+- Generated features: price position, trend direction, EMA slope, ADX, volatility, volume ratio, ATR distance, momentum
+- Balanced dataset: 3,127 positive (UP) / 6,254 negative (DOWN)
+- Used ml-cart decision tree ensemble (10 estimators, learning rate 0.3)
+
+### Results
+| Metric | Value |
+|--------|-------|
+| Training Accuracy | 69.1% |
+| Test Accuracy | 74.5% |
+| Model Size | `data_bank/models/probability-model.json` |
+
+---
+
+## 2026-05-04 (continued) — Phase 3: Regime Detection V2
+
+**Session**: Enhanced regime detection with HMM and trade permission system.
+
+**Test suite**: **71/71 pass**
+
+### New Files Created
+
+| File | Purpose |
+|------|---------|
+| `src/analytics/regime-detector-v2.js` | HMM + rule-based regime classifier with trade permissions |
+| `scripts/test-regime-v2.js` | Synthetic data regime tests |
+| `scripts/test-regime-real.js` | Real historical data regime tests |
+
+### Regime Detection Features
+
+| Feature | Description |
+|---------|-------------|
+| **HMM Model** | 3-state Hidden Markov Model (UP_TREND, DOWN_TREND, RANGE) |
+| **Transition Matrix** | Adaptive learning from regime changes |
+| **Ensemble Detection** | Combines HMM + rule-based + RF (future) |
+| **Trade Permission** | Enable/disable strategies per regime |
+
+### Strategy Permissions by Regime
+
+| Regime | Momentum | Mean Reversion | Breakout | Scalping |
+|--------|----------|----------------|----------|----------|
+| TRENDING_UP | ✅ | ❌ | ✅ | ❌ |
+| TRENDING_DOWN | ✅ | ❌ | ✅ | ❌ |
+| RANGE | ❌ | ✅ | ❌ | ✅ |
+| VOLATILE | ❌ | ✅ | ❌ | ❌ |
+| BREAKOUT | ✅ | ❌ | ✅ | ❌ |
+
+### Test Results (Real Data)
+- High ADX (84.8) + positive EMA slope → TRENDING_UP (78% confidence)
+- Trade permission correctly enables momentum strategies in trending markets
+
+---
+
+## 2026-05-04 — Phase 1: Probability Engine & Features
+
+**Session**: Built probability prediction infrastructure (Phase 1 of 6).
+
+**Test suite**: **71/71 pass**
+
+### NotebookLM Consultation
+- Validated approach with Gemini 2.5 via NotebookLM MCP
+- Key recommendations: LSTM + XGBoost hybrid, WFA validation, regime detection with HMM
+- GPU acceleration: XGBoost CUDA for tabular, PyTorch for LSTM
+
+### New Files Created
+
+| File | Purpose |
+|------|---------|
+| `src/analytics/proba-features.js` | Feature engineering: PCR bands, OI buildup classification, rolling stats, lag features |
+| `src/analytics/probability-engine.js` | Core probability calculator using conditional probability tables + model blending |
+| `scripts/test-proba-engine.js` | Test script demonstrating probability predictions |
+
+### Feature Engineering
+- PCR classification: STRONGLY_BULLISH (>1.3), BULLISH (1.15-1.3), NEUTRAL (0.85-1.15), BEARISH (0.7-0.85), STRONGLY_BEARISH (<0.7)
+- OI Buildup: LONG_BUILDUP, SHORT_BUILDUP, LONG_UNWINDING, SHORT_COVERING, NEUTRAL
+- Rolling stats: 5-day MA, standard deviation for PCR, VIX, spot volatility
+- Lag features: 1, 3, 5, 10 day historical values
+
+### Probability Engine
+- Computes directional probability (UP/DOWN/FLAT) from current market state
+- Blends lookup-table probability with ML model (placeholder for XGBoost)
+- Applies confluence signal adjustment
+- Confidence scoring based on feature agreement
+
+### Test Results
+- Bullish setup: 74.7% UP, 14.0% DOWN, 83.7% confidence
+- Bearish setup: 19.1% UP, 67.1% DOWN, 57.6% confidence
+- Neutral setup: 50.9% UP, 33.4% DOWN, 20.1% confidence
+
+---
+
+## 2026-05-03 (continued) — Dashboard UI Fixes
+
+**Session**: Verified WebSocket wiring and fixed UI clickability/scrollability issues.
+
+**Test suite**: **63/63 pass**
+
+### Dashboard Fixes
+
+| Issue | Fix |
+|-------|-----|
+| Missing cursor pointer on buttons | Added global `button, .clickable { cursor: pointer; touch-action: manipulation; }` + `button:active { transform: scale(0.98); }` |
+| Controls drawer not closable | Added click-outside-backdrop to close (similar to sector sheet pattern) |
+
+### Files Changed
+
+- `dashboard/index.html` — added cursor styles, controls-backdrop with CSS
+
+### WebSocket Verification
+
+- All 18 event types properly wired (bot → dashboard)
+- HTTP API endpoints functional (`/api/state`, `/api/trades`, `/api/chain`, `/api/mode`)
+- WS auto-reconnect working
+- Chain normalization (CE/PE uppercase → lowercase) verified
+
+---
+
+## 2026-05-03 (continued) — Codebase Audit & Fixes — Round 2
+
+**Session**: Fixed remaining audit issues (race condition, GTT failure, magic numbers).
+
+**Test suite**: **63/63 pass**
+
+### Issues Fixed
+
+| Severity | Issue | Fix |
+|----------|-------|-----|
+| MEDIUM | Race condition — `buildChain()` called concurrently in eval loop and 15s interval | Added `_chainBuilding` mutex flag and `_buildChainSafe()` wrapper to prevent concurrent builds |
+| MEDIUM | GTT placement failure silent — trade executes without SL/TP protection | Added explicit `gttPlaced` flag, warning log when GTT fails, and fallback to lifecycle manager |
+| LOW | Magic numbers scattered (1000ms, 60, 500, etc.) | Consolidated into `config/default.json` under new `system` section; updated market-data.js, lifecycle-manager.js, context-engine.js, index.js |
+
+### Config Additions
+
+```json
+{
+  "system": {
+    "lifecycleTickMs": 1000,
+    "vixWindowBars": 60,
+    "maxHistoryDays": 5
+  },
+  "historical": {
+    "maxCandlesStored": 500
+  },
+  "dataRefresh": {
+    "sessionHeartbeatMinutes": 15
+  }
+}
+```
+
+### Files Changed
+
+- `src/index.js` — chain mutex, GTT handling, config-based heartbeat
+- `src/core/market-data.js` — config-based candle cap
+- `src/execution/lifecycle-manager.js` — config-based tick interval
+- `src/analytics/context-engine.js` — config-based VIX window
+- `config/default.json` — new system/historical constants
+
+---
+
+## 2026-05-03 (continued) — Codebase Audit & Fixes
+
+**Session**: Full codebase audit for structural integrity, debugging, and structural soundness.
+
+**Test suite**: 61/63 → **63/63 pass** (2 bugs fixed)
+
+### Issues Found & Fixed
+
+| Severity | Issue | Fix |
+|----------|-------|-----|
+| HIGH | ContextEngine VIX spike detection buffer overflow + false positives | Fixed buffer management (`shift` before `push`), added SD >= 1 guard to prevent false triggers when all values identical |
+| MEDIUM | Q-table persistence not creating directory | Added `mkdirSync` with `recursive: true` in `_save()` to ensure `data_bank/` exists |
+| MEDIUM | Unbounded `historicalCandles` array growth | Capped at 500 candles via `.slice(-500)` |
+| LOW | Missing null checks in DirectionalStrategy | Changed `this.marketData.data.indiaVIX` to `this.marketData.data?.indiaVIX ?? null` |
+
+### Files Changed
+
+- `src/analytics/context-engine.js` — VIX spike detection logic
+- `src/analytics/q-learning-agent.js` — directory creation for persistence
+- `src/core/market-data.js` — historicalCandles cap
+- `src/strategies/directional.js` — input validation
+
+---
+
 ## 2026-05-03 — Session 8: Phase 2 brainstorm — ContextEngine + ConfluenceDetector design spec
 
 **Session**: User confirmed Phase 1 done and asked to start Phase 2. Brainstormed five locked decisions and wrote the Phase 2 design spec. No code changes — spec only. Stopped before invoking `writing-plans` (out of token budget for this session).

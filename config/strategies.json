@@ -24,6 +24,11 @@
       "minConfluence": 3,
       "note": "Entry requires ALL 3 gates + confluence ≥ 3/5"
     },
+    "metaFilter": {
+      "enabled": true,
+      "minScore": 0.5,
+      "description": "XGBoost-style meta-filter - Stage 2 filter after confluence + LTF trigger"
+    },
     "strikeSelection": {
       "mode": "ITM",
       "otmOffset": 1,

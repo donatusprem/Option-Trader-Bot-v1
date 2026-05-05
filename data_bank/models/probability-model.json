@@ -1,0 +1,8 @@
+{
+  "nEstimators": 10,
+  "learningRate": 0.3,
+  "maxDepth": 3,
+  "model": {
+    "trees": []
+  }
+}

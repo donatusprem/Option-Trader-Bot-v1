@@ -20,7 +20,7 @@
  * Q-table is persisted to disk so training accumulates across sessions.
  */
 
-import { readFileSync, writeFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync, mkdirSync } from 'fs';
 import path from 'path';
 
 const Q_TABLE_PATH = path.resolve('data_bank/q_table.json');
@@ -172,12 +172,14 @@ export class QLearningAgent {
   }
 
   _save() {
-    try { 
+    try {
+      const dir = path.dirname(Q_TABLE_PATH);
+      if (!existsSync(dir)) mkdirSync(dir, { recursive: true });
       // Use process-specific file if running in a worker to avoid locks
-      const filePath = process.env.WORKER_ID 
+      const filePath = process.env.WORKER_ID
         ? Q_TABLE_PATH.replace('.json', `_worker_${process.env.WORKER_ID}.json`)
         : Q_TABLE_PATH;
-      writeFileSync(filePath, JSON.stringify({ q: this.q, eps: this.eps })); 
+      writeFileSync(filePath, JSON.stringify({ q: this.q, eps: this.eps }));
     } catch { /* non-fatal */ }
   }
 

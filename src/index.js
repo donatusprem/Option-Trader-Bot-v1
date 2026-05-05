@@ -20,6 +20,8 @@ import RiskManager from './risk/risk-manager.js';
 import TradeLogger from './execution/trade-logger.js';
 import DataCollector from './execution/data-collector.js';
 import RegimeDetector from './analytics/regime-detector.js';
+import RegimeDetectorV2 from './analytics/regime-detector-v2.js';
+import ProbabilityEngine from './analytics/probability-engine.js';
 import TradeLifecycleManager, { TradeState } from './execution/lifecycle-manager.js';
 import TradeAnalyzer from './analytics/trade-analyzer.js';
 import ParameterOptimizer from './analytics/parameter-optimizer.js';
@@ -45,7 +47,11 @@ class TradingSystem {
     // Self-improvement modules
     this.tradeAnalyzer = new TradeAnalyzer();
     this.regimeDetector = new RegimeDetector();
+    this.regimeDetectorV2 = new RegimeDetectorV2();
     this.paramOptimizer = new ParameterOptimizer();
+    
+    // Probability engine for directional predictions
+    this.probabilityEngine = new ProbabilityEngine();
     
     this.lifecycle = null; // Initialized in start()
 
@@ -58,6 +64,7 @@ class TradingSystem {
     this.volumeProfile = new VolumeProfileEngine(0.5); // 0.5 tick size for Nifty
     this.mode = process.env.TRADING_MODE || 'paper'; // 'paper' or 'live'
     this.evalCount = 0;
+    this._chainBuilding = false; // Mutex to prevent concurrent chain builds
   }
 
   async start() {
@@ -179,14 +186,15 @@ class TradingSystem {
     const evalInterval = 5000; // v3.1: 5s precision
     this.evalInterval = setInterval(() => this._evaluationLoop(), evalInterval);
 
-    // Session Heartbeat (Refresh auth every 15 mins)
-    this.heartbeatInterval = setInterval(() => this._sessionHeartbeat(), 15 * 60 * 1000);
+    // Session Heartbeat (Refresh auth every 15 mins by default)
+    const heartbeatMs = (defaultConfig.dataRefresh?.sessionHeartbeatMinutes || 15) * 60 * 1000;
+    this.heartbeatInterval = setInterval(() => this._sessionHeartbeat(), heartbeatMs);
 
     // Fast chain refresh every 15s — keeps LTPs current on dashboard
     this.chainInterval = setInterval(async () => {
       if (!this.running || !isMarketOpen()) return;
       try {
-        await this.optionsChain.buildChain();
+        await this._buildChainSafe();
         const pcr = this.optionsChain.getPCR();
         const maxPain = this.optionsChain.getMaxPain();
         this._broadcastDashboard('chain', this._centeredChainSlice());
@@ -252,7 +260,7 @@ class TradingSystem {
       }
 
       // ─── 1. Build Options Chain ──────────────────────────────────
-      await this.optionsChain.buildChain();
+      await this._buildChainSafe();
       const pcr = this.optionsChain.getPCR();
       const maxPain = this.optionsChain.getMaxPain();
 
@@ -413,6 +421,20 @@ class TradingSystem {
     }
   }
 
+  /** Build chain with mutex to prevent concurrent calls */
+  async _buildChainSafe() {
+    if (this._chainBuilding) {
+      log.debug('Chain build already in progress, skipping');
+      return;
+    }
+    this._chainBuilding = true;
+    try {
+      await this.optionsChain.buildChain();
+    } finally {
+      this._chainBuilding = false;
+    }
+  }
+
   async _executeTrade(trade) {
     try {
       const orderType = trade.orderType || 'MARKET';
@@ -448,6 +470,7 @@ class TradingSystem {
       });
 
       // Place GTT stop-loss & take-profit
+      let gttPlaced = false;
       if (trade.stopLoss && trade.target) {
         try {
           await this.kite.placeGTT({
@@ -478,9 +501,17 @@ class TradingSystem {
             ]
           });
           log.info(`GTT placed: SL=${trade.stopLoss}, TP=${trade.target}`);
+          gttPlaced = true;
         } catch (e) {
-          log.error('GTT placement failed', { error: e.message });
+          log.error('GTT placement failed — using lifecycle manager fallback', { error: e.message });
+          // Fallback: Lifecycle manager will handle exits via evaluateExit rules
+          // No GTT = rely on 1s tick monitoring for SL/TP triggers
         }
+      }
+
+      // If GTT failed, we must ensure lifecycle manager has the trade
+      if (!gttPlaced && this.lifecycle) {
+        log.warn(`⚠️ GTT FAILED for ${trade.symbol} — relying on lifecycle manager for exits`);
       }
 
       this.riskManager.addPosition(trade);
@@ -599,6 +630,9 @@ class TradingSystem {
 
   /** Get full system state for dashboard */
   getSystemState() {
+    const regimeV2Summary = this.regimeDetectorV2.getSummary();
+    const probabilities = this.getProbabilitySignal();
+    
     return {
       mode: this.mode,
       running: this.running,
@@ -610,6 +644,8 @@ class TradingSystem {
       todayTrades: this.tradeLogger.getTodayTrades(),
       chain: this.optionsChain.getChainArray(),
       regime: this.regimeDetector.getSummary(),
+      regimeV2: regimeV2Summary,
+      probability: probabilities,
       analysis: this.tradeAnalyzer.getAnalysis(),
       indicatorWeights: this.tradeAnalyzer.getIndicatorWeights(),
       tradeMemory: this.tradeAnalyzer.getTradeCount(),
@@ -627,6 +663,56 @@ class TradingSystem {
         breakeven: '+5%',
       },
     };
+  }
+
+  /** Get probability signal for current market state */
+  getProbabilitySignal() {
+    try {
+      const market = this.marketData.getSnapshot();
+      const chain = this.optionsChain.getChainArray();
+      
+      if (!market.niftySpot) return null;
+      
+      let totalCallOI = 0, totalPutOI = 0;
+      for (const strike of chain) {
+        totalCallOI += strike.CE?.oi || 0;
+        totalPutOI += strike.PE?.oi || 0;
+      }
+      
+      const marketState = {
+        spot: market.niftySpot,
+        pcr: totalPutOI > 0 ? totalPutOI / totalCallOI : 1,
+        oiChange: 0,
+        priceChange: 0,
+        vix: market.indiaVix || 18,
+        vixChange: 0,
+        fiiData: { ratio: 0.5, net: 0, bias: 'Neutral' },
+        regime: this.regimeDetectorV2.getCurrentRegime(),
+        dayOfWeek: new Date().getDay(),
+        timeToExpiry: 3,
+        totalCallOI,
+        totalPutOI,
+        atmIV: this.optionsChain.getATMIV()?.avgIV || 20,
+        maxPain: this.optionsChain.getMaxPain(),
+        spotChange1d: 0,
+        spotChange3d: 0,
+        spotChange5d: 0
+      };
+      
+      const result = this.probabilityEngine.computeProbability(marketState);
+      return {
+        direction: result.direction,
+        confidence: result.confidence,
+        upProb: Math.round(result.probabilities.up * 100),
+        downProb: Math.round(result.probabilities.down * 100),
+        flatProb: Math.round(result.probabilities.flat * 100),
+        pcrBand: result.features?.pcrBand,
+        buildup: result.features?.buildup,
+        fiiBias: result.features?.fiiBias
+      };
+    } catch (e) {
+      return null;
+    }
   }
 
   /** Manual liquidation of an open trade */

@@ -264,10 +264,11 @@ export class MarketDataEngine extends EventEmitter {
       );
 
       if (result && result.candles) {
+        const maxCandles = config.historical?.maxCandlesStored || 500;
         this.data.historicalCandles = result.candles.map(c => ({
           date: c[0], open: c[1], high: c[2], low: c[3], close: c[4], volume: c[5]
-        }));
-        log.info(`Loaded ${this.data.historicalCandles.length} historical candles`);
+        })).slice(-maxCandles);
+        log.info(`Loaded ${this.data.historicalCandles.length} historical candles (capped at ${maxCandles})`);
         this.emit('historical-loaded', this.data.historicalCandles);
       }
     } catch (e) {

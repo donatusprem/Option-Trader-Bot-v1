@@ -29,6 +29,7 @@ import { SMCEngine } from '../indicators/smc.js';
 import { ContextEngine } from '../analytics/context-engine.js';
 import { ConfluenceDetector } from '../analytics/confluence-detector.js';
 import { SetupDetectorV3 } from '../analytics/setup-detector-v3.js';
+import MetaFilter from '../analytics/meta-filter.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
 import defaultConfig from '../../config/default.json' with { type: 'json' };
@@ -66,6 +67,12 @@ export class DirectionalStrategy {
     this.contextEngine = new ContextEngine();
     this.confluenceDetector = new ConfluenceDetector();
     this.setupDetectorV3 = new SetupDetectorV3();
+
+    // XGBoost Meta-Filter (Phase 4)
+    this.metaFilter = new MetaFilter({
+      enabled: this.cfg.metaFilter?.enabled ?? true,
+      minScore: this.cfg.metaFilter?.minScore ?? 0.5,
+    });
   }
 
   /**
@@ -77,8 +84,8 @@ export class DirectionalStrategy {
    * @returns {object|null}   trade recommendation or null
    */
   async evaluate(candles, regime = null) {
-    const vix = this.marketData.data.indiaVIX;
-    const spot = this.marketData.data.niftySpot;
+    const vix = this.marketData.data?.indiaVIX ?? null;
+    const spot = this.marketData.data?.niftySpot ?? null;
 
     // Need ≥ 60 1-min bars to resample to ≥ 4 15-min bars + pivots
     if (!candles || candles.length < 60 || !spot) return null;
@@ -318,6 +325,23 @@ export class DirectionalStrategy {
       timestamp: new Date(referenceTs || Date.now()).toISOString(),
     };
 
+    // ─── STEP 6: XGBoost Meta-Filter (Phase 4) ─────────────────────────────
+    const metaScore = this.metaFilter.score(trade, regimeView, this.marketData.data);
+    if (!metaScore.approved) {
+      log.info(`🧠 META-FILTER REJECTED: ${metaScore.reason} (score: ${metaScore.score?.toFixed(2)})`);
+      this.lastSignal = {
+        direction: 'NEUTRAL',
+        score: 0,
+        reason: `meta-filter: ${metaScore.reason}`,
+        metaScore,
+        setup,
+        structure,
+      };
+      return null;
+    }
+    trade.metaFilterScore = metaScore.score;
+    log.info(`🧠 META-FILTER APPROVED: score=${metaScore.score?.toFixed(2)}`);
+
     this.lastSignal = {
       direction: setup.direction,
       score: 3,
@@ -399,34 +423,93 @@ export class DirectionalStrategy {
     return { mode: 'OTM', otmOffset: 2 };
   }
 
-  /**
-   * Performance-optimized evaluation for backtesting.
-   * Skips expensive resampling and indicator recalculation by taking pre-computed state.
-   */
-  async evaluateIncremental({ view, vwap, smc, vix, fii, avwap }) {
+  evaluateIncrementalSync(params) {
+    const { view, vwap, smc, vix, fii, avwap, futBar, confluenceMode = false, structure: preComputedStructure = null, zones: preComputedZones = null } = params;
     const spot = view.m1[view.m1.length - 1].close;
     if (!spot) return null;
 
     const referenceTs = view.m1[view.m1.length - 1].date;
-
-    // 1. Structure Analysis (Still needs arrays for pivots, but incremental view is smaller)
-    const structure = this.structureDetector.analyzeMultiTF(view);
-    const { htf, ltf } = structure;
-
-    // 2. Setup Composition
-    // We pass the pre-computed vwap and smc states directly
-    const setup = this.setupDetector.detect({
-      view,
-      structure,
-      preMarket: { fii_sentiment: fii?.sentiment },
-      vwap,
-      smc,
-      avwap,
-    });
+    const structure = preComputedStructure || this.structureDetector.analyzeMultiTF(view);
+    
+    let setup;
+    if (confluenceMode) {
+      const snapshot = this.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: vix });
+      if (!structure.ltf?.trigger) return null;
+      const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure);
+      setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment } });
+    } else {
+      setup = this.setupDetector.detect({ view, structure, preMarket: { fii_sentiment: fii?.sentiment }, vwap, smc, avwap });
+    }
 
     if (!setup || !setup.setup) return null;
 
-    // 3. Strike & Position Sizing
+    const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
+    const expiry = this.optionsChain.currentExpiry;
+    const isExpiryDay = expiry && (new Date(expiry) - referenceTs) / 864e5 < 1;
+    
+    const strikeParams = this._strikeParams(this.capital, isExpiryDay);
+    const selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection, ...strikeParams,
+    });
+
+    if (!selectedStrike) return null;
+
+    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
+    if (!sizing || sizing.lots <= 0) return null;
+
+    const slIndexPts = Math.abs(spot - setup.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
+
+    return {
+      action: 'BUY', optionType, symbol: selectedStrike.symbol, strike: selectedStrike.strike,
+      premium: selectedStrike.price, entryPrice: selectedStrike.price, orderType: 'MARKET',
+      lotSize: this.lotSize, lots: sizing.lots, quantity: sizing.lots * this.lotSize,
+      stopLoss: premiumSL, stopLossIndex: setup.stopLoss, target: premiumTarget,
+      targetIndex: setup.target, expiry, highWaterMark: selectedStrike.price,
+      timestamp: referenceTs.toISOString(), setup: setup.setup, direction: setup.direction
+    };
+  }
+
+  /**
+   * Performance-optimized evaluation for backtesting.
+   * Skips expensive resampling and indicator recalculation by taking pre-computed state.
+   */
+  async evaluateIncremental({ view, vwap, smc, vix, fii, avwap, futBar, confluenceMode = false, structure: preComputedStructure = null, zones: preComputedZones = null }) {
+    const spot = view.m1[view.m1.length - 1].close;
+    if (!spot) return null;
+
+    const referenceTs = view.m1[view.m1.length - 1].date;
+    const structure = preComputedStructure || this.structureDetector.analyzeMultiTF(view);
+    
+    let setup;
+    if (confluenceMode) {
+      // Phase 2: Confluence Path
+      const snapshot = this.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: vix });
+      
+      // Optimization: Only detect zones if we have a potential LTF trigger
+      if (!structure.ltf?.trigger) return null;
+
+      const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure);
+      setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment } });
+    } else {
+      // Phase 1: Legacy Path
+      setup = this.setupDetector.detect({
+        view,
+        structure,
+        preMarket: { fii_sentiment: fii?.sentiment },
+        vwap,
+        smc,
+        avwap,
+      });
+    }
+
+    if (!setup || !setup.setup) return null;
+
     const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
     const expiry = this.optionsChain.currentExpiry;
     const isExpiryDay = expiry && getDTE(expiry, referenceTs) < 1;
@@ -441,7 +524,6 @@ export class DirectionalStrategy {
     const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
     if (!sizing || sizing.lots <= 0) return null;
 
-    // 4. Return trade object (similar to evaluate)
     const slIndexPts = Math.abs(spot - setup.stopLoss);
     const absDelta = Math.abs(selectedStrike.delta);
     let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);

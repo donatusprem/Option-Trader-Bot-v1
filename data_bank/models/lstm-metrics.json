@@ -1,0 +1,7 @@
+{
+  "train_accuracy": 0.6640250086784363,
+  "test_accuracy": 0.6769874691963196,
+  "device": "mps",
+  "samples": 6000,
+  "epochs": 20
+}

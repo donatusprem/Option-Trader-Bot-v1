@@ -11,6 +11,7 @@ import { evaluateExit, applyBreakevenShield } from './exit-rules.js';
 import QLearningAgent from '../analytics/q-learning-agent.js';
 import { VWAPEngine } from '../indicators/vwap.js';
 import { smcDistPct } from '../indicators/smc.js';
+import config from '../../config/default.json' with { type: 'json' };
 
 
 const log = createLogger('LifecycleManager');
@@ -35,7 +36,7 @@ export class TradeLifecycleManager {
     
     this.monitorInterval = null;
 
-    this.monitorIntervalMs = 1000; // Fast checks for state transitions (1s)
+    this.monitorIntervalMs = config.system?.lifecycleTickMs || 1000;
   }
 
   start() {

@@ -13,6 +13,8 @@ import { AVWAPEngine } from '../indicators/avwap.js';
 import { SMCEngineIncremental } from '../indicators/smc-incremental.js';
 import VolumeProfile from './volume-profile.js';
 import RegimeDetector from './regime-detector.js';
+import { StructureDetector } from './structure-detector.js';
+import { ConfluenceDetector } from './confluence-detector.js';
 import QLearningAgent from './q-learning-agent.js';
 import { readFileSync, existsSync } from 'fs';
 import path from 'path';
@@ -20,6 +22,17 @@ import path from 'path';
 const log = createLogger('Backtest-v5');
 const RISK_FREE = 0.065;
 const LOT_SIZE = 75; // Nifty default
+
+/**
+ * GLOBAL MEMORY CACHE
+ * Prevents redundant disk I/O and JSON parsing during 1000+ iteration WFA grid searches.
+ */
+const GLOBAL_WFA_CACHE = {
+  spot: null,
+  vix: null,
+  fii: null,
+  futures: null
+};
 
 // Mirrors directional.js TRENDING_REGIMES so V5 enforces the same regime gate
 // production runs through evaluate(). evaluateIncremental skips that gate, so
@@ -46,6 +59,29 @@ export class BacktestEngineV5 {
     const candles = await this._fetchCandles(interval, fromDate, toDate);
     if (!candles.length) throw new Error("No candles found");
 
+    if (p.preComputedStates) {
+      return this._runWithPrecomputed(candles, p);
+    }
+    return this._runStandard(candles, p);
+  }
+
+  async precomputeState(p) {
+    const { fromDate, toDate } = p;
+    const minuteData = await this._fetchCandles('minute', fromDate, toDate);
+    const vixHistory = this._loadVix('minute');
+    const fiiHistory = this._loadFii();
+    
+    const dailyPath = path.resolve(`data_bank/historical/nifty_day.json`);
+    const dailyData = JSON.parse(readFileSync(dailyPath, 'utf8')).candles
+      .map(c => ({ ...c, date: new Date(c.date).toISOString().split('T')[0] }));
+    
+    return BacktestEngineV5.precomputeState(minuteData, vixHistory, fiiHistory, dailyData);
+  }
+
+  async _runStandard(candles, p) {
+    const { capital = 100000, weeklyExpiry = 'Thursday', interval = '5minute' } = p;
+    const targetDayNum = DAY_MAP[weeklyExpiry] || 4;
+
     // Initialize stateful components
     const agg5m = new TimeframeAggregator(5);
     const agg15m = new TimeframeAggregator(15);
@@ -54,6 +90,7 @@ export class BacktestEngineV5 {
     const volumeProfile = new VolumeProfile(0.5);
     const avwap = new AVWAPEngine();
     const regimeDetector = new RegimeDetector();
+    this.structureDetector = new StructureDetector();
     const qAgent = new QLearningAgent();
 
     // Engine-level rejection counters mirror the strategy's setupDetector buckets
@@ -205,22 +242,36 @@ export class BacktestEngineV5 {
           m15: agg15m.getHistory()
         };
 
+        // Pre-calculate structure ONCE per bar to avoid redundant 15m/5m resampling
+        // across 1000+ parameter grid iterations.
+        const structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
+
+        // CRITICAL OPTIMIZATION: If no LTF trigger exists for this bar, no parameter
+        // combination can ever produce a trade. Skip the entire grid search.
+        if (!structure || !structure.ltf?.trigger) {
+          continue;
+        }
+
+        // Pre-calculate confluence zones once per bar
+        let zones = null;
+        if (p.confluenceMode) {
+          const snapshot = strategy.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: currentVix });
+          zones = ConfluenceDetector.detect(snapshot, structure);
+        }
+
         // Note: Strategy evaluates the setup. We pass the pre-computed states to save time.
-        const rec = p.confluenceMode 
-          ? await strategy.evaluateConfluence({
-              view,
-              vix: currentVix,
-              fii: mockMarketData.data.fiiBias,
-              futBar: futBar
-            })
-          : await strategy.evaluateIncremental({
-              view,
-              vwap: vwapState,
-              smc: smcState,
-              vix: currentVix,
-              fii: mockMarketData.data.fiiBias,
-              avwap: avwap.snapshot(),
-            });
+        const rec = await strategy.evaluateIncremental({
+          view,
+          vwap: vwapState,
+          smc: smcState,
+          vix: currentVix,
+          fii: mockMarketData.data.fiiBias,
+          avwap: avwap.snapshot(),
+          futBar: futBar,
+          confluenceMode: p.confluenceMode,
+          structure,
+          zones
+        });
 
         if (rec) {
           // Direction-vs-regime conflict gate (BREAKOUT is direction-agnostic).
@@ -331,9 +382,12 @@ export class BacktestEngineV5 {
   }
 
   async _fetchCandles(interval, from, to) {
-    const p = path.resolve(`data_bank/historical/nifty_spot_minute_wfa.json`);
-    const data = JSON.parse(readFileSync(p, 'utf8')).candles;
-    return data
+    if (!GLOBAL_WFA_CACHE.spot) {
+      const p = path.resolve(`data_bank/historical/nifty_spot_minute_wfa.json`);
+      GLOBAL_WFA_CACHE.spot = JSON.parse(readFileSync(p, 'utf8')).candles;
+    }
+
+    return GLOBAL_WFA_CACHE.spot
       .filter(c => {
         const d = c.date.split('T')[0];
         return (!from || d >= from) && (!to || d <= to);
@@ -342,24 +396,26 @@ export class BacktestEngineV5 {
   }
 
   _loadVix(interval) {
+    if (GLOBAL_WFA_CACHE.vix) return GLOBAL_WFA_CACHE.vix;
+
     const p = path.resolve(`data_bank/historical/india_vix_minute_wfa.json`);
     const map = new Map();
     if (existsSync(p)) {
       const data = JSON.parse(readFileSync(p, 'utf8')).candles;
       data.forEach(c => map.set(c.date, c.close));
     }
+    GLOBAL_WFA_CACHE.vix = map;
     return map;
   }
 
   _loadFutures() {
+    if (GLOBAL_WFA_CACHE.futures) return GLOBAL_WFA_CACHE.futures;
+
     const p = this._futuresPath || path.resolve(`data_bank/historical/nifty_fut_continuous_minute_wfa.json`);
     const map = new Map();
     if (!existsSync(p)) return map;
     const data = JSON.parse(readFileSync(p, 'utf8')).candles;
     for (const c of data) {
-      // Spot file timestamps are stored as `YYYY-MM-DDTHH:MM:SS.000Z` strings;
-      // futures file uses `YYYY-MM-DDTHH:MM:SS+0530`. Normalize both to the
-      // same Date.toISOString() form so spot-bar lookups hit on key equality.
       const iso = new Date(c.date).toISOString();
       map.set(iso, {
         date: new Date(c.date),
@@ -371,12 +427,16 @@ export class BacktestEngineV5 {
         oi: c.oi || 0,
       });
     }
+    GLOBAL_WFA_CACHE.futures = map;
     return map;
   }
 
   _loadFii() {
+    if (GLOBAL_WFA_CACHE.fii) return GLOBAL_WFA_CACHE.fii;
     const p = path.resolve(`data_bank/historical/fii_historical.json`);
-    return existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
+    const data = existsSync(p) ? JSON.parse(readFileSync(p, 'utf8')) : {};
+    GLOBAL_WFA_CACHE.fii = data;
+    return data;
   }
 
   _closeTrade(open, exitPrice, exitDate, exitReason, duration) {
@@ -422,5 +482,205 @@ export class BacktestEngineV5 {
     const combined = [...existing, ...dataset];
     writeFileSync(filePath, JSON.stringify(combined, null, 2));
     log.info(`Exported ${dataset.length} trade features to ${filePath}. Total pool: ${combined.length}`);
+  }
+
+  /**
+   * Generates macro context for a specific minute based on daily/weekly history
+   */
+  _getDailyContext(dateStr, dailyData) {
+    const barDate = dateStr.split('T')[0];
+    
+    // Find previous day's candle
+    const dayIdx = dailyData.findIndex(d => d.date >= barDate);
+    if (dayIdx <= 0) return null;
+    
+    const prevDay = dailyData[dayIdx - 1];
+    
+    // Calculate Traditional Pivots (Standard Institutional Levels)
+    const p = (prevDay.high + prevDay.low + prevDay.close) / 3;
+    const r1 = (2 * p) - prevDay.low;
+    const s1 = (2 * p) - prevDay.high;
+    
+    return {
+      pdh: prevDay.high,
+      pdl: prevDay.low,
+      pdc: prevDay.close,
+      pivot: p,
+      r1,
+      s1,
+      trend: prevDay.close > dailyData[dayIdx - 2]?.close ? 'BULLISH' : 'BEARISH'
+    };
+  }
+
+  static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
+    const agg5m = new TimeframeAggregator(5);
+    const agg15m = new TimeframeAggregator(15);
+    const vwap = new VWAPEngine();
+    const smc = new SMCEngineIncremental({ swingLength: 1, fvgMinSize: 5 });
+    const volumeProfile = new VolumeProfile(0.5);
+    const avwap = new AVWAPEngine();
+    const regimeDetector = new RegimeDetector();
+    const structureDetector = new StructureDetector();
+
+    const states = [];
+    let curDayDate = null;
+    let curDayHigh = -Infinity, curDayLow = Infinity;
+    let prevDayHigh = null, prevDayLow = null;
+
+    for (let i = 0; i < minuteData.length; i++) {
+      const bar = minuteData[i];
+      const barDate = bar.date.toISOString().split('T')[0];
+      const barDateFull = bar.date.toISOString();
+      
+      const c5m = agg5m.update(bar);
+      const c15m = agg15m.update(bar);
+      const vwapState = vwap.update(bar);
+      const smcState = smc.addCandle(bar);
+      
+      const dayCtx = this._getDailyContext ? this._getDailyContext(barDateFull, dailyData) : null;
+
+
+      const view = {
+        m1: minuteData.slice(Math.max(0, i - 60), i + 1),
+        get m5() {
+          const h = agg5m.getHistory();
+          return h.length > 500 ? h.slice(-500) : h;
+        },
+        get m15() {
+          const h = agg15m.getHistory();
+          return h.length > 500 ? h.slice(-500) : h;
+        }
+      };
+      const structure = structureDetector.analyzeMultiTF(view);
+      
+      let currentVix = 15;
+      if (vixHistory instanceof Map) {
+        currentVix = vixHistory.get(barDateFull) || vixHistory.get(barDate) || 15;
+      } else {
+        currentVix = vixHistory[barDateFull] || vixHistory[barDate] || 15;
+      }
+
+      
+      const state = {
+        bar,
+        vwapState,
+        smcState,
+        avwapSnapshot: avwap.snapshot(),
+        view,
+        structure,
+        vix: currentVix,
+        fii: fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 },
+        macro: dayCtx
+      };
+      states.push(state);
+    }
+    
+    // Attach trigger map for high-speed simulation
+    const triggerIndices = [];
+    for (let k = 0; k < states.length; k++) {
+      if (states[k].structure?.ltf?.trigger) triggerIndices.push(k);
+    }
+    states.triggerIndices = triggerIndices;
+
+    return states;
+  }
+
+  _runWithPrecomputed(candles, p) {
+    const { capital = 100000, weeklyExpiry = 'Thursday', preComputedStates } = p;
+    const targetDayNum = DAY_MAP[weeklyExpiry] || 4;
+    const trades = [];
+    let openTrade = null;
+    let pendingOrder = null;
+    let dailyTrades = 0;
+    let lastDate = null;
+    const qAgent = new QLearningAgent();
+    const engineRejections = { warmup: 0, regimeChop: 0, regimeConflict: 0, daily: 0, dte: 0 };
+    const regimeDetector = new RegimeDetector();
+
+    // Strategy Mock
+    const mockMarketData = { data: { niftySpot: 0, indiaVIX: 15, timestamp: '', fiiBias: null, smc: null } };
+    const mockOptionsChain = {
+      currentExpiry: null,
+      currentLotSize: LOT_SIZE,
+      getPCR: () => 1.0,
+      selectStrike: (type, criteria) => this._mockSelectStrike(type, criteria, mockMarketData)
+    };
+
+    const strategy = new this.StrategyClass(mockOptionsChain, mockMarketData, p.customConfig);
+    strategy.capital = capital;
+    strategy.backtestMode = true;
+
+    const triggerIndices = p.preComputedStates.triggerIndices || [];
+    let nextTriggerPtr = 0;
+
+    for (let i = 0; i < preComputedStates.length; i++) {
+      const state = preComputedStates[i];
+
+      // TRIGGER-HOPPING: Skip idle bars if no trade is open
+      if (!openTrade && i < (triggerIndices[nextTriggerPtr] || 999999)) {
+        i = (triggerIndices[nextTriggerPtr] || preComputedStates.length) - 1;
+        continue;
+      }
+      if (i === triggerIndices[nextTriggerPtr]) nextTriggerPtr++;
+
+      const { bar, vwapState, smcState, avwapSnapshot, view, structure, zones, vix, fii, futBar, idx } = state;
+      const barDate = bar.date.toISOString().split('T')[0];
+
+      mockMarketData.data.niftySpot = bar.close;
+      mockMarketData.data.indiaVIX = vix;
+      mockMarketData.data.timestamp = bar.date.toISOString();
+      mockMarketData.data.fiiBias = fii;
+      mockMarketData.data.smc = smcState;
+      const expiry = getNextWeeklyExpiry(bar.date, targetDayNum).toISOString();
+      mockMarketData.data.currentExpiry = expiry;
+      mockOptionsChain.currentExpiry = expiry;
+
+      const tMin = bar.date.getHours() * 60 + bar.date.getMinutes();
+      if (tMin < 9 * 60 + 30 || tMin >= 15 * 60 + 15) continue;
+
+      if (openTrade) {
+        this._manageOpenTrade(openTrade, bar, idx, trades, (t) => openTrade = t, qAgent, p.useQLearning);
+        if (!openTrade) continue;
+      }
+
+      if (pendingOrder) {
+        if (pendingOrder.optionType === 'CE' ? bar.low <= pendingOrder.limitPriceSpot : bar.high >= pendingOrder.limitPriceSpot) {
+          openTrade = { ...pendingOrder, _entryIdx: idx, entryDate: barDate };
+          pendingOrder = null;
+          dailyTrades++;
+        } else if (idx - pendingOrder._signalIdx > 15) {
+          pendingOrder = null;
+        }
+        continue;
+      }
+
+      if (lastDate !== barDate) { dailyTrades = 0; lastDate = barDate; }
+
+      if (dailyTrades < 1) {
+        if (view.m5.length < REGIME_WARMUP_BARS) { engineRejections.warmup++; continue; }
+        const regimeView = regimeDetector.detect(view.m5, vix, 1.0);
+        if (!TRENDING_REGIMES.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
+        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT' : null;
+
+        if (!structure || !structure.ltf?.trigger) continue;
+
+        const rec = strategy.evaluateIncrementalSync({
+          view, vwap: vwapState, smc: smcState, vix, fii, avwap: avwapSnapshot, futBar, confluenceMode: p.confluenceMode, structure, zones
+        });
+
+        if (rec) {
+          if (regimeDirection && rec.direction !== regimeDirection) { engineRejections.regimeConflict++; }
+          else if (rec.orderType === 'LIMIT') { pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate }; }
+          else { openTrade = { ...rec, _entryIdx: idx, entryDate: barDate }; dailyTrades++; }
+        }
+      }
+    }
+
+    return {
+      trades,
+      metrics: this._computeMetrics(trades, capital),
+      rejections: { setup: strategy.setupDetector.rejectionCounts, engine: engineRejections },
+      diagnostics: { precomputed: true }
+    };
   }
 }

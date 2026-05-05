@@ -25,11 +25,16 @@ const OUT_DIR = path.resolve('data_bank/historical');
 
 // Spot + VIX are single instruments — keep the simple loop for those.
 const INDEX_INSTRUMENTS = [
-  { name: 'NIFTY_SPOT', token: 256265, symbol: 'NIFTY 50' },
-  { name: 'INDIA_VIX', token: 264969, symbol: 'INDIA VIX' },
+  { name: 'NIFTY_SPOT', token: 256265, symbol: 'NIFTY 50', exch: 'NSE' },
+  { name: 'BANKNIFTY_SPOT', token: 260105, symbol: 'NIFTY BANK', exch: 'NSE' },
+  { name: 'SENSEX_SPOT', token: 265, symbol: 'SENSEX', exch: 'BSE' },
+  { name: 'INDIA_VIX', token: 264969, symbol: 'INDIA VIX', exch: 'NSE' },
 ];
 
-const RANGE = { from: '2022-01-01', to: '2026-05-01' };
+const RANGE = { 
+  from: '2022-01-01', 
+  to: new Date().toISOString().split('T')[0] 
+};
 const CHUNK_DAYS = 60;
 const KITE_DELAY_MS = 350;
 
@@ -61,7 +66,11 @@ async function harvestFromKite() {
   kite.setAccessToken(token);
 
   await harvestIndexes(kite);
-  await harvestContinuousFutures(kite);
+  
+  // Harvest continuous futures for all major indices
+  await harvestContinuousFutures(kite, 'NIFTY', 'NFO');
+  await harvestContinuousFutures(kite, 'BANKNIFTY', 'NFO');
+  await harvestContinuousFutures(kite, 'SENSEX', 'BFO');
 }
 
 async function harvestFromGitHub(year) {
@@ -124,56 +133,61 @@ async function harvestIndexes(kite) {
     log.info(`Harvesting ${inst.name} | ${RANGE.from} → ${RANGE.to}`);
     const candles = await fetchAcrossChunks(kite, inst.token, RANGE.from, RANGE.to, false);
     const fileName = `${inst.name.toLowerCase()}_minute_wfa.json`;
-    writeJson(path.join(OUT_DIR, fileName), {
+    const outFile = path.join(OUT_DIR, fileName);
+    
+    let existingCandles = [];
+    if (existsSync(outFile)) {
+      try {
+        const existing = JSON.parse(readFileSync(outFile, 'utf8'));
+        existingCandles = existing.candles || [];
+      } catch (e) { log.warn(`Could not read existing ${fileName}, starting fresh.`); }
+    }
+
+    const merged = [...existingCandles, ...candles];
+    const deduped = Array.from(new Map(merged.map(c => [c.date, c])).values());
+    deduped.sort((a, b) => a.date.localeCompare(b.date));
+
+    writeJson(outFile, {
       instrument: inst.symbol,
       token: inst.token,
       interval: 'minute',
       generatedAt: new Date().toISOString(),
-      candles,
+      candles: deduped,
     });
-    log.info(`  → ${candles.length} candles → ${fileName}`);
+    log.info(`  → ${deduped.length} total candles (added ${candles.length}) → ${fileName}`);
   }
 }
 
-async function harvestContinuousFutures(kite) {
-  log.info('Discovering NIFTY futures contracts via Kite instrument dump...');
-  const csv = await kite.getInstrumentsCsv('NFO');
-  const niftyFuts = parseNiftyFutures(csv);
+async function harvestContinuousFutures(kite, baseSymbol, exchange) {
+  log.info(`Discovering ${baseSymbol} futures contracts via Kite ${exchange} instrument dump...`);
+  const csv = await kite.getInstrumentsCsv(exchange);
+  const futs = parseFutures(csv, baseSymbol);
 
-  log.info(`Discovered ${niftyFuts.length} NIFTY FUT contracts in active dump:`);
-  niftyFuts.forEach(c => log.info(`  • ${c.tradingsymbol} (token ${c.token}, expiry ${c.expiry})`));
+  log.info(`Discovered ${futs.length} ${baseSymbol} FUT contracts in active dump:`);
+  futs.forEach(c => log.info(`  • ${c.tradingsymbol} (token ${c.token}, expiry ${c.expiry})`));
 
-  if (niftyFuts.length === 0) {
-    log.error('No NIFTY futures found in instrument dump — cannot proceed.');
+  if (futs.length === 0) {
+    log.warn(`No ${baseSymbol} futures found in instrument dump — skipping.`);
     return;
   }
 
-  // Sort ascending by expiry for chronological stitching.
-  niftyFuts.sort((a, b) => a.expiry.localeCompare(b.expiry));
+  futs.sort((a, b) => a.expiry.localeCompare(b.expiry));
 
   const allCandles = [];
   const contractsHarvested = [];
   const contractsFailed = [];
 
-  for (let i = 0; i < niftyFuts.length; i++) {
-    const c = niftyFuts[i];
-    // Each contract trades from listing (~3mo before expiry) to its expiry.
-    // To approximate "front-month" stitching, take this contract from the
-    // previous contract's expiry+1 (or RANGE.from for the first) to its own
-    // expiry. Kite returns whatever portion of that range it has data for.
-    const prevExpiry = i === 0 ? RANGE.from : niftyFuts[i - 1].expiry;
+  for (let i = 0; i < futs.length; i++) {
+    const c = futs[i];
+    const prevExpiry = i === 0 ? RANGE.from : futs[i - 1].expiry;
     const fromDate = addDays(prevExpiry, 1) > RANGE.from ? addDays(prevExpiry, 1) : RANGE.from;
     const toDate = c.expiry > RANGE.to ? RANGE.to : c.expiry;
 
-    if (fromDate > toDate) {
-      log.warn(`Skipping ${c.tradingsymbol}: derived range ${fromDate} → ${toDate} is empty`);
-      continue;
-    }
+    if (fromDate > toDate) continue;
 
     log.info(`Harvesting ${c.tradingsymbol} | ${fromDate} → ${toDate}`);
     try {
       const rows = await fetchAcrossChunks(kite, c.token, fromDate, toDate, true);
-      // Tag each candle so we can reconstruct which contract produced it.
       rows.forEach(r => { r.contract = c.tradingsymbol; });
       allCandles.push(...rows);
       contractsHarvested.push({ symbol: c.tradingsymbol, candles: rows.length, from: fromDate, to: toDate });
@@ -183,44 +197,46 @@ async function harvestContinuousFutures(kite) {
     }
   }
 
-  // Sort the stitched series chronologically. Within a timestamp the front-
-  // month contract wins (already sorted by expiry).
-  allCandles.sort((a, b) => a.date.localeCompare(b.date));
+  const fileName = `${baseSymbol.toLowerCase()}_fut_continuous_minute_wfa.json`;
+  const outFile = path.join(OUT_DIR, fileName);
+  
+  let existingCandles = [];
+  if (existsSync(outFile)) {
+    try {
+      const existing = JSON.parse(readFileSync(outFile, 'utf8'));
+      existingCandles = existing.candles || [];
+    } catch (e) { log.warn(`Could not read existing ${fileName}, starting fresh.`); }
+  }
 
-  // Dedup: same timestamp may appear in two contracts on rollover day. Keep
-  // the earlier-expiring contract since that was front-month at the time.
+  const merged = [...existingCandles, ...allCandles];
   const dedupedByDate = new Map();
-  for (const r of allCandles) {
+  for (const r of merged) {
     if (!dedupedByDate.has(r.date)) dedupedByDate.set(r.date, r);
   }
   const continuous = Array.from(dedupedByDate.values());
+  continuous.sort((a, b) => a.date.localeCompare(b.date));
 
   const oiNonZero = continuous.filter(r => r.oi > 0).length;
   const summary = {
     range: RANGE,
-    contractsDiscovered: niftyFuts.length,
+    contractsDiscovered: futs.length,
     contractsHarvested,
     contractsFailed,
     totalCandles: continuous.length,
     oiCoveragePct: continuous.length > 0 ? +(oiNonZero / continuous.length * 100).toFixed(1) : 0,
-    coverageGap: contractsFailed.length > 0
-      ? 'Some contracts failed — see contractsFailed[]. Older expired contracts may not be in the active dump; manual token lookup needed for full 4-year coverage.'
-      : null,
   };
 
-  const outFile = path.join(OUT_DIR, 'nifty_fut_continuous_minute_wfa.json');
   writeJson(outFile, {
-    instrument: 'NIFTY (continuous near-month)',
+    instrument: `${baseSymbol} (continuous near-month)`,
     interval: 'minute',
     generatedAt: new Date().toISOString(),
     summary,
     candles: continuous,
   });
-  log.info(`✅ Continuous futures: ${continuous.length} candles, OI coverage ${summary.oiCoveragePct}% → ${outFile}`);
-  log.info('Summary:', JSON.stringify(summary, null, 2));
+  log.info(`✅ ${baseSymbol} continuous futures: ${continuous.length} total candles (added ${allCandles.length}) → ${fileName}`);
 }
 
-function parseNiftyFutures(csv) {
+function parseFutures(csv, baseName) {
   const lines = csv.trim().split('\n');
   const header = lines[0].split(',');
   const idx = (col) => header.indexOf(col);
@@ -234,7 +250,7 @@ function parseNiftyFutures(csv) {
   const out = [];
   for (let i = 1; i < lines.length; i++) {
     const cols = lines[i].split(',').map(c => c.replace(/^"|"$/g, ''));
-    if (cols[nameCol] === 'NIFTY' && cols[typeCol] === 'FUT' && cols[segmentCol] === 'NFO-FUT') {
+    if (cols[nameCol] === baseName && cols[typeCol] === 'FUT' && (cols[segmentCol].includes('FUT'))) {
       out.push({
         token: Number(cols[tokenCol]),
         tradingsymbol: cols[symbolCol],

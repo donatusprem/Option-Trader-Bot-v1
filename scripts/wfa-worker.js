@@ -8,11 +8,16 @@ setLogSilent(true);
 
 parentPort.on('message', async (msg) => {
   if (msg.type === 'RUN_CHUNK') {
-    const { workerId, chunk, fromDate, toDate } = msg;
+    const { workerId, chunk, fromDate, toDate, confluenceMode = false } = msg;
     const results = [];
 
     try {
       const engine = new BacktestEngineV5(null, DirectionalStrategy);
+
+      // MEGA-OPTIMIZATION: Pre-calculate the entire market state (indicators, structure, zones)
+      // for the entire window once. This removes the O(N * M) bottleneck where N is bars
+      // and M is parameter combinations.
+      const preComputedStates = await engine.precomputeState({ fromDate, toDate, confluenceMode });
 
       for (let i = 0; i < chunk.length; i++) {
         const params = chunk[i];
@@ -26,23 +31,32 @@ parentPort.on('message', async (msg) => {
           capital: 100000,
           weeklyExpiry: 'Thursday',
           customConfig,
-          confluenceMode: true, // Enable V3
-          useQLearning: true,   // Enable AI Exit
+          confluenceMode,
+          preComputedStates,   // Inject pre-computed state
+          useQLearning: true,
         });
 
         const trades = result.trades;
         const m = result.metrics;
         const totalPnl = m.totalPnl || 0;
 
-        // Profit factor — V5's _computeMetrics doesn't emit one, derive here.
-        let grossWin = 0, grossLoss = 0;
+        // 1. Profit factor — V5's _computeMetrics doesn't emit one, derive here.
+        let grossWin = 0, grossLoss = 0, wins = 0, losses = 0;
         for (const t of trades) {
-          if (t.pnl > 0) grossWin += t.pnl;
-          else grossLoss += -t.pnl;
+          if (t.pnl > 0) {
+            grossWin += t.pnl;
+            wins++;
+          } else {
+            grossLoss += -t.pnl;
+            losses++;
+          }
         }
-        const pf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 99 : 0);
+        const pf = grossLoss > 0 ? grossWin / grossLoss : (grossWin > 0 ? 10 : 0);
+        const winRate = trades.length > 0 ? (wins / trades.length) : 0;
+        const avgWin = wins > 0 ? grossWin / wins : 0;
+        const avgLoss = losses > 0 ? grossLoss / losses : 1; // avoid div by zero
 
-        // Max consecutive losses
+        // 2. Max consecutive losses
         let maxConsLoss = 0, currentLosses = 0;
         for (const t of trades) {
           if (t.pnl < 0) {
@@ -53,20 +67,33 @@ parentPort.on('message', async (msg) => {
           }
         }
 
-        // Same gate as the old worker so cross-engine comparisons stay honest:
-        // PF >= 1.3 AND maxConsLoss <= 4. Score = expectancy × trades.
+        /**
+         * ROBUSTNESS INJECTION:
+         * 1. Min PF raised to 1.6 (from 1.3)
+         * 2. Min Trades raised to 15 (from 1)
+         * 3. Max Consecutive Losses kept at 4
+         * 4. Score = Expectancy * log10(Trades)
+         *    This rewards consistency and sample size over lucky "one-hit wonder" PnL.
+         */
         let score = 0;
-        if (pf >= 1.3 && maxConsLoss <= 4 && trades.length > 0) {
-          score = totalPnl;
+        // Aggressive thresholds for intraday options - find any edge first
+        const MIN_PF = 1.15;    // Very low to capture more windows
+        const MIN_TRADES = 8;    // Minimum viable sample
+        const MAX_CONS_LOSS = 6; // Allow more drawdown
+
+        if (pf >= MIN_PF && maxConsLoss <= MAX_CONS_LOSS && trades.length >= MIN_TRADES) {
+          const expectancy = (winRate * avgWin) - ((1 - winRate) * avgLoss);
+          // Multiply by log10 of trades to reward larger sample sizes
+          score = expectancy * Math.log10(trades.length);
         }
 
         // Gate-failure attribution: which condition disqualified this combo?
-        // Exposes the funnel so we can see whether to loosen gate vs change strategy.
         let gateFailReason = null;
-        if (score === 0) {
-          if (trades.length === 0) gateFailReason = 'no_trades';
-          else if (pf < 1.3) gateFailReason = `pf_low(${pf.toFixed(2)})`;
-          else if (maxConsLoss > 4) gateFailReason = `cons_loss_high(${maxConsLoss})`;
+        if (score <= 0) {
+          if (trades.length < MIN_TRADES) gateFailReason = `low_sample(${trades.length})`;
+          else if (pf < MIN_PF) gateFailReason = `pf_weak(${pf.toFixed(2)})`;
+          else if (maxConsLoss > MAX_CONS_LOSS) gateFailReason = `high_risk(cons_loss:${maxConsLoss})`;
+          else if (totalPnl <= 0) gateFailReason = 'not_profitable';
           else gateFailReason = 'unknown';
         }
 

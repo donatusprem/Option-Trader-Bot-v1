@@ -22,12 +22,19 @@
     "ltpIntervalMs": 1000,
     "optionsChainIntervalMs": 5000,
     "evaluationInterval": 10000,
-    "vixIntervalMs": 10000
+    "vixIntervalMs": 10000,
+    "sessionHeartbeatMinutes": 15
   },
   "historical": {
     "candleInterval": "minute",
     "lookbackDays": 60,
-    "indicatorWarmupBars": 50
+    "indicatorWarmupBars": 50,
+    "maxCandlesStored": 500
+  },
+  "system": {
+    "lifecycleTickMs": 1000,
+    "vixWindowBars": 60,
+    "maxHistoryDays": 5
   },
   "dashboard": {
     "httpPort": 3000,

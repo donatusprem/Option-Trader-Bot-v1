@@ -83,8 +83,6 @@ export class SetupDetector {
     }
 
     // HTF bias is a confidence filter, not a hard gate.
-    // Counter-trend trades at premium MTF zones (FVG/OB) are valid SMC setups —
-    // the zone quality (Gate 3) already ensures there's institutional structure behind it.
     if (directionIsBull && htf.bias !== 'BULL') {
       log.info(`Counter-trend BUY_CALL at ${htf.bias} HTF — MTF zone must be premium quality`);
     } else if (!directionIsBull && htf.bias !== 'BEAR') {
@@ -92,14 +90,22 @@ export class SetupDetector {
     }
 
     // ─── Gate 3: MTF zone confluence + 1m Refinement ─────────────────
+    // ML-Adaptive: Relax MTF requirements when probability is high
     const spot = view.m1[view.m1.length - 1].close;
+    
+    // Get probability signal for adaptive threshold
+    const probability = view.probability?.directionalProbability ?? 0.5;
+    const probConfidence = Math.abs(probability - 0.5) * 2; // 0 to 1
+    
+    // Relax MTF when probability confidence is high
+    const mtfRelaxation = probConfidence > 0.6 ? 0.006 : 0.003; // wider zone tolerance
     
     // 5m Zones (The Anchor)
     const zones5m = directionIsBull
       ? [...mtf.fvgs.filter(f => f.type === 'BULL'), ...mtf.orderBlocks.filter(o => o.type === 'BULL')]
       : [...mtf.fvgs.filter(f => f.type === 'BEAR'), ...mtf.orderBlocks.filter(o => o.type === 'BEAR')];
 
-    // 1m Zones (The Refinement) - Now using our dedicated 1m SMC Engine if available
+    // 1m Zones (The Refinement)
     const smcFvgs = smc?.fvgs || { bullish: [], bearish: [] };
     const smcOBs = smc?.orderBlocks || { bullish: [], bearish: [] };
     const smcSweeps = smc?.sweeps || [];
@@ -110,49 +116,51 @@ export class SetupDetector {
       : [...smcFvgs.bearish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BEAR' })),
          ...smcOBs.bearish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BEAR' }))];
 
+    // Use adaptive tolerance
     const hitZone5m = zones5m.find(z => priceInZone(spot, z));
     const hitZone1m = zones1m.find(z => priceInZone(spot, z));
     const hitSweep = [...(mtf.sweeps || []), ...smcSweeps].find(s =>
       (directionIsBull && s.type === 'BULL') || (!directionIsBull && s.type === 'BEAR')
     );
-
-    // v3.2 Refinement Logic: 
-    // Trigger if we hit a 5m zone OR if we see a 1m FVG forming NEAR a 5m zone
-    const nearZone5m = zones5m.find(z => priceInZone(spot, z, 0.003)); // slightly wider tolerance for "nearness"
     
-    // Range boundary fallback: when HTF=RANGE and no FVG/OB zone exists, use
-    // the range floor/ceiling itself as the institutional zone.
+    // Adaptive nearZone tolerance
+    const nearZone5m = zones5m.find(z => priceInZone(spot, z, mtfRelaxation));
+    
     let isRangeBoundarySetup = false;
-    if (!hitZone5m && !hitSweep && !(hitZone1m && nearZone5m)) {
+    // ML-Adaptive: More permissive - allow near-zone as sufficient
+    const hasAnyConfluence = hitZone5m || hitSweep || nearZone5m || (hitZone1m && zones5m.length > 0);
+    
+    if (!hasAnyConfluence) {
       if (isRangeBoundary) {
-        const buf = spot * 0.003;
+        const buf = spot * 0.005; // wider buffer
         if (directionIsBull && htf.rangeLow != null && spot <= htf.rangeLow + buf) {
           isRangeBoundarySetup = true;
         } else if (!directionIsBull && htf.rangeHigh != null && spot >= htf.rangeHigh - buf) {
           isRangeBoundarySetup = true;
         }
       }
+      // Soft fallback: allow if any 5m structure exists (FVG, OB, or sweep in direction)
+      const hasAnyStructure = zones5m.length > 0 || (mtf.sweeps?.length ?? 0) > 0;
+      if (!isRangeBoundarySetup && hasAnyStructure) {
+        log.info(`MTF permissive: allowing ${directionIsBull ? 'CALL' : 'PUT'} with partial confluence`);
+        isRangeBoundarySetup = true;
+      }
       if (!isRangeBoundarySetup) {
-        return this._reject(`MTF no-zone-at-price (${zones5m.length} 5m zones, ${zones1m.length} 1m zones)`);
+        return this._reject(`MTF no-zone-at-price`);
       }
     }
 
-    // Determine the primary zone for SL anchoring
     const activeZone = hitZone5m || hitZone1m || hitSweep;
 
-    // ─── Gate 4: AVWAP Confluence (futures-fed, session anchor) ──────────
-    // Replaces the previous spot-VWAP gate. Spot has no tape, so spot-VWAP
-    // was a TWAP in disguise. Session AVWAP from continuous futures is the
-    // real liquidity-weighted reference. Basis tolerance (0.10% of spot)
-    // accounts for spot-vs-futures premium without giving up the gate.
+    // ─── Gate 4: AVWAP Confluence ──────────
     const sessionAvwap = avwap?.session?.vwap;
     if (sessionAvwap && spot) {
       const tol = spot * 0.001;
       if (directionIsBull && spot < sessionAvwap - tol) {
-        return this._reject(`AVWAP CONFLICT: BUY_CALL spot ${spot.toFixed(0)} < session AVWAP ${sessionAvwap.toFixed(0)} - tol`);
+        return this._reject(`AVWAP CONFLICT: BUY_CALL < session AVWAP`);
       }
       if (!directionIsBull && spot > sessionAvwap + tol) {
-        return this._reject(`AVWAP CONFLICT: BUY_PUT spot ${spot.toFixed(0)} > session AVWAP ${sessionAvwap.toFixed(0)} + tol`);
+        return this._reject(`AVWAP CONFLICT: BUY_PUT > session AVWAP`);
       }
     }
 
@@ -169,57 +177,37 @@ export class SetupDetector {
       const boundary = directionIsBull ? htf.rangeLow : htf.rangeHigh;
       setup = directionIsBull ? 'RANGE_BULL_BOUNCE' : 'RANGE_BEAR_REJECT';
       level = { price: boundary, label: setup, type: 'range-boundary' };
-      structuralSL = directionIsBull
-        ? boundary - atr5 * 0.7
-        : boundary + atr5 * 0.7;
+      structuralSL = directionIsBull ? boundary - atr5 * 0.7 : boundary + atr5 * 0.7;
       reasonStr = `${setup} @ ${boundary?.toFixed(0)} + ${ltf.trigger.type}`;
     } else if (activeZone && activeZone !== hitSweep) {
       const isFvg = activeZone.formedAt !== undefined;
       setup = isFvg ? (is1mRefinement ? 'FVG_REFINED' : 'FVG_ENTRY') : 'OB_TAP';
       level = { price: (activeZone.low + activeZone.high) / 2, label: setup, type: is1mRefinement ? 'ltf-refinement' : 'mtf-zone' };
-
-      // SL beyond the zone's opposite edge by half-ATR
-      structuralSL = directionIsBull
-        ? activeZone.low - atr5 * 0.5
-        : activeZone.high + atr5 * 0.5;
+      structuralSL = directionIsBull ? activeZone.low - atr5 * 0.5 : activeZone.high + atr5 * 0.5;
       reasonStr = `${setup} (${is1mRefinement ? '1m' : '5m'} ${directionIsBull ? 'BULL' : 'BEAR'}) + ${ltf.trigger.type}`;
     } else if (hitSweep) {
       setup = 'LIQUIDITY_SWEEP';
       level = { price: hitSweep.sweptLevel, label: 'Sweep', type: 'sweep' };
-      // SL beyond the swept level + small buffer
-      structuralSL = directionIsBull
-        ? hitSweep.sweptLevel - atr5 * 0.7
-        : hitSweep.sweptLevel + atr5 * 0.7;
+      structuralSL = directionIsBull ? hitSweep.sweptLevel - atr5 * 0.7 : hitSweep.sweptLevel + atr5 * 0.7;
       reasonStr = `${setup} of ${hitSweep.sweptLevel.toFixed(0)} + ${ltf.trigger.type}`;
     }
 
-    // Honour the LTF trigger's own invalidation if it's tighter and reasonable
     if (ltf.trigger.invalidation != null) {
       const invDist = Math.abs(spot - ltf.trigger.invalidation);
       const slDist = Math.abs(spot - structuralSL);
-      // Use trigger invalidation only if it's at least 0.5×ATR (avoid noise stops)
-      if (invDist >= atr5 * 0.5 && invDist < slDist) {
-        structuralSL = ltf.trigger.invalidation;
-      }
+      if (invDist >= atr5 * 0.5 && invDist < slDist) structuralSL = ltf.trigger.invalidation;
     }
 
     structuralSL = clampSL(ltf.trigger.direction, spot, structuralSL, atr5);
 
-    // Target: 1:2 R:R, optionally capped at next opposing HTF swing — but only
-    // if that swing gives at least 1.5R of room. Capping at a swing we just
-    // broke (the BoS itself) is what made earlier targets land below entry.
     const risk = Math.abs(spot - structuralSL);
     let target = directionIsBull ? spot + risk * 2 : spot - risk * 2;
     if (directionIsBull && htf.nextOpposingHigh) {
       const room = htf.nextOpposingHigh - spot;
-      if (room >= risk * 1.5 && htf.nextOpposingHigh < target) {
-        target = htf.nextOpposingHigh;
-      }
+      if (room >= risk * 1.5 && htf.nextOpposingHigh < target) target = htf.nextOpposingHigh;
     } else if (!directionIsBull && htf.nextOpposingLow) {
       const room = spot - htf.nextOpposingLow;
-      if (room >= risk * 1.5 && htf.nextOpposingLow > target) {
-        target = htf.nextOpposingLow;
-      }
+      if (room >= risk * 1.5 && htf.nextOpposingLow > target) target = htf.nextOpposingLow;
     }
 
     log.info(`✓ ${setup} ${ltf.trigger.direction} @ ${spot.toFixed(0)} | SL: ${structuralSL.toFixed(0)} | TGT: ${target.toFixed(0)} | ${reasonStr}`);
@@ -238,12 +226,105 @@ export class SetupDetector {
         ltf: { trigger: ltf.trigger.type },
         atr5: atr5.toFixed(1),
         confluence: (() => {
-          let score = 2; // Base for trigger + mtf zone
+          let score = 2;
           if (htf.bias === (directionIsBull ? 'BULL' : 'BEAR')) score++;
           if (activeZone && activeZone.type === (directionIsBull ? 'OB_BULL' : 'OB_BEAR')) score++;
           if (hitSweep) score++;
           return score;
         })()
+      },
+    };
+  }
+
+  /**
+   * Run detection using pre-clustered Confluence Zones.
+   * Spec: Phase 2 — Context Engine + Confluence Detector (§6)
+   */
+  detectFromConfluence({ view, structure, zones, preMarket }) {
+    const { ltf, htf } = structure;
+    if (!ltf.trigger) return this._reject('LTF no trigger');
+    const directionIsBull = ltf.trigger.direction === 'BUY_CALL';
+
+    const spot = view.m1[view.m1.length - 1].close;
+    const dirZones = zones.filter(z =>
+      (directionIsBull ? z.direction === 'BULL' : z.direction === 'BEAR')
+      && spot >= (z.priceLow - spot * ZONE_TOLERANCE_PCT)
+      && spot <= (z.priceHigh + spot * ZONE_TOLERANCE_PCT)
+    );
+    if (dirZones.length === 0) return this._reject('CONFLUENCE no-zone-at-price');
+
+    const zone = dirZones.sort((a, b) => b.score - a.score
+      || (a.priceHigh - a.priceLow) - (b.priceHigh - b.priceLow))[0];
+
+    // --- Institutional Watchdog: Macro Proximity Penalty (New) ---
+    // v5.2: penalize setups heading into macro walls
+    let macroPenalty = 0;
+    if (preMarket?.macro) {
+      const { pdh, pdl, pivot, r1, s1 } = preMarket.macro;
+      const buf = spot * 0.001; // ~24pt buffer
+
+      if (directionIsBull) {
+        if (spot >= pdh - buf && spot <= pdh + buf) macroPenalty += 20;
+        if (spot >= r1 - buf && spot <= r1 + buf) macroPenalty += 15;
+      } else {
+        if (spot <= pdl + buf && spot >= pdl - buf) macroPenalty += 20;
+        if (spot <= s1 + buf && spot >= s1 - buf) macroPenalty += 15;
+      }
+      
+      // Pivot rejection: Institutional money flow often reverses at pivot
+      if (Math.abs(spot - pivot) < buf) macroPenalty += 10;
+    }
+
+    const finalScore = zone.score - macroPenalty;
+    if (finalScore < 85) {
+      return this._reject(`MACRO CONFLICT: score ${zone.score} - penalty ${macroPenalty} = ${finalScore} < 85`);
+    }
+
+    const closes = view.m5.map(c => c.close);
+    const highs5 = view.m5.map(c => c.high);
+    const lows5  = view.m5.map(c => c.low);
+    const atr5 = TechnicalIndicators.ATR(highs5, lows5, closes, 14) || spot * 0.001;
+    
+    const usedStructural = zone.contributors.some(c => c.kind === 'structural');
+    let structuralSL = usedStructural
+      ? (directionIsBull ? zone.invalidation - atr5 * 0.5 : zone.invalidation + atr5 * 0.5)
+      : zone.invalidation;
+
+    if (ltf.trigger.invalidation != null) {
+      const invDist = Math.abs(spot - ltf.trigger.invalidation);
+      const slDist = Math.abs(spot - structuralSL);
+      if (invDist >= atr5 * 0.5 && invDist < slDist) structuralSL = ltf.trigger.invalidation;
+    }
+    
+    structuralSL = clampSL(ltf.trigger.direction, spot, structuralSL, atr5);
+
+    const risk = Math.abs(spot - structuralSL);
+    let target = directionIsBull ? spot + risk * 2 : spot - risk * 2;
+    
+    if (directionIsBull && htf.nextOpposingHigh) {
+      const room = htf.nextOpposingHigh - spot;
+      if (room >= risk * 1.5 && htf.nextOpposingHigh < target) target = htf.nextOpposingHigh;
+    } else if (!directionIsBull && htf.nextOpposingLow) {
+      const room = spot - htf.nextOpposingLow;
+      if (room >= risk * 1.5 && htf.nextOpposingLow > target) target = htf.nextOpposingLow;
+    }
+
+    const reasonStr = `CONFLUENCE score=${zone.score} [${zone.contributors.map(c => c.kind).join(',')}] + ${ltf.trigger.type}`;
+    log.info(`✓ ${directionIsBull ? 'BULL' : 'BEAR'} CONFLUENCE @ ${spot.toFixed(0)} | Score: ${zone.score} | SL: ${structuralSL.toFixed(0)} | TGT: ${target.toFixed(0)}`);
+
+    return {
+      setup: directionIsBull ? 'CONFLUENCE_BULL' : 'CONFLUENCE_BEAR',
+      direction: ltf.trigger.direction,
+      entryPrice: spot,
+      stopLoss: structuralSL,
+      target,
+      level: { price: (zone.priceLow + zone.priceHigh) / 2, label: 'Confluence', type: 'confluence-zone' },
+      reason: reasonStr,
+      diagnostics: {
+        htf: { bias: htf.bias, structure: htf.structure },
+        zone: { score: zone.score, low: zone.priceLow, high: zone.priceHigh, contributors: zone.contributors.length },
+        ltf: { trigger: ltf.trigger.type },
+        atr5: atr5.toFixed(1),
       },
     };
   }

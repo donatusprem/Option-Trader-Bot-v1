@@ -415,10 +415,35 @@ export class StructureDetector {
    * @returns {{ htf, mtf, ltf }}
    */
   analyzeMultiTF(view) {
-    const htf = classifyHTF(view.m15);
+    const m1  = view.m1;
+    const m5  = view.m5;
+    const m15 = view.m15;
+
+    const last15m = m15[m15.length - 1]?.date?.getTime();
+    const last5m  = m5[m5.length - 1]?.date?.getTime();
+
+    // 1. HTF Analysis (15m) - Cache until new candle
+    if (!this._cacheHTF || this._lastHTFTime !== last15m) {
+      const slice15 = m15.length > 500 ? m15.slice(-500) : m15;
+      this._cacheHTF = classifyHTF(slice15);
+      this._lastHTFTime = last15m;
+    }
+    const htf = this._cacheHTF;
+
+    // 2. MTF Analysis (5m) - Cache until new candle
+    if (!this._cacheMTF || this._lastMTFTime !== last5m) {
+      const slice5 = m5.length > 500 ? m5.slice(-500) : m5;
+      const effectiveBias = htf.bias !== 'NONE' ? htf.bias : (htf.rangeBias || 'NONE');
+      this._cacheMTF = classifyMTF(slice5, effectiveBias);
+      this._lastMTFTime = last5m;
+    }
+    const mtf = this._cacheMTF;
+
+    // 3. LTF Analysis (1m) - Always fresh, but only needs 5 bars for patterns
+    const slice1 = m1.length > 5 ? m1.slice(-5) : m1;
     const effectiveBias = htf.bias !== 'NONE' ? htf.bias : (htf.rangeBias || 'NONE');
-    const mtf = classifyMTF(view.m5, effectiveBias);
-    const ltf = { trigger: detectLTFTrigger(view.m1, effectiveBias) };
+    const ltf = { trigger: detectLTFTrigger(slice1, effectiveBias) };
+
 
     if (htf.bias !== this.lastBias) {
       log.info(`HTF bias: ${this.lastBias || 'INIT'} → ${htf.bias} | structure=${htf.structure} | swings=${htf.lastSwingHigh?.toFixed?.(0)}/${htf.lastSwingLow?.toFixed?.(0)}`);
@@ -427,6 +452,7 @@ export class StructureDetector {
 
     return { htf, mtf, ltf };
   }
+
 }
 
 // Standalone exports for tests / external composition

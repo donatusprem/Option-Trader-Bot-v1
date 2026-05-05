@@ -59,7 +59,12 @@
       "Bash(ps -o pid,etime,pcpu,rss -p 71532)",
       "Bash(pmset -g therm)",
       "Bash(memory_pressure)",
-      "Bash(ps -arcwwwxo pid,pcpu,pmem,rss,command)"
+      "Bash(ps -arcwwwxo pid,pcpu,pmem,rss,command)",
+      "Bash(node --test tests/volume-profile.test.js)",
+      "Bash(node)",
+      "Bash(node --test tests/avwap.test.js)",
+      "Bash(python3 -c ' *)",
+      "Bash(node --test tests/backtest-v5-futures.test.js)"
     ]
   },
   "enableAllProjectMcpServers": true,

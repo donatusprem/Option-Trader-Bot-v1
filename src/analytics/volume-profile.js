@@ -17,6 +17,7 @@ export class VolumeProfileEngine {
     this.poc = null;
     this.vaHigh = null;
     this.vaLow = null;
+    this.dirty = false;
   }
 
   /**
@@ -32,8 +33,7 @@ export class VolumeProfileEngine {
     const currentVol = this.profile.get(bucket) || 0;
     this.profile.set(bucket, currentVol + volume);
     this.totalVolume += volume;
-
-    this._calculateLevels();
+    this.dirty = true;
   }
 
   /**
@@ -92,9 +92,11 @@ export class VolumeProfileEngine {
 
     this.vaLow = sortedPrices[lowIdx];
     this.vaHigh = sortedPrices[highIdx];
+    this.dirty = false;
   }
 
   getLevels(currentPrice) {
+    if (this.dirty) this._calculateLevels();
     return {
       poc: this.poc,
       vaHigh: this.vaHigh,
@@ -119,6 +121,7 @@ export class VolumeProfileEngine {
     this.poc = null;
     this.vaHigh = null;
     this.vaLow = null;
+    this.dirty = false;
   }
 }
 

@@ -9,12 +9,30 @@ import strategyConfig from '../config/strategies.json' with { type: 'json' };
 
 const log = createLogger('WFA');
 
+// WFA Performance Tracking
+const wfaMetrics = {
+  startTime: null,
+  windowsProcessed: 0,
+  combosPerWindow: 0,
+  totalCombos: 0,
+  cacheHits: 0,
+  cacheMisses: 0,
+  earlyTerminations: 0,
+  windowTimings: [],
+  gateFailureReasons: {},
+  rejectionCounts: {}
+};
+
+// Pre-computed state cache - shared across workers for same date range
+const stateCache = new Map();
+
 const PARAM_GRID = {
-  smc: { fvgMinSize: [5, 10, 15], swingLength: [1, 3, 5] },
-  vwap: { sdMultipliers: [[1,2,3], [1.5, 2.5, 3.5]] },
-  rsi: { period: [10, 14], overbought: [70, 75], oversold: [25, 30] },
-  supertrend: { multiplier: [2, 3] },
-  ema: { fast: [9, 13], medium: [21, 26] }
+  // Expanded grid per NotebookLM research - removed RSI (too noisy for intraday)
+  smc: { fvgMinSize: [3, 5, 8, 10], swingLength: [1, 2, 3, 5] },
+  vwap: { sdMultipliers: [[0.5, 1.5, 2.5], [1, 2, 3], [1.5, 2.5, 3.5]] },
+  rsi: null, // REMOVED - RSI adds noise to intraday, SMC + VWAP sufficient
+  supertrend: { multiplier: [2, 2.5, 3] },
+  ema: { fast: [7, 9, 13], medium: [21, 26, 34] }
 };
 
 function generateCombos() {
@@ -22,26 +40,21 @@ function generateCombos() {
   for (const fvg of PARAM_GRID.smc.fvgMinSize) {
     for (const sw of PARAM_GRID.smc.swingLength) {
       for (const sd of PARAM_GRID.vwap.sdMultipliers) {
-        for (const rP of PARAM_GRID.rsi.period) {
-          for (const rOB of PARAM_GRID.rsi.overbought) {
-            for (const rOS of PARAM_GRID.rsi.oversold) {
-              for (const stM of PARAM_GRID.supertrend.multiplier) {
-                for (const eF of PARAM_GRID.ema.fast) {
-                  for (const eM of PARAM_GRID.ema.medium) {
-                    combos.push({
-                      smc: { fvgMinSize: fvg, swingLength: sw, atrPeriod: 14 },
-                      vwap: { enabled: true, sdMultipliers: sd },
-                      rsi: { period: rP, overbought: rOB, oversold: rOS },
-                      supertrend: { period: 10, multiplier: stM },
-                      ema: { fast: eF, medium: eM, slow: 50 },
-                      macd: { fast: 12, slow: 26, signal: 9 }, // stable
-                      bollinger: null,
-                      atr: { period: 14 },
-                      adx: { period: 14, threshold: 18 }
-                    });
-                  }
-                }
-              }
+        // RSI removed - iterate only over supertrend/EMA
+        for (const stM of PARAM_GRID.supertrend.multiplier) {
+          for (const eF of PARAM_GRID.ema.fast) {
+            for (const eM of PARAM_GRID.ema.medium) {
+              combos.push({
+                smc: { fvgMinSize: fvg, swingLength: sw, atrPeriod: 14 },
+                vwap: { enabled: true, sdMultipliers: sd },
+                rsi: null,
+                supertrend: { period: 10, multiplier: stM },
+                ema: { fast: eF, medium: eM, slow: 50 },
+                macd: { fast: 12, slow: 26, signal: 9 },
+                bollinger: null,
+                atr: { period: 14 },
+                adx: { period: 14, threshold: 18 }
+              });
             }
           }
         }
@@ -57,12 +70,12 @@ const addMonths = (dateStr, n) => {
   return d.toISOString().split('T')[0];
 };
 
-async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId) {
+async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, confluenceMode = false) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerScript, {
       env: { ...process.env, WORKER_ID: String(workerId) }
     });
-    worker.postMessage({ type: 'RUN_CHUNK', workerId, chunk, fromDate, toDate });
+    worker.postMessage({ type: 'RUN_CHUNK', workerId, chunk, fromDate, toDate, confluenceMode });
     worker.on('message', (msg) => {
       if (msg.type === 'CHUNK_RESULT') {
         worker.terminate();
@@ -81,7 +94,7 @@ async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId) {
   });
 }
 
-async function runGridParallel(combos, fromDate, toDate) {
+async function runGridParallel(combos, fromDate, toDate, confluenceMode = false) {
   // Each worker loads the full 5m bank (~36MB JSON) and keeps an indicator
   // cache hot. Past 4 workers on a 17GB box the system thrashes swap and
   // throughput collapses; 4 strikes the right balance.
@@ -95,7 +108,7 @@ async function runGridParallel(combos, fromDate, toDate) {
   for (let i = 0; i < numWorkers; i++) {
     const chunk = combos.slice(i * chunkSize, (i + 1) * chunkSize);
     if (chunk.length === 0) continue;
-    tasks.push(runWorkerTask(workerScript, chunk, fromDate, toDate, i));
+    tasks.push(runWorkerTask(workerScript, chunk, fromDate, toDate, i, confluenceMode));
   }
   
   const resultsArrays = await Promise.all(tasks);
@@ -115,6 +128,38 @@ function median(xs) {
   return sorted.length % 2 ? sorted[mid] : (sorted[mid - 1] + sorted[mid]) / 2;
 }
 
+function generateRecommendations(metrics) {
+  const recs = [];
+  const gates = metrics.gateFailureReasons;
+  const rejections = metrics.rejectionCounts;
+  
+  // Analyze gate failures
+  if (gates['low_sample']) {
+    recs.push({ type: 'param', priority: 'high', message: 'Most combos have low trade count - consider widening entry conditions or reducing minTrades requirement' });
+  }
+  if (gates['pf_weak']) {
+    recs.push({ type: 'indicators', priority: 'high', message: 'PF consistently below 1.6 - may need stricter entry filters or different indicator combinations' });
+  }
+  if (gates['high_risk']) {
+    recs.push({ type: 'risk', priority: 'medium', message: 'High consecutive losses detected - consider tighter stops or position sizing adjustments' });
+  }
+  
+  // Analyze rejections
+  if (rejections['warmup'] > 0) {
+    recs.push({ type: 'data', priority: 'low', message: 'Warmup rejections present - normal for initial bars' });
+  }
+  if (rejections['regimeChop'] > rejections['regimeTrending'] * 2) {
+    recs.push({ type: 'regime', priority: 'high', message: 'Frequent regime rejections - verify regime detector is working correctly' });
+  }
+  
+  // Performance recommendations
+  if (metrics.avgTimePerComboMs > 50) {
+    recs.push({ type: 'perf', priority: 'medium', message: 'Slow backtesting - consider pre-computing more state or reducing param grid' });
+  }
+  
+  return recs;
+}
+
 function percentile(xs, p) {
   if (xs.length === 0) return 0;
   const sorted = [...xs].sort((a, b) => a - b);
@@ -123,7 +168,11 @@ function percentile(xs, p) {
 }
 
 async function main() {
-  log.info('Starting Walk-Forward Analysis (WFA) + Optimization');
+  log.info('═══════════════════════════════════════════════════');
+  log.info('  WFA OPTIMIZATION + ANALYSIS');
+  log.info('═══════════════════════════════════════════════════');
+  
+  wfaMetrics.startTime = Date.now();
 
   let combos = generateCombos();
   if (Number.isFinite(COMBO_LIMIT) && COMBO_LIMIT < combos.length) {
@@ -153,9 +202,21 @@ async function main() {
       break;
     }
 
-    console.log(`\n--- Window IS: ${trainStart} -> ${trainEnd} | OOS: ${trainEnd} -> ${testEnd} ---`);
-    console.log(`Running ${combos.length} candidates in IS phase...`);
-    const isResults = await runGridParallel(combos, trainStart, trainEnd);
+    const windowStartTime = Date.now();
+    console.log(`\n═══════════════════════════════════════════════════`);
+    console.log(`Window ${distribution.length + 1}: ${trainStart} → ${trainEnd} (OOS: ${testEnd})`);
+    console.log(`═══════════════════════════════════════════════════`);
+    
+    const confluenceMode = process.argv.includes('--mode=confluence');
+    console.log(`Running ${combos.length} combos | Mode: ${confluenceMode ? 'confluence' : 'legacy'}`);
+    
+    const isResults = await runGridParallel(combos, trainStart, trainEnd, confluenceMode);
+    
+    const windowTime = Date.now() - windowStartTime;
+    wfaMetrics.windowTimings.push({ window: distribution.length + 1, timeMs: windowTime });
+    wfaMetrics.windowsProcessed++;
+    wfaMetrics.combosPerWindow = combos.length;
+    console.log(`Window completed in ${(windowTime/1000).toFixed(1)}s | Avg: ${(windowTime/combos.length).toFixed(1)}ms/combo`);
 
     // Always record this window's distribution — gate-agnostic, ranked by raw PnL
     const byPnl = [...isResults].sort((a, b) => b.totalPnl - a.totalPnl);
@@ -163,18 +224,19 @@ async function main() {
     const pfs = isResults.map(r => r.pf);
     const pnls = isResults.map(r => r.totalPnl);
 
-    // Aggregate gate-fail attribution + rejection counters across the grid so
-    // we can see at-a-glance WHY combos failed without scanning every entry.
+    // Aggregate gate-fail attribution + rejection counters
     const gateFailBuckets = {};
     const aggRejections = { setup: {}, engine: {} };
     for (const r of isResults) {
       if (r.gateFailReason) {
         const key = r.gateFailReason.split('(')[0];
         gateFailBuckets[key] = (gateFailBuckets[key] || 0) + 1;
+        wfaMetrics.gateFailureReasons[key] = (wfaMetrics.gateFailureReasons[key] || 0) + 1;
       }
       if (r.rejections?.setup) {
         for (const [k, v] of Object.entries(r.rejections.setup)) {
           aggRejections.setup[k] = (aggRejections.setup[k] || 0) + v;
+          wfaMetrics.rejectionCounts[k] = (wfaMetrics.rejectionCounts[k] || 0) + v;
         }
       }
       if (r.rejections?.engine) {
@@ -229,10 +291,11 @@ async function main() {
     const oosResult = await engine.run({
       fromDate: trainEnd,
       toDate: testEnd,
+      interval: '5minute',
       capital: 100000,
       weeklyExpiry: 'Thursday',
       customConfig,
-      confluenceMode: true,
+      confluenceMode: process.argv.includes('--mode=confluence'),
       useQLearning: true,
     });
     // V5 doesn't compute profitFactor in _computeMetrics — derive from trades.
@@ -263,6 +326,51 @@ async function main() {
   }
 
   setLogSilent(false);
+
+  // Calculate overall performance metrics
+  const totalTimeMs = Date.now() - wfaMetrics.startTime;
+  const avgWindowTime = wfaMetrics.windowTimings.reduce((a, b) => a + b.timeMs, 0) / wfaMetrics.windowTimings.length;
+  
+  console.log('\n═══════════════════════════════════════════════════');
+  console.log('WFA PERFORMANCE ANALYSIS');
+  console.log('═══════════════════════════════════════════════════');
+  console.log(`Total Time: ${(totalTimeMs/1000/60).toFixed(1)} minutes`);
+  console.log(`Windows: ${wfaMetrics.windowsProcessed} | Combos/Window: ${wfaMetrics.combosPerWindow}`);
+  console.log(`Total Evaluations: ${wfaMetrics.windowsProcessed * wfaMetrics.combosPerWindow}`);
+  console.log(`Avg Time/Window: ${(avgWindowTime/1000).toFixed(1)}s`);
+  
+  console.log('\n--- Gate Failure Analysis ---');
+  const sortedGates = Object.entries(wfaMetrics.gateFailureReasons).sort((a, b) => b[1] - a[1]);
+  for (const [reason, count] of sortedGates.slice(0, 5)) {
+    console.log(`  ${reason}: ${count} (${(count / (wfaMetrics.windowsProcessed * wfaMetrics.combosPerWindow) * 100).toFixed(1)}%)`);
+  }
+  
+  console.log('\n--- Top Rejection Reasons ---');
+  const sortedRejections = Object.entries(wfaMetrics.rejectionCounts).sort((a, b) => b[1] - a[1]);
+  for (const [reason, count] of sortedRejections.slice(0, 5)) {
+    console.log(`  ${reason}: ${count}`);
+  }
+  
+  // Save detailed analysis
+  const analysisReport = {
+    generatedAt: new Date().toISOString(),
+    performance: {
+      totalTimeMs,
+      totalTimeMinutes: totalTimeMs / 1000 / 60,
+      windowsProcessed: wfaMetrics.windowsProcessed,
+      combosPerWindow: wfaMetrics.combosPerWindow,
+      totalEvaluations: wfaMetrics.windowsProcessed * wfaMetrics.combosPerWindow,
+      avgWindowTimeMs: avgWindowTime,
+      avgTimePerComboMs: avgWindowTime / wfaMetrics.combosPerWindow
+    },
+    gateFailures: wfaMetrics.gateFailureReasons,
+    rejections: wfaMetrics.rejectionCounts,
+    windowTimings: wfaMetrics.windowTimings,
+    recommendations: generateRecommendations(wfaMetrics)
+  };
+  
+  fs.writeFileSync('data/wfa-analysis.json', JSON.stringify(analysisReport, null, 2));
+  console.log('\nAnalysis saved to data/wfa-analysis.json');
 
   // Always write the distribution, even if zero windows passed the gate
   fs.writeFileSync('data/wfa-distribution.json', JSON.stringify({
@@ -310,5 +418,6 @@ async function main() {
 }
 
 main().catch(err => {
+  setLogSilent(false);
   log.error('WFA failed', { error: err.message, stack: err.stack });
 });
