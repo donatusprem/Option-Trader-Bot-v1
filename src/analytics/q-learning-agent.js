@@ -94,8 +94,14 @@ export class QLearningAgent {
 
   // ─── State Encoding ───────────────────────────────────────────────────────
 
+  /**
+   * Enhanced state with "early exit" features:
+   * - peakRetention: % of peak profit still held (0-100%)
+   * - barsSincePeak: how long since we had max profit
+   * - profitAcceleration: making new highs or giving back?
+   */
   _stateKey(trade, snap) {
-    const { worst, best, ageMinutes = 0, currentVix = 15, vwapDistPct = 0, smcDistPct = 0 } = snap;
+    const { worst, best, ageMinutes = 0, currentVix = 15, vwapDistPct = 0, smcDistPct = 0, barsSincePeak = 0 } = snap;
     const entry = trade.entryPrice || 1;
     const hwm   = trade.highWaterMark || entry;
 
@@ -103,6 +109,14 @@ export class QLearningAgent {
     const peakGain   = ((hwm   - entry) / entry) * 100;
     const distToSl   = trade.stopLoss != null ? ((worst - trade.stopLoss) / entry) * 100 : 50;
     const distToTgt  = trade.target   != null ? ((trade.target - worst)   / entry) * 100 : 50;
+    
+    // Peak retention: how much of the peak profit is still in the trade
+    // 100% = still at peak, 0% = given back all profit
+    const peakRetention = peakGain > 0 ? Math.max(0, Math.min(100, (pnlPct / peakGain) * 100)) : 0;
+    
+    // Profit acceleration: is price making new highs or consolidating/giving back?
+    // Compare current worst to best (if worst ≈ best, we're making new highs)
+    const profitAcceleration = worst >= best * 0.98 ? 'accel' : (worst <= best * 0.9 ? 'revers' : 'flat');
 
     return [
       this._bucket(pnlPct,    [-30, -20, -10, 0, 10, 20, 40]),
@@ -114,7 +128,10 @@ export class QLearningAgent {
       trade.breakevenShieldActive ? '1' : '0',
       this._bucket(peakGain,  [0, 5, 15, 30, 50]),
       this._bucket(vwapDistPct, [-2, -1, -0.5, 0.5, 1, 2]),
-      this._bucket(smcDistPct, [0, 0.5, 1, 2, 5])
+      this._bucket(smcDistPct, [0, 0.5, 1, 2, 5]),
+      this._bucket(peakRetention, [0, 25, 50, 75, 95]),         // NEW: peak retention
+      this._bucket(barsSincePeak, [0, 5, 15, 30, 60]),           // NEW: bars since peak
+      profitAcceleration                                 // NEW: profit acceleration
     ].join('|');
   }
 
@@ -128,17 +145,80 @@ export class QLearningAgent {
   // ─── Rewards ─────────────────────────────────────────────────────────────
 
   _stepReward(snap) {
-    // Small negative step: penalise holding (theta decay proxy)
-    return -0.01;
+    // Enhanced step reward to encourage early exit when giving back profits
+    // Key: If we're in profit but starting to give it back, small negative 
+    // becomes larger negative to encourage EXIT action
+    
+    const { worst, best, barsSincePeak = 0 } = snap;
+    const entry = snap.entryPrice || 1;
+    const hwm = snap.highWaterMark || entry;
+    
+    const currentPnl = ((worst - entry) / entry) * 100;
+    const peakPnl = ((hwm - entry) / entry) * 100;
+    
+    let reward = -0.01; // base holding penalty (theta decay proxy)
+    
+    // If we had significant profit (>10%) and gave back >50% of it, increase penalty
+    // This trains the agent to exit early when profit is evaporating
+    if (peakPnl > 10 && currentPnl < peakPnl * 0.5) {
+      reward = -0.05; // stronger penalty to encourage exit
+    }
+    
+    // If we've been at peak for a long time (barsSincePeak high) but no exit, 
+    // slightly increase penalty (time decay)
+    if (barsSincePeak > 30 && peakPnl > 5) {
+      reward = -0.02;
+    }
+    
+    return reward;
   }
 
-  _terminalReward(pnlPct, exitReason) {
-    if (pnlPct >= 20)  return  2.0;   // big win
-    if (pnlPct >= 5)   return  1.0;   // decent win
-    if (pnlPct >= 0)   return  0.2;   // scratch
-    if (pnlPct >= -10) return -0.5;   // small loss
-    if (pnlPct >= -20) return -1.0;   // hit hard cap
-    return -2.0;                       // disaster
+  /**
+   * Enhanced terminal reward with "regret" learning.
+   * Penalize exits that left money on table, reward exits that preserved gains.
+   * 
+   * @param {number} finalPnlPct — realised P&L % 
+   * @param {string} exitReason — 'TARGET'|'SL'|'MANUAL'|'TIME'|'TRAILING'
+   */
+  _terminalReward(finalPnlPct, exitReason, snap = {}) {
+    const { highWaterMark = 0, entryPrice = 1 } = snap;
+    
+    const peakPct = highWaterMark > 0 ? ((highWaterMark - entryPrice) / entryPrice) * 100 : finalPnlPct;
+    
+    // Base reward from PnL
+    let reward = 0;
+    if (finalPnlPct >= 20)  reward =  2.0;   // big win
+    else if (finalPnlPct >= 5)   reward =  1.0;   // decent win
+    else if (finalPnlPct >= 0)   reward =  0.2;   // scratch
+    else if (finalPnlPct >= -10) reward = -0.5;   // small loss
+    else if (finalPnlPct >= -20) reward = -1.0;   // hit hard cap
+    else reward = -2.0;                       // disaster
+    
+    // REGRET ADJUSTMENT: Did we leave money on the table?
+    // If we hit target but could have gotten more (peak > target), that's regret
+    if (exitReason === 'TARGET' && peakPct > finalPnlPct + 5) {
+      // Minor regret - left some profit on table
+      reward *= 0.8;
+    }
+    
+    // If we exited manually/trailing but there was more to get (peak >> final)
+    // This is "regret" - we exited too early
+    if ((exitReason === 'MANUAL' || exitReason === 'TRAILING') && peakPct > finalPnlPct + 10) {
+      reward -= 0.3; // penalize for leaving money on table
+    }
+    
+    // WISDOM ADJUSTMENT: Did we time it well?
+    // If we hit SL but had been in profit (should have exited earlier) - that's bad wisdom
+    if (exitReason === 'SL' && peakPct > 5) {
+      reward -= 0.2; // penalty for not exiting when we had profit
+    }
+    
+    // If we exited at target and captured most of the move (good wisdom)
+    if (exitReason === 'TARGET' && peakPct - finalPnlPct < 5) {
+      reward += 0.1; // bonus for good timing
+    }
+    
+    return reward;
   }
 
   // ─── Q-Table Helpers ─────────────────────────────────────────────────────
@@ -156,17 +236,41 @@ export class QLearningAgent {
 
   _load() {
     try { 
-      if (existsSync(Q_TABLE_PATH)) {
-        const data = JSON.parse(readFileSync(Q_TABLE_PATH, 'utf8'));
-        // Backward compatibility with just the Q-table
-        if (data.q && data.eps) {
-          this.eps = data.eps;
-          return data.q;
+      // Try worker-specific file first, then fall back to main file
+      const workerPath = process.env.WORKER_ID
+        ? Q_TABLE_PATH.replace('.json', `_worker_${process.env.WORKER_ID}.json`)
+        : null;
+      
+      let data = null;
+      
+      // Try worker file if exists
+      if (workerPath && existsSync(workerPath)) {
+        data = JSON.parse(readFileSync(workerPath, 'utf8'));
+      }
+      // Fall back to main file if no worker file or main file has newer data
+      else if (existsSync(Q_TABLE_PATH)) {
+        const mainData = JSON.parse(readFileSync(Q_TABLE_PATH, 'utf8'));
+        // Use main file if worker file doesn't exist
+        if (!data) {
+          data = mainData;
         } else {
-          return data;
+          // Use whichever has more states (more training)
+          const workerStates = Object.keys(data.q || {}).length;
+          const mainStates = Object.keys(mainData.q || {}).length;
+          data = mainStates > workerStates ? mainData : data;
         }
       }
-      return {}; 
+      
+      if (!data) return {};
+      
+      // Check for eps - use typeof to properly handle eps=0
+      if (data.q && typeof data.eps === 'number') {
+        this.eps = data.eps;
+        return data.q;
+      } else if (data.q) {
+        return data.q;
+      }
+      return data;
     }
     catch { return {}; }
   }
@@ -179,7 +283,7 @@ export class QLearningAgent {
       const filePath = process.env.WORKER_ID
         ? Q_TABLE_PATH.replace('.json', `_worker_${process.env.WORKER_ID}.json`)
         : Q_TABLE_PATH;
-      writeFileSync(filePath, JSON.stringify({ q: this.q, eps: this.eps }));
+      writeFileSync(filePath, JSON.stringify({ q: this.q, eps: this.eps }, null, 2) + '\n');
     } catch { /* non-fatal */ }
   }
 

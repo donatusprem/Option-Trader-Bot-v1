@@ -30,6 +30,10 @@ export class ContextEngine {
     // VP History (Naked POCs)
     this.vpHistorical = []; // [{ date, poc, vah, val, untouched: true }]
 
+    // Options Volume Tracking
+    this.optionsVolumeHistory = []; // [{ timestamp, total, ce, pe }]
+    this.lastOptionsVolume = { total: 0, ce: 0, pe: 0 };
+
     // State tracking
     this.curDayDate = null;
     this.vixBuffer = []; // Circular buffer for rolling mean/stdev
@@ -49,6 +53,38 @@ export class ContextEngine {
     this.intradayHigh = -Infinity;
     this.intradayLow = Infinity;
     this.orSettled = false;
+    
+    this.optionsChain = null; // Will be set via setOptionsChain()
+  }
+
+  /**
+   * Set the options chain for volume tracking
+   */
+  setOptionsChain(optionsChain) {
+    this.optionsChain = optionsChain;
+  }
+
+  /**
+   * Update options volume from chain
+   */
+  _updateOptionsVolume() {
+    if (!this.optionsChain?.getTotalVolume) return;
+    
+    const vol = this.optionsChain.getTotalVolume();
+    this.lastOptionsVolume = vol;
+    
+    // Only add to history if volume changed significantly (>5%)
+    const lastEntry = this.optionsVolumeHistory[this.optionsVolumeHistory.length - 1];
+    if (!lastEntry || Math.abs(vol.total - lastEntry.total) / (lastEntry.total || 1) > 0.05) {
+      this.optionsVolumeHistory.push({
+        timestamp: Date.now(),
+        ...vol
+      });
+      // Cap history
+      if (this.optionsVolumeHistory.length > 100) {
+        this.optionsVolumeHistory.shift();
+      }
+    }
   }
 
   /**
@@ -97,6 +133,9 @@ export class ContextEngine {
     this.avwap.update(futuresCandle);
     this.vpToday.addCandle(futuresCandle);
     this._lastFutClose = futuresCandle.close;
+    
+    // 8. Update Options Volume
+    this._updateOptionsVolume();
 
     return this.snapshot(vix);
   }
@@ -110,6 +149,10 @@ export class ContextEngine {
       vp: {
         developing: vpLevels,
         naked: this.vpHistorical.filter(h => h.untouched)
+      },
+      optionsVolume: {
+        current: this.lastOptionsVolume,
+        history: this.optionsVolumeHistory.slice(-10) // last 10 updates
       },
       macro: {
         vix: vix || null,

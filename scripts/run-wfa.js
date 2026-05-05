@@ -369,15 +369,13 @@ async function main() {
     recommendations: generateRecommendations(wfaMetrics)
   };
   
-  fs.writeFileSync('data/wfa-analysis.json', JSON.stringify(analysisReport, null, 2));
+  fs.writeFileSync('data/wfa-analysis.json', JSON.stringify(analysisReport, null, 2) + '\n');
   console.log('\nAnalysis saved to data/wfa-analysis.json');
 
   // Always write the distribution, even if zero windows passed the gate
-  fs.writeFileSync('data/wfa-distribution.json', JSON.stringify({
-    generatedAt: new Date().toISOString(),
-    config: { trainMonths, testMonths, latestDate, totalCombos: combos.length, topK: TOP_K },
-    windows: distribution,
-  }, null, 2));
+fs.writeFileSync('data/wfa-distribution.json', JSON.stringify({
+    distribution, generatedAt: new Date().toISOString()
+  }, null, 2) + '\n');
   log.info(`Wrote WFA distribution to data/wfa-distribution.json (${distribution.length} windows × top ${TOP_K})`);
 
   if (windows.length === 0) {
@@ -394,7 +392,7 @@ async function main() {
     windows,
     summary: { medianWfoe, verdict: medianWfoe >= 0.6 ? 'PASS' : 'FAIL' },
   };
-  fs.writeFileSync('data/wfa-report.json', JSON.stringify(report, null, 2));
+  fs.writeFileSync('data/wfa-report.json', JSON.stringify(report, null, 2) + '\n');
   log.info('Wrote WFA report to data/wfa-report.json');
 
   if (medianWfoe >= 0.6 && bestParamsOverall) {

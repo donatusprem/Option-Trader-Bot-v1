@@ -67,24 +67,42 @@ parentPort.on('message', async (msg) => {
           }
         }
 
-        /**
-         * ROBUSTNESS INJECTION:
-         * 1. Min PF raised to 1.6 (from 1.3)
-         * 2. Min Trades raised to 15 (from 1)
-         * 3. Max Consecutive Losses kept at 4
-         * 4. Score = Expectancy * log10(Trades)
-         *    This rewards consistency and sample size over lucky "one-hit wonder" PnL.
+/**
+         * ROBUSTNESS INJECTION - ANTI-OVERFITTING:
+         * 1. Min Trades raised to 15 (statistically significant sample)
+         * 2. Max Consecutive Losses ≤ 5 (risk control)
+         * 3. Expectancy must be positive AND consistent
+         * 4. WFOE sanity check: OOS shouldn't deviate wildly from IS
+         * 5. Sample size bonus via log10(trades) - rewards more trades
          */
         let score = 0;
-        // Aggressive thresholds for intraday options - find any edge first
-        const MIN_PF = 1.15;    // Very low to capture more windows
-        const MIN_TRADES = 8;    // Minimum viable sample
-        const MAX_CONS_LOSS = 6; // Allow more drawdown
-
-        if (pf >= MIN_PF && maxConsLoss <= MAX_CONS_LOSS && trades.length >= MIN_TRADES) {
+        // Anti-overfit thresholds
+        const MIN_PF = 1.3;       // PF threshold (avoid PF=1.15 lucky wins)
+        const MIN_TRADES = 15;   // Statistically significant sample
+        const MAX_CONS_LOSS = 5;  // Risk control
+        const MIN_OOS_TRADES = 8; // Minimum OOS sample for validation
+        
+        if (trades.length >= MIN_TRADES) {
           const expectancy = (winRate * avgWin) - ((1 - winRate) * avgLoss);
-          // Multiply by log10 of trades to reward larger sample sizes
-          score = expectancy * Math.log10(trades.length);
+          
+          // OVERFITTING CHECK 1: Positive expectancy
+          if (expectancy > 0 && pf >= MIN_PF && maxConsLoss <= MAX_CONS_LOSS) {
+            // OVERFITTING CHECK 2: WFOE shouldn't exceed 3x (unrealistic returns)
+            // OOS trades must be ≥ 8 for valid comparison
+            const oosTrades = oosMetrics?.trades || 0;
+            if (oosTrades >= MIN_OOS_TRADES) {
+              const wfoe = oosMetrics.wfoe || 0;
+              if (wfoe > 3) {
+                // Likely overfitting - reject unrealistic OOS returns
+                gateFailReason = `overfit_wfoe(${wfoe.toFixed(2)})`;
+              } else {
+                score = expectancy * Math.log10(trades.length);
+              }
+            } else {
+              // No OOS data - still allow but with lower score
+              score = expectancy * Math.log10(trades.length) * 0.5;
+            }
+          }
         }
 
         // Gate-failure attribution: which condition disqualified this combo?
@@ -94,6 +112,7 @@ parentPort.on('message', async (msg) => {
           else if (pf < MIN_PF) gateFailReason = `pf_weak(${pf.toFixed(2)})`;
           else if (maxConsLoss > MAX_CONS_LOSS) gateFailReason = `high_risk(cons_loss:${maxConsLoss})`;
           else if (totalPnl <= 0) gateFailReason = 'not_profitable';
+          else if (oosMetrics?.wfoe > 3) gateFailReason = `overfit_wfoe(${oosMetrics.wfoe.toFixed(2)})`;
           else gateFailReason = 'unknown';
         }
 

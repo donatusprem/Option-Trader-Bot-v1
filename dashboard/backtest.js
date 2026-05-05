@@ -1,9 +1,10 @@
 /**
  * Backtest UI — collects parameters, calls /api/backtest, renders results.
  * Works both embedded in index.html (single-page) and as standalone backtest.html.
+ * Depends on dashboard/lib.js for shared utilities.
  */
 
-const BT_API = `http://${location.hostname}:${location.port}/api`;
+const BT_API = window.DashboardUtils?.getApiBaseUrl() || '/api';
 
 // When standalone (backtest.html): run the clock and set default toDate ourselves
 if (typeof connect === 'undefined') {

@@ -300,9 +300,12 @@ export class TradeLifecycleManager {
       });
     }
 
-    // Q-Learning: Propagate terminal reward
+    // Q-Learning: Propagate terminal reward with regret context
     const pnlPct = ((exitPrice - trade.entryPrice) / trade.entryPrice) * 100;
-    this.qAgent.learn(pnlPct, finalReason);
+    this.qAgent.learn(pnlPct, finalReason, {
+      highWaterMark: trade.highWaterMark,
+      entryPrice: trade.entryPrice
+    });
   }
 
 

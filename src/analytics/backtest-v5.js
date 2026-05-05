@@ -318,7 +318,10 @@ export class BacktestEngineV5 {
       const exitPrem = t.optionType === 'CE' ? Math.max(bar.close - t.strike, 0.05) : Math.max(t.strike - bar.close, 0.05);
       const closed = this._closeTrade(t, exitPrem, bar.date, 'expiry', idx - t._entryIdx);
       trades.push(closed);
-      if (useQLearning) qAgent.learn((closed.pnl / t.totalCost) * 100, closed.exitReason);
+      if (useQLearning) qAgent.learn((closed.pnl / t.totalCost) * 100, closed.exitReason, {
+        highWaterMark: t.highWaterMark,
+        entryPrice: t.entryPrice
+      });
       setOpen(null);
       return;
     }
@@ -352,7 +355,10 @@ export class BacktestEngineV5 {
     if (exit) {
       const closed = this._closeTrade(t, exit.exitPrice, bar.date, exit.reason, idx - t._entryIdx);
       trades.push(closed);
-      if (useQLearning) qAgent.learn((closed.pnl / t.totalCost) * 100, closed.exitReason);
+      if (useQLearning) qAgent.learn((closed.pnl / t.totalCost) * 100, closed.exitReason, {
+        highWaterMark: t.highWaterMark,
+        entryPrice: t.entryPrice
+      });
       setOpen(null);
     }
   }

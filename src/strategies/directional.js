@@ -30,6 +30,7 @@ import { ContextEngine } from '../analytics/context-engine.js';
 import { ConfluenceDetector } from '../analytics/confluence-detector.js';
 import { SetupDetectorV3 } from '../analytics/setup-detector-v3.js';
 import MetaFilter from '../analytics/meta-filter.js';
+import { ProbabilityEngine } from '../analytics/probability-engine.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
 import defaultConfig from '../../config/default.json' with { type: 'json' };
@@ -73,6 +74,185 @@ export class DirectionalStrategy {
       enabled: this.cfg.metaFilter?.enabled ?? true,
       minScore: this.cfg.metaFilter?.minScore ?? 0.5,
     });
+
+    // Structured Discretion: Probability Engine for confidence-weighted entry
+    this.probabilityEngine = new ProbabilityEngine();
+  }
+
+  /**
+   * Lightweight probability estimation for discretionary filtering.
+   * Computes confidence without ML model - based on regime strength + structural clarity.
+   */
+  _computeLightweightProbability(view, regime) {
+    // 1. Regime confidence: trending = higher confidence
+    let regimeConfidence = 0.5;
+    if (regime.regime === 'TRENDING_UP' || regime.regime === 'TRENDING_DOWN') {
+      regimeConfidence = 0.7 + (regime.confidence || 0) * 0.3;
+    } else if (regime.regime === 'BREAKOUT') {
+      regimeConfidence = 0.6;
+    }
+
+    // 2. Structural clarity: clear HTF bias = higher confidence
+    const htf = view.m15[view.m15.length - 1]?.close > view.m15[0]?.close ? 1 : 0;
+    const mtfClarity = Math.abs(view.m5[view.m5.length - 1]?.close - view.m5[0]?.close) / view.m5[0]?.close || 0;
+    
+    // 3. Combine: regime 60% + structure 40%
+    const directionalProbability = regime.regime === 'TRENDING_UP' ? 0.7 :
+                                    regime.regime === 'TRENDING_DOWN' ? 0.3 : 0.5;
+    
+    const confidence = (regimeConfidence * 0.6) + (Math.min(mtfClarity * 10, 1) * 0.4);
+    
+    return {
+      directionalProbability,
+      confidence,
+      up: regime.regime === 'TRENDING_UP' ? 0.65 : 0.40,
+      down: regime.regime === 'TRENDING_DOWN' ? 0.65 : 0.40,
+      flat: 0.20
+    };
+  }
+
+  /**
+   * Calculate ATR (Average True Range) for volatility-adjusted position sizing
+   */
+  _calculateATR(candles, period = 14) {
+    if (!candles || candles.length < period) return null;
+    
+    const trValues = [];
+    for (let i = 1; i < candles.length; i++) {
+      const high = candles[i].high;
+      const low = candles[i].low;
+      const prevClose = candles[i - 1].close;
+      const tr = Math.max(
+        high - low,
+        Math.abs(high - prevClose),
+        Math.abs(low - prevClose)
+      );
+      trValues.push(tr);
+    }
+    
+    if (trValues.length < period) return null;
+    
+    // Simple moving average of last 'period' TR values
+    const recentTR = trValues.slice(-period);
+    return recentTR.reduce((a, b) => a + b, 0) / period;
+  }
+
+  /**
+   * Calculate Days to Expiry (DTE)
+   */
+  _calculateDTE(expiryDate, referenceTs) {
+    if (!expiryDate || !referenceTs) return null;
+    const expiry = new Date(expiryDate);
+    const now = new Date(referenceTs);
+    const diffMs = expiry - now;
+    const diffDays = diffMs / (1000 * 60 * 60 * 24);
+    return Math.max(0, diffDays);
+  }
+
+  /**
+   * Get strategy parameters based on current regime.
+   * Different regimes require different indicator settings and entry rules.
+   * 
+   * @param {object} regimeView - regime detection result
+   * @returns {object} strategy parameters
+   */
+  _getRegimeStrategyParams(regimeView, dte = null) {
+    const { regime, confidence = 0.5 } = regimeView;
+    const isExpiryDay = dte !== null && dte <= 1;
+    
+    // Base parameters (default)
+    const baseParams = {
+      // MTF zone strictness: how strict the MTF confluence requirements are
+      mtfStrictness: 0.5,
+      // Minimum momentum for entry (higher = stricter)
+      minMomentum: 0.5,
+      // Position size multiplier (1.0 = normal)
+      sizeMultiplier: 1.0,
+      // Stop loss buffer multiplier (1.0 = normal)
+      slBufferMultiplier: 1.0,
+      // Whether to require LTF trigger strictly
+      requireLtfTrigger: true,
+      // Strategy type for logging
+      strategyType: 'directional',
+      // Option selection: ITM for expiry day range, ATM for normal
+      optionSelection: isExpiryDay ? 'ITM' : 'ATM',
+      // Expiry day special mode
+      expiryDayMode: isExpiryDay
+    };
+
+    // SPECIAL: RANGEBOUND + EXPIRY DAY = ITM option buying on S/R bounces
+    if ((regime === 'RANGE' || regime === 'RANGEBOUND') && isExpiryDay) {
+      return {
+        ...baseParams,
+        mtfStrictness: 0.3,  // Very permissive - any setup counts
+        minMomentum: 0.2,    // Low threshold for S/R bounces
+        sizeMultiplier: 0.8, // Reduced size still
+        slBufferMultiplier: 1.5,
+        requireLtfTrigger: false, // Can override for S/R bounce
+        strategyType: 'expiry_range_ITM',
+        expiryDayMode: true,
+        optionSelection: 'ITM',
+        // Special: target premium percentage (not points)
+        targetPremiumPct: 50, // 50% of premium as target
+        stopLossPremiumPct: 25, // 25% stop loss
+        maxHoldMinutes: 45 // Fast exit
+      };
+    }
+
+    switch (regime) {
+      case 'TRENDING_UP':
+      case 'TRENDING_DOWN':
+        // TRENDING: Use momentum strategy - allow more setups, tighter stops
+        return {
+          ...baseParams,
+          mtfStrictness: 0.4,  // More permissive (more opportunities in trend)
+          minMomentum: 0.3,    // Lower threshold (trend is your friend)
+          sizeMultiplier: 1.2, // Bigger size in trending market
+          slBufferMultiplier: 1.0,
+          requireLtfTrigger: true,
+          strategyType: 'momentum'
+        };
+
+      case 'RANGE':
+      case 'RANGEBOUND':
+        // RANGE: Use mean reversion - stricter entry, wider stops
+        return {
+          ...baseParams,
+          mtfStrictness: 0.7,  // Stricter (wait for better setups)
+          minMomentum: 0.7,    // Higher threshold (don't fight range)
+          sizeMultiplier: 0.7, // Smaller size in range
+          slBufferMultiplier: 1.5, // Wider stops for range bounces
+          requireLtfTrigger: true,
+          strategyType: 'mean_reversion'
+        };
+
+      case 'VOLATILE':
+        // VOLATILE: Reduce size significantly, wider stops, fewer trades
+        return {
+          ...baseParams,
+          mtfStrictness: 0.8,  // Very strict (only best setups)
+          minMomentum: 0.8,    // High threshold
+          sizeMultiplier: 0.5, // Half size in volatile market
+          slBufferMultiplier: 2.0, // Double buffer for volatile
+          requireLtfTrigger: true,
+          strategyType: 'volatile'
+        };
+
+      case 'BREAKOUT':
+        // BREAKOUT: Allow with moderate strictness
+        return {
+          ...baseParams,
+          mtfStrictness: 0.5,
+          minMomentum: 0.5,
+          sizeMultiplier: 1.0,
+          slBufferMultiplier: 1.2,
+          requireLtfTrigger: true,
+          strategyType: 'breakout'
+        };
+
+      default:
+        return baseParams;
+    }
   }
 
   /**
@@ -122,11 +302,58 @@ export class DirectionalStrategy {
       : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
         : null;
 
+    // ─── REGIME-SPECIFIC STRATEGY SELECTION ───────────────────────────────────
+    // Different regimes require different indicator settings and entry rules
+    // Get DTE for expiry day detection
+    const currentExpiry = this.optionsChain?.currentExpiry;
+    const dte = currentExpiry ? this._calculateDTE(currentExpiry, referenceTs) : null;
+    const strategyParams = this._getRegimeStrategyParams(regimeView, dte);
+    
     // Build the multi-TF view once per evaluation
     const view = buildTimeframeView(candles);
     if (view.m15.length < 12 || view.m5.length < 20) {
-      return null; // not enough resampled history yet
+      return null; // not enough resample history yet
     }
+
+    // ─── STRUCTURED DISCRETION: Compute probability confidence ──────────────
+    // This is a lightweight probability estimate for discretionary filtering
+    // without requiring full ML model loading
+    const probability = this._computeLightweightProbability(view, regimeView);
+    view.probability = probability; // Attach to view for setup-detector
+
+    // ─── ATR Calculation for dynamic position sizing ─────────────────────
+    const atrPeriod = this.cfg.indicators?.atr?.period || 14;
+    const atrCurrent = this._calculateATR(candles, atrPeriod);
+    const atrMedian = this._calculateATR(candles.slice(0, -atrPeriod), atrPeriod) || atrCurrent;
+    const sizingOptions = { 
+      probabilityConfidence: probability?.confidence || 0.5,
+      atrCurrent,
+      atrMedian
+    };
+
+    // Store for passing to _calculatePositionSize
+    this._currentSizingOptions = sizingOptions;
+
+    // ─── CONTEXT ENGINE: Get Volume Profile + Options Volume + AVWAP data ───
+    // Ensure context engine has latest options chain
+    this.contextEngine.setOptionsChain(this.optionsChain);
+    const ctxSnapshot = this.contextEngine.update(candles[candles.length - 1], { indiaVIX: vix });
+    const vpData = ctxSnapshot?.vp || {};
+    const optVol = ctxSnapshot?.optionsVolume?.current || {};
+    
+    // Add volume profile + options volume for confluence
+    const vpLevels = vpData?.developing || {};
+    const volumeProfile = {
+      poc: vpLevels.poc || null,
+      vah: vpLevels.vaHigh || null,
+      val: vpLevels.vaLow || null,
+      profile: vpLevels,
+      // Options volume data
+      optionsTotal: optVol.total || 0,
+      optionsCE: optVol.ce || 0,
+      optionsPE: optVol.pe || 0,
+      optionsPCR: optVol.total > 0 ? (optVol.pe / optVol.ce) : 1
+    };
 
     // ─── STEP 1: Pre-market context (PDH/PDL/OR — used for diagnostics + future caps) ──
     const preMarketCtx = this.preMarket.build({
@@ -147,7 +374,16 @@ export class DirectionalStrategy {
     // ─── STEP 3: Setup composition (HTF + MTF zone + LTF trigger) ────────
     // The setup detector enforces the HTF / MTF / LTF gates internally and
     // accumulates rejection counts so we can diagnose the funnel.
-    const setup = this.setupDetector.detect({ view, structure, preMarket: preMarketCtx, vwap: vwapState, smc: smcState });
+    // Pass regime-specific strategy params for adaptive filtering
+    const setup = this.setupDetector.detect({ 
+      view, 
+      structure, 
+      preMarket: preMarketCtx, 
+      vwap: vwapState, 
+      smc: smcState,
+      strategyParams,
+      volumeProfile
+    });
 
     if (!setup || !setup.setup) {
       this.lastSignal = {
@@ -201,7 +437,7 @@ export class DirectionalStrategy {
       ...this.cfg.strikeSelection, ...strikeParams,
     });
     let sizing = selectedStrike
-      ? this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta)
+      ? this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta, this._currentSizingOptions)
       : null;
 
     // Gamma-first: require delta ≥ 0.40. If the capital-adaptive pick falls short
@@ -219,7 +455,7 @@ export class DirectionalStrategy {
           ...this.cfg.strikeSelection, ...params,
         });
         if (!candidate || Math.abs(candidate.delta) < MIN_DELTA) continue;
-        const candidateSizing = this._calculatePositionSize(candidate.price, setup.stopLoss, spot, candidate.delta);
+        const candidateSizing = this._calculatePositionSize(candidate.price, setup.stopLoss, spot, candidate.delta, this._currentSizingOptions);
         if (candidateSizing && candidateSizing.lots > 0) {
           upgraded = candidate;
           upgradedSizing = candidateSizing;
@@ -370,10 +606,16 @@ export class DirectionalStrategy {
   }
 
   /**
-   * Calculate position size using fixed 1% risk per trade.
-   * Falls back to 1 lot at elevated risk if 1% < single-lot risk (small accounts).
-   */
-  _calculatePositionSize(premium, slIndex, spot, delta = 0.5) {
+    * Calculate position size using dynamic sizing based on:
+    * - Base risk per trade (1%)
+    * - Probability confidence (higher confidence = larger size)
+    * - Volatility (lower ATR = larger size, higher ATR = smaller size)
+    * 
+    * Formula: lots = base_risk_lots * (prob_confidence / 0.5) * (atr_median / atr_current)
+    */
+  _calculatePositionSize(premium, slIndex, spot, delta = 0.5, options = {}) {
+    const { probabilityConfidence = 0.5, atrCurrent = null, atrMedian = null } = options;
+    
     const capital = this.capital;
     const riskPct = risk.riskPerTrade?.percent || 1.0;
     const riskBudget = capital * (riskPct / 100);
@@ -384,23 +626,48 @@ export class DirectionalStrategy {
     const costPerLot = premium * this.lotSize;
     const riskPerLot = Math.max(1, slDistance * Math.abs(delta) * this.lotSize);
 
-    const maxLotsByRisk = Math.floor(riskBudget / riskPerLot);
+    const baseMaxLotsByRisk = Math.floor(riskBudget / riskPerLot);
     const maxLotsByCost = Math.floor(capital * 0.90 / costPerLot);
     const configMaxLots = risk.positionLimits.maxLotsPerTrade;
 
-    let lots = Math.min(maxLotsByRisk, maxLotsByCost, configMaxLots);
+    let baseLots = Math.min(baseMaxLotsByRisk, maxLotsByCost, configMaxLots);
 
-    // Small-account fallback: take 1 lot at elevated risk if affordable.
-    // The structural SL anchors the trade to an institutional zone — even if risk
-    // exceeds 1%, the zone invalidation gives a clear thesis-based exit.
-    if (lots <= 0 && costPerLot <= capital * 0.90) {
-      lots = 1;
+    // ─── DYNAMIC SIZING: Adjust based on probability confidence and volatility ───
+    // Confidence multiplier: 0.5 = neutral, 1.0 = max confidence → up to 2x size
+    const confidenceMultiplier = probabilityConfidence / 0.5;
+    
+    // Volatility multiplier: lower ATR = larger size (more stable)
+    // Higher ATR = smaller size (more volatile = tighter stops needed)
+    let volatilityMultiplier = 1.0;
+    if (atrCurrent && atrMedian && atrMedian > 0) {
+      // Cap at 2x for very low vol, scale down for high vol
+      volatilityMultiplier = Math.min(2.0, Math.max(0.5, atrMedian / atrCurrent));
     }
 
-    if (lots <= 0) return { lots: 0, capitalRiskPct: 0 };
+    const finalMultiplier = confidenceMultiplier * volatilityMultiplier;
+    const finalLots = Math.floor(baseLots * finalMultiplier);
 
-    const capitalRiskPct = (lots * riskPerLot) / capital * 100;
-    return { lots, capitalRiskPct };
+    // Small-account fallback: take 1 lot at elevated risk if affordable.
+    if (finalLots <= 0 && costPerLot <= capital * 0.90) {
+      // Even with fallback, respect minimum confidence threshold
+      if (probabilityConfidence >= 0.4) {
+        return { lots: 1, capitalRiskPct: (riskPerLot / capital * 100), dynamicSizing: { confidenceMultiplier, volatilityMultiplier, finalMultiplier: 1.0 } };
+      }
+      return { lots: 0, capitalRiskPct: 0, reason: 'low_confidence' };
+    }
+
+    if (finalLots <= 0) return { lots: 0, capitalRiskPct: 0 };
+
+    const capitalRiskPct = (finalLots * riskPerLot) / capital * 100;
+    return { 
+      lots: finalLots, 
+      capitalRiskPct,
+      dynamicSizing: {
+        confidenceMultiplier: confidenceMultiplier.toFixed(2),
+        volatilityMultiplier: volatilityMultiplier.toFixed(2),
+        finalMultiplier: finalMultiplier.toFixed(2)
+      }
+    };
   }
 
   /**
@@ -454,7 +721,7 @@ export class DirectionalStrategy {
 
     if (!selectedStrike) return null;
 
-    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
+    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta, this._currentSizingOptions);
     if (!sizing || sizing.lots <= 0) return null;
 
     const slIndexPts = Math.abs(spot - setup.stopLoss);
@@ -521,7 +788,7 @@ export class DirectionalStrategy {
 
     if (!selectedStrike) return null;
 
-    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
+    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta, this._currentSizingOptions);
     if (!sizing || sizing.lots <= 0) return null;
 
     const slIndexPts = Math.abs(spot - setup.stopLoss);
@@ -594,7 +861,7 @@ export class DirectionalStrategy {
 
     if (!selectedStrike) return null;
 
-    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta);
+    const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta, this._currentSizingOptions);
     if (!sizing || sizing.lots <= 0) return null;
 
     const slIndexPts = Math.abs(spot - setup.stopLoss);

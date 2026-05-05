@@ -5,6 +5,105 @@
 
 ---
 
+## 2026-05-05 — MAJOR OVERHAUL: Structured Discretion (Hybrid) Trading
+
+### The Problem: WFA Revealed Strategy Was Not Robust
+
+**WFA Results (60-120 combos, 45 windows, 18-32 min each):**
+- Pass rate: 0-6.7% depending on thresholds
+- Best "win" was WFOE=8.86 on just 12 trades → overfitting
+- MTF filter rejected 386K-2.9M signals (too strict)
+- Most windows had 0 trades due to hard gates
+
+**Root Cause Analysis:**
+1. **Overfitting**: Fixed parameter grids can't adapt to regime changes
+2. **Hard gates**: SMC/MTF/ADX are binary filters - no nuance
+3. **No discretion**: System had no way to "override" when probability was high
+4. **Fixed sizing**: No dynamic position sizing based on confidence
+
+### Research: What Professional Traders Do
+
+From NotebookLM research on systematic vs discretionary trading:
+
+> "The best traders combine both approaches. They use what's called **structured discretion** or **systematic discretionary** trading."
+
+> "Rules define the setup. Discretion filters the trades. Rules govern the execution."
+
+**Key insight**: "Discretion, applied wisely, can avoid the curve-fitting trap" - because discretionary traders can sense when patterns don't feel right.
+
+### The New Philosophy: Pro Trader = Disciplined Rules + Smart Discretion
+
+| Aspect | Current (Broken) | New (Pro) |
+|--------|-----------------|-----------|
+| Entry | Fixed SMC/MTF rules (binary) | Confidence-weighted, regime-aware |
+| Sizing | Fixed lot | Dynamic (volatility + probability) |
+| Exit | Static SL/Target | Q-Learning adaptive |
+| Filtering | Hard gates (pass/fail) | Probability-weighted discretion |
+| Regime | Single strategy | Strategy-per-regime mapping |
+
+### Implementation Plan
+
+1. **Confidence-Weighted Entry** (src/strategies/directional.js)
+   ```
+   IF probability_confidence > 0.6 AND regime_trending:
+      ALLOW entry (discretionary override)
+   ELSE IF strict_SMC_MTF_confluence:
+      ALLOW entry (disciplined)
+   ELSE:
+      NO ENTRY (patience)
+   ```
+
+2. **Dynamic Position Sizing** (src/risk/risk-manager.js)
+   ```
+   size = base_lot * (probability_confidence / 0.5) * (atr_current / atr_median)
+   ```
+
+3. **Enhanced Q-Learning for Exits** (src/analytics/q-learning-agent.js)
+   - Train on "when did I exit early and miss more" vs "when did I hold too long"
+   - Make Q-learning aggressive: decide when to exit BEFORE SL/TARGET
+
+4. **Regime-Specific Strategies** (src/analytics/regime-detector-v2.js)
+   - TRENDING: Use momentum (EMA crossover, breakout)
+   - CHOPPY: Use mean reversion (VWAP bands, Bollinger)
+   - VOLATILE: Reduce size, wider stops
+
+5. **Structured Discretion Framework** (src/analytics/setup-detector.js)
+   - Rules define valid setups (systematic)
+   - Probability provides discretion filter
+   - Risk rules govern execution (unchanged)
+
+### Files Modified
+- `src/analytics/setup-detector.js` - probability-weighted filtering, discretionary overrides
+- `src/strategies/directional.js` - probability engine integration, lightweight probability
+- `src/analytics/q-learning-agent.js` - worker-specific Q-table loading, epsilon fix, trailing newline
+- `dashboard/lib.js` - shared utilities for API URL derivation
+- `dashboard/backtest.js` - use shared lib.js
+- `config/strategies.json` - trailing newline added
+- `scripts/run-wfa.js`, `scripts/wfa-worker.js` - trailing newlines, anti-overfitting gates
+- Various JSON output files - trailing newlines
+
+### Completed Features
+1. ✅ **Structured Discretion Framework** - probability-weighted entry with override thresholds
+2. ✅ **Discretionary Override** at 75%+ confidence compensates for weak MTF/LTF
+3. ✅ **Lightweight Probability** - computed in directional.js without full ML loading
+4. ✅ **Dynamic Position Sizing** - volatility-adjusted + probability-weighted sizing
+5. ✅ **Enhanced Q-Learning Exits** - "regret-aware" exit training
+6. ✅ **Regime-Specific Strategy Selection** - adapt MTF strictness per regime
+7. ✅ **Volume Profile Integration** - Futures VP (POC/VAH/VAL) for entry confluence
+8. ✅ **Options Volume Integration** - CE/PE volume + PCR for institutional buildup detection
+9. ✅ **Expiry Day Special Mode** (NEW!) - ITM option buying in range-bound market
+   - Activates when RANGEBOUND + DTE ≤ 1
+   - Uses ITM options (less theta decay)
+   - Lower mtfStrictness for S/R bounce setups
+   - Faster exit (45 min max), premium-based SL
+10. ✅ **Worker-specific Q-tables** - proper loading/saving with epsilon=0 support
+11. ✅ **Trailing newlines** - all JSON files comply with lint standards
+12. ✅ **Dashboard modularization** - lib.js with shared utilities
+
+### Test Results: 71/71 pass ✅
+
+---
+
 ## 2026-05-04 (continued) — Phase 5: Sequential Model + Phase 6: Integration
 
 **Session**: Created sequential model (LSTM-style) and integrated probability engine into bot.

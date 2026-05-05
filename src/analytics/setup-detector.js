@@ -58,23 +58,81 @@ export class SetupDetector {
   }
 
   /**
-   * Run the layered detection.
+   * Run the layered detection with STRUCTURED DISCRETION.
+   *
+   * Philosophy: Rules define the setup → Discretion filters → Risk rules execute
    *
    * @param {object} params
    * @param {{m1, m5, m15}}      params.view       — multi-TF candle view
    * @param {object}             params.structure  — output of StructureDetector.analyzeMultiTF
-   * @param {object}             params.preMarket  — PDH/PDL/OR context (for opposing-level cap)
+   * @param {object}             params.preMarket  — PDH/PDL/OR context
+   * @param {object}            params.probability — probability engine output (optional)
+   * @param {object}            params.strategyParams — regime-specific strategy params
+   * @param {object}            params.volumeProfile — VP data (poc, vah, val)
    * @returns {object|null} setup result or null
    */
-  detect({ view, structure, preMarket, vwap, smc, avwap }) {
+  detect({ view, structure, preMarket, vwap, smc, avwap, probability, strategyParams, volumeProfile }) {
     const { htf, mtf, ltf } = structure;
     const fiiSentiment = preMarket?.fii_sentiment || 'Neutral';
-
-    // ─── Gate 1: LTF trigger must exist ────────────
-    if (!ltf.trigger) {
-      return this._reject('LTF no trigger');
+    
+    // Get regime-specific parameters for adaptive filtering
+    const mtfStrictness = strategyParams?.mtfStrictness ?? 0.5;
+    const requireLtfTrigger = strategyParams?.requireLtfTrigger ?? true;
+    
+    // ─── VOLUME PROFILE CONFluence ─────────────────────────────────────────
+    // Use POC/VAH/VAL + Options Volume as additional confluence for entry
+    const vpPoc = volumeProfile?.poc || null;
+    const vpVah = volumeProfile?.vah || null;
+    const vpVal = volumeProfile?.val || null;
+    const spotForVp = view.m1[view.m1.length - 1]?.close;
+    
+    // Futures VP confluence (POC based)
+    let vpConfluence = 0;
+    if (spotForVp && vpPoc) {
+      const distToPoc = Math.abs(spotForVp - vpPoc) / spotForVp;
+      if (distToPoc < 0.001) vpConfluence = 0.3; // within 0.1%
+      else if (distToPoc < 0.003) vpConfluence = 0.15; // within 0.3%
     }
-    const directionIsBull = ltf.trigger.direction === 'BUY_CALL';
+    
+    // Options Volume Confluence - high options volume = more institutional interest
+    let optionsConfluence = 0;
+    const optTotal = volumeProfile?.optionsTotal || 0;
+    const optPCR = volumeProfile?.optionsPCR || 1;
+    if (optTotal > 100000) { // Threshold for significant options activity
+      // High volume = institutional interest - boost confidence
+      // PCR indicates directional bias: >1.5 = PE heavy (bearish), <0.7 = CE heavy (bullish)
+      if (optPCR >= 0.8 && optPCR <= 1.3) {
+        optionsConfluence = 0.2; // balanced - moderate boost
+      } else if (optPCR > 1.5) {
+        optionsConfluence = 0.15; // PE heavy - some bearish interest
+      } else if (optPCR < 0.7) {
+        optionsConfluence = 0.15; // CE heavy - some bullish interest
+      }
+    }
+    
+    const totalConfluence = vpConfluence + optionsConfluence;
+    
+    // ─── DISCRETIONARY LAYER: Probability-weighted entry ────────────────
+    // Get probability confidence: 0 = no idea, 1 = very confident
+    // Also factor in Volume Profile + Options Volume confluence
+    const probData = probability || view?.probability;
+    let baseProbConf = probData ? Math.abs(probData.directionalProbability - 0.5) * 2 : 0;
+    
+    // Add ALL confluence sources to probability confidence
+    const probConf = Math.min(1.0, baseProbConf + totalConfluence);
+    const probDirection = probData?.directionalProbability > 0.5 ? 'BULL' : 'BEAR';
+    
+    // ─── Gate 1: LTF trigger must exist ────────────
+    if (!ltf.trigger && requireLtfTrigger) {
+      // DISCRETIONARY OVERRIDE: High probability + trending regime can skip weak LTF
+      if (probConf > 0.7 && htf.bias !== 'NONE') {
+        log.info(`Discretionary override: high prob (${(probConf*100).toFixed(0)}%) compensates for no LTF trigger`);
+        // Continue with HTF direction as trigger
+      } else {
+        return this._reject('LTF no trigger');
+      }
+    }
+    const directionIsBull = ltf.trigger ? ltf.trigger.direction === 'BUY_CALL' : probDirection === 'BULL';
     
     // ─── Gate 2: HTF bias ────────────────────────────────────────────
     const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
@@ -90,15 +148,13 @@ export class SetupDetector {
     }
 
     // ─── Gate 3: MTF zone confluence + 1m Refinement ─────────────────
-    // ML-Adaptive: Relax MTF requirements when probability is high
+    // Adaptive: Use regime-specific mtfStrictness + probability confidence
     const spot = view.m1[view.m1.length - 1].close;
     
-    // Get probability signal for adaptive threshold
-    const probability = view.probability?.directionalProbability ?? 0.5;
-    const probConfidence = Math.abs(probability - 0.5) * 2; // 0 to 1
-    
-    // Relax MTF when probability confidence is high
-    const mtfRelaxation = probConfidence > 0.6 ? 0.006 : 0.003; // wider zone tolerance
+    // Base tolerance from regime (0.5 = normal, <0.5 = stricter, >0.5 = more permissive)
+    // Then modulate by probability confidence
+    const baseTolerance = 0.003 + (1 - mtfStrictness) * 0.004; // stricter = smaller tolerance
+    const mtfRelaxation = probConf > 0.6 ? baseTolerance * 2 : baseTolerance;
     
     // 5m Zones (The Anchor)
     const zones5m = directionIsBull
@@ -141,10 +197,16 @@ export class SetupDetector {
       }
       // Soft fallback: allow if any 5m structure exists (FVG, OB, or sweep in direction)
       const hasAnyStructure = zones5m.length > 0 || (mtf.sweeps?.length ?? 0) > 0;
-      if (!isRangeBoundarySetup && hasAnyStructure) {
+      
+      // DISCRETIONARY OVERRIDE: Very high probability confidence can compensate for weak MTF
+      if (!isRangeBoundarySetup && probConf > 0.75) {
+        log.info(`Discretionary override: high probability (${(probConf*100).toFixed(0)}%) allows weak MTF confluence`);
+        isRangeBoundarySetup = true;
+      } else if (!isRangeBoundarySetup && hasAnyStructure) {
         log.info(`MTF permissive: allowing ${directionIsBull ? 'CALL' : 'PUT'} with partial confluence`);
         isRangeBoundarySetup = true;
       }
+      
       if (!isRangeBoundarySetup) {
         return this._reject(`MTF no-zone-at-price`);
       }

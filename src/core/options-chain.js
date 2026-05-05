@@ -239,6 +239,39 @@ export class OptionsChainBuilder {
     return totalPE / totalCE;
   }
 
+  /** Get total options volume across all strikes */
+  getTotalVolume() {
+    let totalVolume = 0;
+    let ceVolume = 0;
+    let peVolume = 0;
+    for (const [_, data] of this.chain) {
+      ceVolume += (data.CE?.volume || 0);
+      peVolume += (data.PE?.volume || 0);
+    }
+    totalVolume = ceVolume + peVolume;
+    return { total: totalVolume, ce: ceVolume, pe: peVolume };
+  }
+
+  /** Get volume-weighted average price for options */
+  getVWAP() {
+    const volData = this.getTotalVolume();
+    if (volData.total === 0) return null;
+    
+    // Calculate weighted prices from strikes
+    let totalWeightedPrice = 0;
+    let count = 0;
+    for (const [strike, data] of this.chain) {
+      const strikeVol = (data.CE?.volume || 0) + (data.PE?.volume || 0);
+      if (strikeVol > 0) {
+        const cePrice = data.CE?.price || 0;
+        const pePrice = data.PE?.price || 0;
+        totalWeightedPrice += (cePrice + pePrice) * strikeVol / 2;
+        count += strikeVol;
+      }
+    }
+    return count > 0 ? totalWeightedPrice / count : null;
+  }
+
   /** Calculate the Max Pain Strike */
   getMaxPain() {
     if (this.chain.size === 0) return null;
