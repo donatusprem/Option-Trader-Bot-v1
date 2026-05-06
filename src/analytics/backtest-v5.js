@@ -38,6 +38,8 @@ const GLOBAL_WFA_CACHE = {
 // production runs through evaluate(). evaluateIncremental skips that gate, so
 // we apply it from the engine to keep WFA results comparable to the old engine.
 const TRENDING_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
+const EXTENDED_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT', 'RANGEBOUND']);
+const RELAXED_REGIMES = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT', 'RANGEBOUND', 'HIGH_VOLATILE', 'UNKNOWN']);
 
 // 1m buffer needs ≥ 60 to satisfy directional.evaluate's minimum and feed the
 // LTF trigger detector with enough history to spot engulfs / pins / micro-BoS.
@@ -227,13 +229,11 @@ export class BacktestEngineV5 {
           continue;
         }
         const regimeView = regimeDetector.detect(closed5m, currentVix, 1.0);
-        if (!TRENDING_REGIMES.has(regimeView.regime)) {
+        const activeRegimes = EXTENDED_REGIMES;
+        if (!activeRegimes.has(regimeView.regime)) {
           engineRejections.regimeChop++;
           continue;
         }
-        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
-          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
-            : null;
 
         // Use incremental view instead of slicing
         const view = {
@@ -246,9 +246,9 @@ export class BacktestEngineV5 {
         // across 1000+ parameter grid iterations.
         const structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
 
-        // CRITICAL OPTIMIZATION: If no LTF trigger exists for this bar, no parameter
-        // combination can ever produce a trade. Skip the entire grid search.
-        if (!structure || !structure.ltf?.trigger) {
+        // Relaxed LTF trigger: allow setups when HTF bias exists even if no clear LTF trigger
+        const hasDirection = structure?.htf?.bias && structure.htf.bias !== 'NONE';
+        if (!structure || (!structure.ltf?.trigger && !hasDirection)) {
           continue;
         }
 
@@ -272,6 +272,10 @@ export class BacktestEngineV5 {
           structure,
           zones
         });
+
+        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
+          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
+            : null;
 
         if (rec) {
           // Direction-vs-regime conflict gate (BREAKOUT is direction-agnostic).
@@ -446,7 +450,7 @@ export class BacktestEngineV5 {
   }
 
   _closeTrade(open, exitPrice, exitDate, exitReason, duration) {
-    const slippage = 0.995;
+    const slippage = 0.985; // 1.5% institutional slippage
     const effectiveExit = exitPrice * slippage;
     const pnl = (effectiveExit - open.entryPrice) * open.quantity - 60;
     return { ...open, exitPrice: effectiveExit, exitDate, exitReason, pnl, duration };
@@ -665,10 +669,13 @@ export class BacktestEngineV5 {
       if (dailyTrades < 1) {
         if (view.m5.length < REGIME_WARMUP_BARS) { engineRejections.warmup++; continue; }
         const regimeView = regimeDetector.detect(view.m5, vix, 1.0);
-        if (!TRENDING_REGIMES.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
+        const activeRegimes = EXTENDED_REGIMES;
+        if (!activeRegimes.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
         const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT' : null;
 
-        if (!structure || !structure.ltf?.trigger) continue;
+        // Relaxed LTF trigger: allow setups when HTF bias exists even if no clear LTF trigger
+        const hasDirection = structure?.htf?.bias && structure.htf.bias !== 'NONE';
+        if (!structure || (!structure.ltf?.trigger && !hasDirection)) continue;
 
         const rec = strategy.evaluateIncrementalSync({
           view, vwap: vwapState, smc: smcState, vix, fii, avwap: avwapSnapshot, futBar, confluenceMode: p.confluenceMode, structure, zones

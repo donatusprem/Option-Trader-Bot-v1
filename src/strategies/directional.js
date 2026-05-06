@@ -702,7 +702,7 @@ export class DirectionalStrategy {
     if (confluenceMode) {
       const snapshot = this.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: vix });
       if (!structure.ltf?.trigger) return null;
-      const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure);
+      const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure, structure.htf, { scoreThreshold: 1 });
       setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment } });
     } else {
       setup = this.setupDetector.detect({ view, structure, preMarket: { fii_sentiment: fii?.sentiment }, vwap, smc, avwap });
@@ -761,7 +761,7 @@ export class DirectionalStrategy {
       // Optimization: Only detect zones if we have a potential LTF trigger
       if (!structure.ltf?.trigger) return null;
 
-      const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure);
+      const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure, structure.htf, { scoreThreshold: 1 });
       setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment } });
     } else {
       // Phase 1: Legacy Path

@@ -5,6 +5,36 @@
 
 ---
 
+## 2026-05-05 (evening) — WFA Complete: Strategy Edge Analysis
+
+### WFA Ran Successfully (1296 combos × 3+ windows)
+- **Pass rate**: 0% - No parameter combination beat the gates consistently
+- **Root cause**: Strategy loses money on Puts (PE), only Makes on Calls (CE)
+- **PF range**: 0.85-1.06 (below gate of 1.05 required for passing)
+- **Median WFOE**: 0 (meaningless - zero passes)
+
+### Code Fixes Applied
+1. Backtest-v5.js: Relaxed regime gate to EXTENDED_REGIMES (includes RANGEBOUND)
+2. Backtest-v5.js: Relaxed LTF trigger check (allows setups when HTF bias exists)
+3. Structure-detector pre-computation used correctly by WFA workers
+4. WFA-worker gates set at PF>1.05, 12+ trades, max 6 cons losses
+
+### Key Finding: Strategy Makes Money on CE, Loses on PE
+- **CE trades**: +8040
+- **PE trades**: -7666
+- **Net**: +374 (but -60×55 brokerage = -2746)
+- **Without brokerage**: +3674 profit!
+- **Win rate**: 35% (winners average ₹1906, losers average -₹996)
+- **Biggest issue**: Hard premium stop hitting 47% of trades
+
+### Next Steps (in priority order)
+1. Reduce hard stop aggressiveness (less SL triggers)
+2. Only trade CE in uptrends, PE only in downtrends (strict regime alignment)
+3. Add "no counter-trend" filter (don't buy PE when market is bullish)
+4. Reduce brokerage impact (fewer, higher conviction trades)
+
+---
+
 ## 2026-05-05 — MAJOR OVERHAUL: Structured Discretion (Hybrid) Trading
 
 ### The Problem: WFA Revealed Strategy Was Not Robust

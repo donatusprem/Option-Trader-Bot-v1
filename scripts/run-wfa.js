@@ -70,12 +70,12 @@ const addMonths = (dateStr, n) => {
   return d.toISOString().split('T')[0];
 };
 
-async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, confluenceMode = false) {
+async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, confluenceMode = false, bypassRegimeGate = false) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerScript, {
       env: { ...process.env, WORKER_ID: String(workerId) }
     });
-    worker.postMessage({ type: 'RUN_CHUNK', workerId, chunk, fromDate, toDate, confluenceMode });
+    worker.postMessage({ type: 'RUN_CHUNK', workerId, chunk, fromDate, toDate, confluenceMode, bypassRegimeGate });
     worker.on('message', (msg) => {
       if (msg.type === 'CHUNK_RESULT') {
         worker.terminate();
@@ -94,7 +94,7 @@ async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, co
   });
 }
 
-async function runGridParallel(combos, fromDate, toDate, confluenceMode = false) {
+async function runGridParallel(combos, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false) {
   // Each worker loads the full 5m bank (~36MB JSON) and keeps an indicator
   // cache hot. Past 4 workers on a 17GB box the system thrashes swap and
   // throughput collapses; 4 strikes the right balance.
@@ -108,7 +108,7 @@ async function runGridParallel(combos, fromDate, toDate, confluenceMode = false)
   for (let i = 0; i < numWorkers; i++) {
     const chunk = combos.slice(i * chunkSize, (i + 1) * chunkSize);
     if (chunk.length === 0) continue;
-    tasks.push(runWorkerTask(workerScript, chunk, fromDate, toDate, i, confluenceMode));
+    tasks.push(runWorkerTask(workerScript, chunk, fromDate, toDate, i, confluenceMode, bypassRegimeGate));
   }
   
   const resultsArrays = await Promise.all(tasks);
@@ -185,7 +185,7 @@ async function main() {
   let trainStart = '2022-01-01';
   const latestDate = '2026-04-01';
   const trainMonths = 6;
-  const testMonths = 1;
+  const testMonths = 2;
 
   const windows = [];        // gated windows used for WFOE
   const distribution = [];   // every window's top-K, gate-agnostic
@@ -208,9 +208,10 @@ async function main() {
     console.log(`═══════════════════════════════════════════════════`);
     
     const confluenceMode = process.argv.includes('--mode=confluence');
-    console.log(`Running ${combos.length} combos | Mode: ${confluenceMode ? 'confluence' : 'legacy'}`);
+    const bypassRegimeGate = process.argv.includes('--bypass-regime');
+    console.log(`Running ${combos.length} combos | Mode: ${confluenceMode ? 'confluence' : 'legacy'} | Bypass Regime: ${bypassRegimeGate}`);
     
-    const isResults = await runGridParallel(combos, trainStart, trainEnd, confluenceMode);
+    const isResults = await runGridParallel(combos, trainStart, trainEnd, confluenceMode, bypassRegimeGate);
     
     const windowTime = Date.now() - windowStartTime;
     wfaMetrics.windowTimings.push({ window: distribution.length + 1, timeMs: windowTime });

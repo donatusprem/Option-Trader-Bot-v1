@@ -194,22 +194,32 @@ function classifyHTF(candles15m) {
  */
 function findFVGs(candles, maxAge = 30) {
   const out = [];
-  if (!candles || candles.length < 3) return out;
+  if (!candles || candles.length < 5) return out;
   const lastIdx = candles.length - 1;
+
+  const closes = candles.map(c => c.close);
+  const highs  = candles.map(c => c.high);
+  const lows   = candles.map(c => c.low);
+  const atr = TechnicalIndicators.ATR(highs, lows, closes, 14);
+  if (!atr) return out;
 
   const start = Math.max(2, candles.length - maxAge - 2);
   for (let i = start; i < candles.length; i++) {
-    const c1 = candles[i - 2], c3 = candles[i];
+    const c1 = candles[i - 2], c2 = candles[i - 1], c3 = candles[i];
     const age = lastIdx - i;
     if (age > maxAge) continue;
 
+    // Displacement Filter: the middle candle (c2) must have a body size >= 1.5x ATR
+    const body2 = Math.abs(c2.close - c2.open);
+    if (body2 < atr * 1.5) continue;
+
     if (c3.low > c1.high) {
-      // Bullish FVG: gap between c1.high (bottom) and c3.low (top)
+      // Bullish FVG
       const fvg = { type: 'BULL', low: c1.high, high: c3.low, age, formedAt: i };
-      // Mitigated if any later candle has dipped into the gap
       const mitigated = candles.slice(i + 1).some(c => c.low <= fvg.high && c.high >= fvg.low);
       if (!mitigated) out.push(fvg);
     } else if (c3.high < c1.low) {
+      // Bearish FVG
       const fvg = { type: 'BEAR', low: c3.high, high: c1.low, age, formedAt: i };
       const mitigated = candles.slice(i + 1).some(c => c.low <= fvg.high && c.high >= fvg.low);
       if (!mitigated) out.push(fvg);
@@ -239,7 +249,11 @@ function findOrderBlocks(candles, maxAge = 50) {
     const ob = candles[i - 1];          // candidate OB candle
     const move = candles.slice(i, i + 3); // next 3-candle move
     const moveRange = Math.abs(move[2].close - move[0].open);
-    if (moveRange < atr * 2) continue;  // not impulsive enough
+    
+    // Hardened Filter: move range must be >= 2.5x ATR (increased from 2x)
+    // and the largest candle in the move must have a body >= 1.5x ATR
+    const maxBody = Math.max(...move.map(c => Math.abs(c.close - c.open)));
+    if (moveRange < atr * 2.5 || maxBody < atr * 1.5) continue;
 
     const isBullish = move[2].close > move[0].open;
     const isBullCandle = ob.close > ob.open;
@@ -362,7 +376,7 @@ function detectLTFTrigger(candles1m, htfBias) {
   // Bullish trigger family
   if (htfBias === 'BULL') {
     // 1. Bullish engulfing: c0 closes above c1.high with strong body
-    if (c0.close > c1.high && c0.close > c0.open && bodyPct > 0.55) {
+    if (c0.close > c1.high && c0.close > c0.open && bodyPct > 0.7) {
       return { type: 'BULL_ENGULF', direction: 'BUY_CALL', triggerPrice: c0.close,
                invalidation: Math.min(c0.low, c1.low) };
     }
@@ -382,7 +396,7 @@ function detectLTFTrigger(candles1m, htfBias) {
 
   // Bearish trigger family
   if (htfBias === 'BEAR') {
-    if (c0.close < c1.low && c0.close < c0.open && bodyPct > 0.55) {
+    if (c0.close < c1.low && c0.close < c0.open && bodyPct > 0.7) {
       return { type: 'BEAR_ENGULF', direction: 'BUY_PUT', triggerPrice: c0.close,
                invalidation: Math.max(c0.high, c1.high) };
     }

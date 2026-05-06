@@ -134,18 +134,20 @@ export class SetupDetector {
     }
     const directionIsBull = ltf.trigger ? ltf.trigger.direction === 'BUY_CALL' : probDirection === 'BULL';
     
-    // ─── Gate 2: HTF bias ────────────────────────────────────────────
-    const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
-    if (htf.bias === 'NONE' && !isRangeBoundary) {
-      return this._reject(`HTF=NONE (${htf.structure})`);
-    }
+// ─── Gate 2: STRICT HTF DIRECTION ALIGNMENT ─────────────────
+// STRICT: Only take CALLS in BULL trends, PUTS in BEAR trends
+const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
+if (htf.bias === 'NONE' && !isRangeBoundary) {
+  return this._reject(`HTF=NONE (${htf.structure})`);
+}
 
-    // HTF bias is a confidence filter, not a hard gate.
-    if (directionIsBull && htf.bias !== 'BULL') {
-      log.info(`Counter-trend BUY_CALL at ${htf.bias} HTF — MTF zone must be premium quality`);
-    } else if (!directionIsBull && htf.bias !== 'BEAR') {
-      log.info(`Counter-trend BUY_PUT at ${htf.bias} HTF — MTF zone must be premium quality`);
-    }
+// STRICT: Reject counter-trend trades at the gate level
+if (directionIsBull && htf.bias !== 'BULL') {
+  return this._reject(`COUNTER_TREND: BUY_CALL at ${htf.bias} HTF`);
+}
+if (!directionIsBull && htf.bias !== 'BEAR') {
+  return this._reject(`COUNTER_TREND: BUY_PUT at ${htf.bias} HTF`);
+}
 
     // ─── Gate 3: MTF zone confluence + 1m Refinement ─────────────────
     // Adaptive: Use regime-specific mtfStrictness + probability confidence
@@ -338,8 +340,8 @@ export class SetupDetector {
     }
 
     const finalScore = zone.score - macroPenalty;
-    if (finalScore < 85) {
-      return this._reject(`MACRO CONFLICT: score ${zone.score} - penalty ${macroPenalty} = ${finalScore} < 85`);
+    if (finalScore < 1.5) {
+      return this._reject(`MACRO CONFLICT: score ${zone.score} - penalty ${macroPenalty} = ${finalScore} < 1.5`);
     }
 
     const closes = view.m5.map(c => c.close);

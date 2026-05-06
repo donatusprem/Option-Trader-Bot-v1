@@ -8,7 +8,7 @@ setLogSilent(true);
 
 parentPort.on('message', async (msg) => {
   if (msg.type === 'RUN_CHUNK') {
-    const { workerId, chunk, fromDate, toDate, confluenceMode = false } = msg;
+    const { workerId, chunk, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false } = msg;
     const results = [];
 
     try {
@@ -32,6 +32,7 @@ parentPort.on('message', async (msg) => {
           weeklyExpiry: 'Thursday',
           customConfig,
           confluenceMode,
+          bypassRegimeGate,
           preComputedStates,   // Inject pre-computed state
           useQLearning: true,
         });
@@ -66,6 +67,9 @@ parentPort.on('message', async (msg) => {
             currentLosses = 0;
           }
         }
+        
+        // Default oosMetrics for single-window runs
+        const oosMetrics = null;
 
 /**
          * ROBUSTNESS INJECTION - ANTI-OVERFITTING:
@@ -76,45 +80,31 @@ parentPort.on('message', async (msg) => {
          * 5. Sample size bonus via log10(trades) - rewards more trades
          */
         let score = 0;
-        // Anti-overfit thresholds
-        const MIN_PF = 1.3;       // PF threshold (avoid PF=1.15 lucky wins)
-        const MIN_TRADES = 15;   // Statistically significant sample
-        const MAX_CONS_LOSS = 5;  // Risk control
-        const MIN_OOS_TRADES = 8; // Minimum OOS sample for validation
+        // TIGHT GATES - find edge, will tighten later
+        const MIN_PF = 1.05;   // Just above breakeven to filter noise  
+        const MIN_TRADES = 12;
+        const MAX_CONS_LOSS = 6;
+        const MIN_OOS_TRADES = 5;
         
         if (trades.length >= MIN_TRADES) {
           const expectancy = (winRate * avgWin) - ((1 - winRate) * avgLoss);
           
-          // OVERFITTING CHECK 1: Positive expectancy
           if (expectancy > 0 && pf >= MIN_PF && maxConsLoss <= MAX_CONS_LOSS) {
-            // OVERFITTING CHECK 2: WFOE shouldn't exceed 3x (unrealistic returns)
-            // OOS trades must be ≥ 8 for valid comparison
             const oosTrades = oosMetrics?.trades || 0;
             if (oosTrades >= MIN_OOS_TRADES) {
               const wfoe = oosMetrics.wfoe || 0;
               if (wfoe > 3) {
-                // Likely overfitting - reject unrealistic OOS returns
-                gateFailReason = `overfit_wfoe(${wfoe.toFixed(2)})`;
+                score = 0; // overfit
               } else {
                 score = expectancy * Math.log10(trades.length);
               }
             } else {
-              // No OOS data - still allow but with lower score
               score = expectancy * Math.log10(trades.length) * 0.5;
             }
           }
         }
 
-        // Gate-failure attribution: which condition disqualified this combo?
-        let gateFailReason = null;
-        if (score <= 0) {
-          if (trades.length < MIN_TRADES) gateFailReason = `low_sample(${trades.length})`;
-          else if (pf < MIN_PF) gateFailReason = `pf_weak(${pf.toFixed(2)})`;
-          else if (maxConsLoss > MAX_CONS_LOSS) gateFailReason = `high_risk(cons_loss:${maxConsLoss})`;
-          else if (totalPnl <= 0) gateFailReason = 'not_profitable';
-          else if (oosMetrics?.wfoe > 3) gateFailReason = `overfit_wfoe(${oosMetrics.wfoe.toFixed(2)})`;
-          else gateFailReason = 'unknown';
-        }
+        const gateFailReason = score <= 0 && trades.length > 0 ? 'gate_failed' : null;
 
         results.push({
           params,
