@@ -132,8 +132,38 @@ export class SetupDetector {
         return this._reject('LTF no trigger');
       }
     }
-    const directionIsBull = ltf.trigger ? ltf.trigger.direction === 'BUY_CALL' : probDirection === 'BULL';
+    const directionIsBull = (ltf.trigger?.direction || (probDirection === 'BULL' ? 'BUY_CALL' : 'BUY_PUT')) === 'BUY_CALL';
     
+    // --- Institutional Watchdog: Macro Proximity Penalty (scaled to 0-10) ---
+    let macroPenalty = 0;
+    if (preMarket?.macro) {
+      const { pdh, pdl, pivot, r1, s1 } = preMarket.macro;
+      const buf = spotForVp * 0.001; // ~24pt buffer
+      if (directionIsBull) {
+        if (spotForVp >= pdh - buf && spotForVp <= pdh + buf) macroPenalty += 3;
+        if (spotForVp >= r1 - buf && spotForVp <= r1 + buf) macroPenalty += 2;
+      } else {
+        if (spotForVp <= pdl + buf && spotForVp >= pdl - buf) macroPenalty += 3;
+        if (spotForVp <= s1 + buf && spotForVp >= s1 - buf) macroPenalty += 2;
+      }
+      if (Math.abs(spotForVp - pivot) < buf) macroPenalty += 2;
+    }
+
+    // --- Institutional Memory: Pattern Similarity Bonus (scaled to match: -3 to +3) ---
+    const memoryBonus = preMarket?.memoryBonus || 0;
+    
+    // Gate: base confluence must be > 1.5 after penalties
+    let baseConfluence = 2; // base score
+    if (htf.bias === (directionIsBull ? 'BULL' : 'BEAR')) baseConfluence++;
+    
+    const finalScore = baseConfluence - macroPenalty + memoryBonus;
+    if (finalScore < 1.5) {
+      return this._reject(`MACRO/MEMORY CONFLICT: score ${baseConfluence} - penalty ${macroPenalty} + bonus ${memoryBonus} = ${finalScore} < 1.5`);
+    }
+
+    // ─── Gate 2: Bias must be confirmed ────────────
+    if (htf.bias === 'NONE' || htf.bias === 'RANGE') return this._reject('HTF no-bias');
+
 // ─── Gate 2: STRICT HTF DIRECTION ALIGNMENT ─────────────────
 // STRICT: Only take CALLS in BULL trends, PUTS in BEAR trends
 const isRangeBoundary = htf.bias === 'NONE' && htf.rangeBias && htf.rangeBias !== 'NONE';
@@ -320,7 +350,7 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
     const zone = dirZones.sort((a, b) => b.score - a.score
       || (a.priceHigh - a.priceLow) - (b.priceHigh - b.priceLow))[0];
 
-    // --- Institutional Watchdog: Macro Proximity Penalty (New) ---
+    // --- Institutional Watchdog: Macro Proximity Penalty (scaled to 0-10) ---
     // v5.2: penalize setups heading into macro walls
     let macroPenalty = 0;
     if (preMarket?.macro) {
@@ -328,20 +358,22 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
       const buf = spot * 0.001; // ~24pt buffer
 
       if (directionIsBull) {
-        if (spot >= pdh - buf && spot <= pdh + buf) macroPenalty += 20;
-        if (spot >= r1 - buf && spot <= r1 + buf) macroPenalty += 15;
+        if (spot >= pdh - buf && spot <= pdh + buf) macroPenalty += 3;
+        if (spot >= r1 - buf && spot <= r1 + buf) macroPenalty += 2;
       } else {
-        if (spot <= pdl + buf && spot >= pdl - buf) macroPenalty += 20;
-        if (spot <= s1 + buf && spot >= s1 - buf) macroPenalty += 15;
+        if (spot <= pdl + buf && spot >= pdl - buf) macroPenalty += 3;
+        if (spot <= s1 + buf && spot >= s1 - buf) macroPenalty += 2;
       }
       
       // Pivot rejection: Institutional money flow often reverses at pivot
-      if (Math.abs(spot - pivot) < buf) macroPenalty += 10;
+      if (Math.abs(spot - pivot) < buf) macroPenalty += 2;
     }
 
-    const finalScore = zone.score - macroPenalty;
+    // --- Institutional Memory: Pattern Similarity Bonus (scaled to match: -3 to +3) ---
+    const memoryBonus = preMarket?.memoryBonus || 0;
+    const finalScore = zone.score - macroPenalty + memoryBonus;
     if (finalScore < 1.5) {
-      return this._reject(`MACRO CONFLICT: score ${zone.score} - penalty ${macroPenalty} = ${finalScore} < 1.5`);
+      return this._reject(`MACRO/MEMORY CONFLICT: score ${zone.score} - penalty ${macroPenalty} + bonus ${memoryBonus} = ${finalScore} < 1.5`);
     }
 
     const closes = view.m5.map(c => c.close);

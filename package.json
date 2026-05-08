@@ -4,6 +4,9 @@
   "description": "Automated Nifty 50 Options Trading System — Directional Call/Put Buying",
   "main": "src/index.js",
   "type": "module",
+  "engines": {
+    "node": ">=20.0.0"
+  },
   "scripts": {
     "build-5m-bank": "node scripts/build-5m-bank.js",
     "wfa": "node scripts/run-wfa.js",
@@ -21,6 +24,7 @@
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",
+    "@pinecone-database/pinecone": "^7.2.0",
     "axios": "^1.15.0",
     "dotenv": "^16.3.1",
     "express": "^4.18.2",

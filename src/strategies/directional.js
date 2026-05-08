@@ -18,6 +18,7 @@
  */
 
 import { createLogger } from '../utils/logger.js';
+import institutionalMemory from '../services/institutional-memory.js';
 import PreMarketEngine from '../analytics/pre-market.js';
 import { StructureDetector } from '../analytics/structure-detector.js';
 import SetupDetector from '../analytics/setup-detector.js';
@@ -26,6 +27,7 @@ import { buildTimeframeView } from '../analytics/timeframe.js';
 import { getDTE } from '../utils/date-utils.js';
 import { VWAPEngine } from '../indicators/vwap.js';
 import { SMCEngine } from '../indicators/smc.js';
+import { TechnicalIndicators as Indicators } from '../analytics/indicators.js';
 import { ContextEngine } from '../analytics/context-engine.js';
 import { ConfluenceDetector } from '../analytics/confluence-detector.js';
 import { SetupDetectorV3 } from '../analytics/setup-detector-v3.js';
@@ -77,6 +79,290 @@ export class DirectionalStrategy {
 
     // Structured Discretion: Probability Engine for confidence-weighted entry
     this.probabilityEngine = new ProbabilityEngine();
+  }
+
+  /**
+   * SIMPLE STRATEGY: Supertrend-only trend following
+   * 
+   * Rule: Hold CE when ST=UP, PE when ST=DOWN. Exit on trend flip.
+   * Parameters: Supertrend(7, 2.5) on 5-minute candles
+   * 
+   * This replaces complex SMC with simple trend following.
+   */
+  _generateSimpleSignal(view, referenceTs) {
+    const m5 = view.m5;
+    if (!m5 || m5.length < 60) {
+      return null;
+    }
+
+    const highs = m5.map(c => c.high);
+    const lows = m5.map(c => c.low);
+    const closes = m5.map(c => c.close);
+
+    const st = Indicators.Supertrend(highs, lows, closes, 7, 2.5);
+    if (!st || !st.flipped) return null;
+
+    const currentTrend = st.trend;
+    const direction = currentTrend === 'UP' ? 'BUY_CALL' : 'BUY_PUT';
+
+    return {
+      direction,
+      trend: currentTrend,
+      score: 3,
+      reason: `Simple ST(7,2.5) flip to ${currentTrend}`,
+      setup: 'SUPERTREND_ONLY',
+      stopLoss: currentTrend === 'UP' ? st.lowerBand : st.upperBand,
+    };
+  }
+
+  /**
+   * Simple evaluation: Supertrend-only with no SMC complexity
+   */
+  async _evaluateSimple(candles, spot, vix, referenceTs) {
+    const view = buildTimeframeView(candles);
+    if (view.m5.length < 60) return null;
+
+    const simple = this._generateSimpleSignal(view, referenceTs);
+    if (!simple) return null;
+
+    const optionType = simple.direction === 'BUY_CALL' ? 'CE' : 'PE';
+
+    const expiry = this.optionsChain.currentExpiry;
+    let isExpiryDay = false;
+    if (expiry) {
+      const dte = getDTE(expiry, referenceTs);
+      isExpiryDay = dte < 1;
+    }
+
+    const strikeParams = this._strikeParams(this.capital, isExpiryDay);
+    let selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection, ...strikeParams,
+    });
+
+    if (!selectedStrike) {
+      log.info(`No strike selected for ${optionType}`);
+      return null;
+    }
+
+    const sizing = this._calculatePositionSize(selectedStrike.price, simple.stopLoss, spot, selectedStrike.delta, {});
+    if (!sizing || sizing.lots <= 0) {
+      log.info(`No affordable lot size`);
+      return null;
+    }
+
+    const lots = sizing.lots;
+    const lotSize = this.optionsChain.currentLotSize || this.lotSize;
+
+    const slIndexPts = Math.abs(spot - simple.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
+
+    // Add direction and return trade object for engine gates
+    this.lastSignal = {
+      direction: simple.direction,
+      score: 3,
+      reason: simple.reason,
+    };
+
+    log.info(`🎯 SIMPLE TRADE:`, {
+      dir: simple.direction,
+      symbol: selectedStrike.symbol,
+      premium: `₹${selectedStrike.price}`,
+      lots,
+    });
+
+    return {
+      action: 'BUY',
+      direction: simple.direction,
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize,
+      lots,
+      quantity: lots * lotSize,
+      totalCost: selectedStrike.price * lots * lotSize,
+
+      stopLoss: premiumSL,
+      stopLossIndex: simple.stopLoss,
+      target: premiumTarget,
+      trailingStop: this.cfg.exitRules.trailingStopPct,
+      trailingActivationPct: this.cfg.exitRules.trailingActivationPct,
+
+      iv: selectedStrike.iv,
+      delta: selectedStrike.delta,
+
+      signal: {
+        direction: simple.direction,
+        score: 3,
+        confidence: 70,
+        confirmations: 1,
+        setup: simple.setup,
+        reason: simple.reason,
+      },
+
+      spot,
+      vix,
+      expiry: expiry || null,
+      dte: expiry ? getDTE(expiry, referenceTs).toFixed(1) : null,
+      timestamp: new Date(referenceTs || Date.now()).toISOString(),
+    };
+
+    this.lastSignal = {
+      direction: simple.direction,
+      score: 3,
+      reason: simple.reason,
+    };
+
+    log.info(`🎯 SIMPLE TRADE:`, {
+      dir: simple.direction,
+      symbol: trade.symbol,
+      premium: `₹${trade.premium}`,
+      lots,
+    });
+
+    return trade;
+  }
+
+  /**
+   * Simple evaluation for V5 engine: uses pre-computed view
+   */
+  async _evaluateSimpleIncremental(view, spot, vix, referenceTs) {
+    const m5 = view.m5;
+    if (!m5 || m5.length < 60) return null;
+
+    const simple = this._generateSimpleSignal(view, referenceTs);
+    if (!simple) return null;
+
+    const optionType = simple.direction === 'BUY_CALL' ? 'CE' : 'PE';
+    const expiry = this.optionsChain.currentExpiry;
+    let isExpiryDay = false;
+    if (expiry) {
+      const dte = getDTE(expiry, referenceTs);
+      isExpiryDay = dte < 1;
+    }
+
+    const strikeParams = this._strikeParams(this.capital, isExpiryDay);
+    let selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection, ...strikeParams,
+    });
+
+    if (!selectedStrike) return null;
+
+    const lotSize = this.optionsChain.currentLotSize || this.lotSize;
+    const maxLots = Math.floor(this.capital / (selectedStrike.price * lotSize));
+    const lots = Math.max(1, Math.min(5, maxLots));
+
+    const slIndexPts = Math.abs(spot - simple.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
+
+    return {
+      action: 'BUY',
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize,
+      lots,
+      quantity: lots * lotSize,
+      stopLoss: premiumSL,
+      stopLossIndex: simple.stopLoss,
+      target: premiumTarget,
+      iv: selectedStrike.iv,
+      delta: selectedStrike.delta,
+      signal: {
+        direction: simple.direction,
+        score: 3,
+        setup: simple.setup,
+        reason: simple.reason,
+      },
+      spot,
+      vix,
+      expiry: expiry || null,
+      dte: expiry ? getDTE(expiry, referenceTs).toFixed(1) : null,
+      timestamp: referenceTs?.toISOString ? referenceTs.toISOString() : new Date().toISOString(),
+    };
+  }
+
+  /**
+   * Sync version of simple evaluation for backtest-v5
+   */
+  _evaluateSimpleIncrementalSync(view, spot, vix, referenceTs) {
+    const m5 = view.m5;
+    if (!m5 || m5.length < 60) return null;
+
+    const simple = this._generateSimpleSignal(view, referenceTs);
+    if (!simple) return null;
+
+    const optionType = simple.direction === 'BUY_CALL' ? 'CE' : 'PE';
+    const expiry = this.optionsChain.currentExpiry;
+    const isExpiryDay = expiry && (new Date(expiry) - referenceTs) / 864e5 < 1;
+
+    // Simple mode: force ATM selection (delta ~0.5)
+    const strikeParams = this.cfg.simpleMode 
+      ? { mode: 'ATM', otmOffset: 0 }
+      : this._strikeParams(this.capital, isExpiryDay);
+    
+    const selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection, ...strikeParams,
+    });
+
+    if (!selectedStrike) return null;
+
+    const lotSize = this.optionsChain.currentLotSize || this.lotSize;
+    const maxLots = Math.floor(this.capital / (selectedStrike.price * lotSize));
+    const lots = Math.max(1, Math.min(5, maxLots));
+
+    const slIndexPts = Math.abs(spot - simple.stopLoss);
+    const absDelta = Math.abs(selectedStrike.delta);
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
+    const premiumTarget = +(selectedStrike.price * targetMultiple).toFixed(2);
+
+    return {
+      action: 'BUY',
+      direction: simple.direction,  // Top-level for engine gates
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize,
+      lots,
+      quantity: lots * lotSize,
+      stopLoss: premiumSL,
+      stopLossIndex: simple.stopLoss,
+      target: premiumTarget,
+      iv: selectedStrike.iv,
+      delta: selectedStrike.delta,
+      signal: {
+        direction: simple.direction,
+        score: 3,
+        setup: simple.setup,
+        reason: simple.reason,
+      },
+      spot,
+      vix,
+      expiry: expiry || null,
+      dte: expiry ? getDTE(expiry, referenceTs).toFixed(1) : null,
+      timestamp: referenceTs?.toISOString ? referenceTs.toISOString() : new Date().toISOString(),
+    };
   }
 
   /**
@@ -272,6 +558,12 @@ export class DirectionalStrategy {
 
     const referenceTs = this.marketData.data.timestamp || null;
 
+    // SIMPLE MODE: Supertrend-only trend following
+    // Skip all SMC/complexity, just use ST(7,2.5) for direction
+    if (this.cfg.simpleMode) {
+      return this._evaluateSimple(candles, spot, vix, referenceTs);
+    }
+
     // ─── RUN LTF (1m) INDICATORS ─────────────────────────────────────────
     const vwapState = VWAPEngine.calculate(candles);
     const smcState = this.smcEngine.update(candles);
@@ -371,10 +663,18 @@ export class DirectionalStrategy {
     const structure = this.structureDetector.analyzeMultiTF(view);
     const { htf, ltf } = structure;
 
+    // --- STEP 2b: Institutional Memory Lookup ---
+    const memoryBonus = await institutionalMemory.getSimilarityBonus(view, structure, { 
+      dte: 4,
+      vix,
+      fii: preMarketCtx.fii_sentiment
+    });
+    if (memoryBonus !== 0) {
+      log.info(`Institutional Memory: ${memoryBonus > 0 ? 'Similarity Bonus' : 'Trap Penalty'} applied: ${memoryBonus.toFixed(2)}`);
+    }
+    preMarketCtx.memoryBonus = memoryBonus;
+
     // ─── STEP 3: Setup composition (HTF + MTF zone + LTF trigger) ────────
-    // The setup detector enforces the HTF / MTF / LTF gates internally and
-    // accumulates rejection counts so we can diagnose the funnel.
-    // Pass regime-specific strategy params for adaptive filtering
     const setup = this.setupDetector.detect({ 
       view, 
       structure, 
@@ -696,6 +996,12 @@ export class DirectionalStrategy {
     if (!spot) return null;
 
     const referenceTs = view.m1[view.m1.length - 1].date;
+
+    // SIMPLE MODE: Skip all SMC, use Supertrend only
+    if (this.cfg.simpleMode) {
+      return this._evaluateSimpleIncrementalSync(view, spot, vix, referenceTs);
+    }
+
     const structure = preComputedStructure || this.structureDetector.analyzeMultiTF(view);
     
     let setup;
@@ -751,6 +1057,12 @@ export class DirectionalStrategy {
     if (!spot) return null;
 
     const referenceTs = view.m1[view.m1.length - 1].date;
+
+    // SIMPLE MODE: Supertrend-only trend following
+    if (this.cfg.simpleMode) {
+      return this._evaluateSimpleIncremental(view, spot, vix, referenceTs);
+    }
+
     const structure = preComputedStructure || this.structureDetector.analyzeMultiTF(view);
     
     let setup;

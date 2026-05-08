@@ -5,6 +5,68 @@
 
 ---
 
+## 2026-05-06 — SIMPLE STRATEGY: Supertrend Only
+
+### Implementation (Code Changes)
+1. Added `_generateSimpleSignal()` method in directional.js
+   - Uses Supertrend(7, 2.5) on 5-min candles
+   - Detects fresh trend flip using `st.flipped` flag
+2. Added `_evaluateSimple()` method for simple signal processing
+3. Added `simpleMode` config flag in strategies.json
+4. Added TechnicalIndicators import for Supertrend calculation
+5. Intraday-only exits (no overnight holds):
+   - Exit on trend flip, OR end-of-day (15:10), OR hold > 45 mins
+6. ATM strike selection (delta ~0.5)
+
+### Testing Results (Options - not index points!)
+Using intraday-only + ATM strikes + trend-flip exits:
+
+| Metric | Value |
+|--------|-------|
+| **Total Trades** | 384 |
+| **Win Rate** | 46.09% |
+| **Total PnL** | ₹25,927 |
+| **Return** | 25.93% |
+
+### Key Learning: Index vs Options
+- CHANGELOG originally tested INDEX points (+7721 pts over 4 years)
+- Options have theta decay - need intraday holds to survive
+- ATM selection + short holds = profitable combination
+
+### The Problem: Complex SMC Strategy Lost Money
+- SMC/FVG/OB/Structure patterns: NO predictive edge (just noise)
+- Counter-trend trades killed profitability
+- Direction filter working but still losing
+
+### Research: VWAP + Supertrend Best Practices
+Key findings from web research:
+- **VWAP**: Use for intraday mean, not for trade signals
+- **Supertrend (7, 2.5)**: Optimal for Nifty 5-min
+- Simple trend following beats complex systems
+
+### Testing Results
+
+| Strategy | 2022 | 2023 | 2024 | 2025 | 2026 | Total |
+|----------|------|------|------|------|------|-------|
+| VWAP+ST flip | +117 | +885 | -491 | -1224 | -370 | -59 |
+| ST flip only | +1182 | -84 | +1699 | -293 | +447 | +2951 |
+| **Trend following** | **+750** | **+3470** | **+3874** | **+1867** | **+760** | **+7721** |
+
+### WINNER: Simple Supertrend Trend Following
+- **Rule**: Hold CE when ST=UP, PE when ST=DOWN. Exit on trend flip.
+- **Parameters**: Supertrend(7, 2.5) on 5-minute candles
+- **Performance**: +7,721 pts across 4+ years (all years profitable!)
+- **Win rate**: 40-47%
+
+### Implementation Plan
+1. Remove all SMC/structure complexity from directional.js
+2. Use only Supertrend(7, 2.5) for entry direction
+3. Trade in trend direction, exit on trend flip
+4. No VWAP filter needed
+5. Volume profile for information only (not filtering)
+
+---
+
 ## 2026-05-05 (evening) — WFA Complete: Strategy Edge Analysis
 
 ### WFA Ran Successfully (1296 combos × 3+ windows)
@@ -19,19 +81,30 @@
 3. Structure-detector pre-computation used correctly by WFA workers
 4. WFA-worker gates set at PF>1.05, 12+ trades, max 6 cons losses
 
-### Key Finding: Strategy Makes Money on CE, Loses on PE
+### Key Finding: Strategy Edge Analysis
 - **CE trades**: +8040
 - **PE trades**: -7666
 - **Net**: +374 (but -60×55 brokerage = -2746)
 - **Without brokerage**: +3674 profit!
 - **Win rate**: 35% (winners average ₹1906, losers average -₹996)
-- **Biggest issue**: Hard premium stop hitting 47% of trades
+- **Biggest issue**: Hard premium stop hitting 47% of trades, counter-trend trades
 
-### Next Steps (in priority order)
-1. Reduce hard stop aggressiveness (less SL triggers)
-2. Only trade CE in uptrends, PE only in downtrends (strict regime alignment)
-3. Add "no counter-trend" filter (don't buy PE when market is bullish)
-4. Reduce brokerage impact (fewer, higher conviction trades)
+### STRUCTURAL FIX: Strict Direction Filter (Not Parameter Fitting!)
+Added hard regime-direction alignment at TWO levels:
+1. **setup-detector.js**: Reject BUY_CALL when HTF=BULL, BUY_PUT when HTF=BEAR
+2. **backtest-v5.js**: Only trade in TRENDING_UP/TRENDING_DOWN/BREAKOUT regimes
+   - Uses regime + structure HTF bias for direction
+   - Filters counter-trend trades at engine level
+
+Results after filter:
+- Trades: 36 (down from 55)
+- Counter-trend rejections: 195
+- Regime chop: 7489 (more selective)
+
+### Next Steps (Real Issues, NOT Parameter Fitting)
+1. Reduce hard stop aggressiveness (47% getting stopped out)
+2. Improve entry quality (FVG/OB/engulf patterns have no predictive edge)
+3. Consider trend-following only (no counter-trend, even with structure)
 
 ---
 

@@ -1,6 +1,7 @@
 {
   "directional": {
     "enabled": true,
+    "simpleMode": true,
     "description": "Gate-based NAD Sniper v3.0 — naked call/put buying with structural entry",
     "entryRules": {
       "minSignalScore": 6,

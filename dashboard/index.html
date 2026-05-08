@@ -719,6 +719,21 @@ function App() {
   const [mobileTab, setMobileTab] = useState('dash');
   const [sectorSheetOpen, setSectorSheetOpen] = useState(false);
 
+  // WS / real-data state (moved up to avoid ReferenceError in hooks)
+  const [strategyName, setStrategyName] = useState('NAD SMC v4');
+  const [wsConnected, setWsConnected] = useState(false);
+  const [logs, setLogs] = useState([]);
+  const [liveChain, setLiveChain] = useState(null);
+  const [liveSignal, setLiveSignal] = useState(null);
+  const [liveRegime, setLiveRegime] = useState(null);
+  const [liveRisk, setLiveRisk] = useState(null);
+  const [liveCandle, setLiveCandle] = useState(null);
+  const [liveCandles, setLiveCandles] = useState(null);
+  const [liveAnalysis, setLiveAnalysis] = useState(null);
+  const [liveHealth, setLiveHealth] = useState(null);
+  const [liveStrategyConfig, setLiveStrategyConfig] = useState(null);
+  const [toast, setToast] = useState(null);
+
   useEffect(() => {
     document.documentElement.setAttribute('data-density', tweaks.density);
     document.documentElement.setAttribute('data-controls', controlsOpen ? 'open' : 'closed');
@@ -782,20 +797,7 @@ function App() {
 
   const chain = useMemo(() => buildChain(spot, sector), [Math.round(spot / sector.step) * sector.step, sector.id]);
 
-  // WS / real-data state
-  const [strategyName, setStrategyName] = useState('NAD SMC v4');
-  const [wsConnected, setWsConnected] = useState(false);
-  const [logs, setLogs] = useState([]);
-  const [liveChain, setLiveChain] = useState(null);
-  const [liveSignal, setLiveSignal] = useState(null);
-  const [liveRegime, setLiveRegime] = useState(null);
-  const [liveRisk, setLiveRisk] = useState(null);
-  const [liveCandle, setLiveCandle] = useState(null);
-  const [liveCandles, setLiveCandles] = useState(null);
-  const [liveAnalysis, setLiveAnalysis] = useState(null);
-  const [liveHealth, setLiveHealth] = useState(null);
-  const [liveStrategyConfig, setLiveStrategyConfig] = useState(null);
-  const [toast, setToast] = useState(null);
+  // Animate LTP for open positions (skip when WS handles position updates for nifty)
 
   // Normalize a WS position to the design's field names
   function normPos(p) {

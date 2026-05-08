@@ -46,9 +46,11 @@ async function validate() {
     fromDate: '2026-04-20',
     toDate: '2026-05-04',
     interval: 'minute',
-    confluenceMode: true, // Enable V3
+    confluenceMode: true,
+    simpleMode: true,
     capital: 100000,
     customConfig: {
+      simpleMode: true,
       exitRules: {
         targetProfitPct: 80,
         trailingStopPct: 15,

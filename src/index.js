@@ -289,7 +289,7 @@ class TradingSystem {
       this._broadcastDashboard('chain', this._centeredChainSlice());
 
       // v3.1: Setup Funnel Heartbeat — log why we AREN'T trading every 60 evaluations (~5-10 mins)
-      if (this.evalCount % 60 === 0 && currentSignal.direction === 'NEUTRAL') {
+      if (this.evalCount % 60 === 0 && currentSignal?.direction === 'NEUTRAL') {
         log.info(`Setup Heartbeat: HTF=${regime.regime} | Funnel: ${currentSignal.reason}`);
         if (currentSignal.diagnostics?.mtf?.zonesAvailable > 0) {
            log.info(`Available MTF Zones: ${JSON.stringify(currentSignal.diagnostics.mtf)}`);

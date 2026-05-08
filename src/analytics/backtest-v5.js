@@ -15,9 +15,21 @@ import VolumeProfile from './volume-profile.js';
 import RegimeDetector from './regime-detector.js';
 import { StructureDetector } from './structure-detector.js';
 import { ConfluenceDetector } from './confluence-detector.js';
+import { TechnicalIndicators } from './indicators.js';
 import QLearningAgent from './q-learning-agent.js';
-import { readFileSync, existsSync } from 'fs';
+import { readFileSync, writeFileSync, existsSync } from 'fs';
 import path from 'path';
+
+// Lazy-loaded behind feature flag to avoid side effects in runtime paths
+let institutionalMemory = null;
+const loadInstitutionalMemory = async () => {
+  if (!institutionalMemory && process.env.ENABLE_INSTITUTIONAL_MEMORY === 'true') {
+    const module = await import('../services/institutional-memory.js');
+    institutionalMemory = new module.default();
+    await institutionalMemory.init();
+  }
+  return institutionalMemory?.isReady() ? institutionalMemory : null;
+};
 
 const log = createLogger('Backtest-v5');
 const RISK_FREE = 0.065;
@@ -194,14 +206,20 @@ export class BacktestEngineV5 {
 
       // 1. Manage Active Trade
       if (openTrade) {
-        this._manageOpenTrade(openTrade, bar, i, trades, (t) => openTrade = t, qAgent, p.useQLearning);
+        await this._manageOpenTrade(openTrade, bar, i, trades, (t) => openTrade = t, qAgent, p.useQLearning, p.simpleMode, agg5m.getHistory(), p.learnPatterns);
         if (!openTrade) continue; // Trade closed
       }
 
       // 2. Manage Pending Order
       if (pendingOrder) {
         if (pendingOrder.optionType === 'CE' ? bar.low <= pendingOrder.limitPriceSpot : bar.high >= pendingOrder.limitPriceSpot) {
-          openTrade = { ...pendingOrder, _entryIdx: i, entryDate: barDate };
+          openTrade = { 
+            ...pendingOrder, 
+            _entryIdx: i, 
+            entryDate: barDate,
+            _entryView: view,
+            _entryStructure: structure
+          };
           pendingOrder = null;
           dailyTrades++;
         } else if (i - pendingOrder._signalIdx > 15) {
@@ -210,15 +228,33 @@ export class BacktestEngineV5 {
         continue;
       }
 
-      // Daily counter reset — must happen at the top level, NOT inside the
-      // `dailyTrades < 1` guard. Original V5 trapped the reset inside the
+// Daily counter reset — must happen at the top level, NOT inside the
+      // `dailyTrades` guard. Original V5 trapped the reset inside the
       // guard, so once dailyTrades hit 1 it never fell back to 0 on a new
       // day and every subsequent session was silently skipped.
       if (lastDate !== barDate) { dailyTrades = 0; lastDate = barDate; }
 
-      // 3. Evaluate Strategy Setup
-      if (dailyTrades < 1) {
-        // ── Engine-level regime gate ─────────────────────────────────
+// 3. Evaluate Strategy Setup
+      if (dailyTrades < 1 && p.simpleMode && !openTrade) {
+        // SIMPLE MODE: Fresh flip detection only + no reEntries during same trend
+        const view = {
+          m1: m1Buffer,
+          m5: agg5m.getHistory(),
+          m15: agg15m.getHistory()
+        };
+        const fii = fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 };
+        const rec = await strategy.evaluateIncremental({ view, vwap: vwapState, smc: smcState, vix: currentVix, fii, avwap: avwap.snapshot(), futBar });
+        if (rec) {
+          const highs = view.m5.map(c => c.high);
+          const lows = view.m5.map(c => c.low);
+          const closes = view.m5.map(c => c.close);
+          const st = TechnicalIndicators.Supertrend(highs, lows, closes, 7, 2.5);
+          openTrade = { ...rec, _entryIdx: i, entryDate: barDate, _entryTrend: st?.trend };
+          dailyTrades++;
+        }
+        continue;
+      }
+      else if (dailyTrades < 1) {
         // Old engine ran strategy.evaluate() which applies the regime gate
         // internally. evaluateIncremental skips it. We mirror the gate at
         // the engine layer so WFA results stay comparable to old-engine runs
@@ -229,11 +265,18 @@ export class BacktestEngineV5 {
           continue;
         }
         const regimeView = regimeDetector.detect(closed5m, currentVix, 1.0);
-        const activeRegimes = EXTENDED_REGIMES;
-        if (!activeRegimes.has(regimeView.regime)) {
+        
+        // DIRECTIONAL regimes: TRENDING + BREAKOUT (not RANGEBOUND)
+        const directionalRegimes = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
+        if (!directionalRegimes.has(regimeView.regime)) {
           engineRejections.regimeChop++;
           continue;
         }
+        
+        // Determine direction from regime only (simple, safe)
+        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
+          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
+            : null;
 
         // Use incremental view instead of slicing
         const view = {
@@ -245,6 +288,11 @@ export class BacktestEngineV5 {
         // Pre-calculate structure ONCE per bar to avoid redundant 15m/5m resampling
         // across 1000+ parameter grid iterations.
         const structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
+
+        // Also derive direction from structure for BREAKOUT
+        const structureDirection = structure?.htf?.bias === 'BULL' ? 'BUY_CALL'
+          : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null;
+        const tradeDirection = regimeDirection || structureDirection;
 
         // Relaxed LTF trigger: allow setups when HTF bias exists even if no clear LTF trigger
         const hasDirection = structure?.htf?.bias && structure.htf.bias !== 'NONE';
@@ -259,7 +307,7 @@ export class BacktestEngineV5 {
           zones = ConfluenceDetector.detect(snapshot, structure);
         }
 
-        // Note: Strategy evaluates the setup. We pass the pre-computed states to save time.
+// Note: Strategy evaluates the setup. We pass the pre-computed states to save time.
         const rec = await strategy.evaluateIncremental({
           view,
           vwap: vwapState,
@@ -273,18 +321,32 @@ export class BacktestEngineV5 {
           zones
         });
 
-        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
-          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
-            : null;
-
         if (rec) {
-          // Direction-vs-regime conflict gate (BREAKOUT is direction-agnostic).
-          if (regimeDirection && rec.direction !== regimeDirection) {
+          // Allow when: rec has direction OR no regime restriction (BREAKOUT/unknown)
+          const hasRecDirection = rec.direction && rec.direction !== 'NEUTRAL';
+          const hasRegimeDirection = tradeDirection != null;
+          
+          // Reject only if both exist and conflict
+          const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== tradeDirection;
+          if (shouldReject) {
             engineRejections.regimeConflict++;
           } else if (rec.orderType === 'LIMIT') {
-            pendingOrder = { ...rec, _signalIdx: i, entryDate: barDate };
-          } else {
-            openTrade = { ...rec, _entryIdx: i, entryDate: barDate };
+            pendingOrder = { 
+              ...rec, 
+              _signalIdx: i, 
+              entryDate: barDate,
+              _entryView: view,
+              _entryStructure: structure
+            };
+          } else if (hasRecDirection || !hasRegimeDirection) {
+            // Allow: rec provides direction OR no regime gate (BREAKOUT)
+            openTrade = { 
+              ...rec, 
+              _entryIdx: i, 
+              entryDate: barDate,
+              _entryView: view,
+              _entryStructure: structure
+            };
             dailyTrades++;
           }
         }
@@ -313,9 +375,59 @@ export class BacktestEngineV5 {
     };
   }
 
-  _manageOpenTrade(t, bar, idx, trades, setOpen, qAgent, useQLearning) {
+  async _manageOpenTrade(t, bar, idx, trades, setOpen, qAgent, useQLearning, simpleMode = false, m5History = [], learnPatterns = false) {
     const dteNow = Math.max(0, (new Date(t.expiry) - bar.date) / 864e5);
     const liveIv = (bar.vix || 15) / 100;
+    
+    // SIMPLE MODE: Exit on Supertrend flip OR intraday-only (no overnight)
+    if (simpleMode) {
+      // Calculate age from timestamps (more accurate than index diff)
+      const entryTs = t.timestamp instanceof Date ? t.timestamp : new Date(t.timestamp);
+      const currentTs = bar.date instanceof Date ? bar.date : new Date(bar.date);
+      const ageMinutes = Math.round((currentTs - entryTs) / 60000);  // ms to minutes
+      const currentHour = currentTs.getHours();
+      const currentMin = currentTs.getMinutes();
+      
+      // Calculate ST to check trend flip
+      const highs = m5History.map(c => c.high);
+      const lows = m5History.map(c => c.low);
+      const closes = m5History.map(c => c.close);
+      const st = m5History.length >= 60 ? TechnicalIndicators.Supertrend(highs, lows, closes, 7, 2.5) : null;
+      
+      // Exit conditions: trend flip OR end of day (15:10+) OR hold > 45 mins
+      // Use total minutes since midnight for reliable comparison
+      const totalMinutes = currentHour * 60 + currentMin;
+      const isEndOfDay = totalMinutes >= 910;  // 15:10 = 15*60+10 = 910
+      const isTooOld = ageMinutes > 45;
+      const trendFlipped = st && t._entryTrend && st.trend !== t._entryTrend;
+      
+      if (trendFlipped) {
+        const exitPrem = this._bsmPrice(t.optionType, bar.close, t.strike, dteNow / 365, RISK_FREE, liveIv);
+        const closed = this._closeTrade(t, exitPrem, bar.date, 'trend-flip', ageMinutes);
+        trades.push(closed);
+        if (learnPatterns && closed.pnl > 0 && t._entryView && t._entryStructure) {
+          const im = await loadInstitutionalMemory();
+          if (im) im.storeTrade(closed, t._entryView, t._entryStructure);
+        }
+        setOpen(null);
+        return;
+      }
+      
+      if (isEndOfDay || isTooOld) {
+        const exitPrem = this._bsmPrice(t.optionType, bar.close, t.strike, dteNow / 365, RISK_FREE, liveIv);
+        const reason = isEndOfDay ? 'end-of-day' : 'time-exit';
+        const closed = this._closeTrade(t, exitPrem, bar.date, reason, ageMinutes);
+        trades.push(closed);
+        if (learnPatterns && closed.pnl > 0 && t._entryView && t._entryStructure) {
+          const im = await loadInstitutionalMemory();
+          if (im) im.storeTrade(closed, t._entryView, t._entryStructure);
+        }
+        setOpen(null);
+        return;
+      }
+      
+      return;
+    }
     
     // Expiry check
     if (bar.date.toISOString().split('T')[0] >= t.expiry.split('T')[0]) {
@@ -326,6 +438,10 @@ export class BacktestEngineV5 {
         highWaterMark: t.highWaterMark,
         entryPrice: t.entryPrice
       });
+      if (learnPatterns && closed.pnl > 0 && t._entryView && t._entryStructure) {
+        const im = await loadInstitutionalMemory();
+        if (im) im.storeTrade(closed, t._entryView, t._entryStructure);
+      }
       setOpen(null);
       return;
     }
@@ -363,6 +479,9 @@ export class BacktestEngineV5 {
         highWaterMark: t.highWaterMark,
         entryPrice: t.entryPrice
       });
+
+      // Note: Pinecone integration disabled - lazy-load if needed
+
       setOpen(null);
     }
   }
@@ -450,10 +569,14 @@ export class BacktestEngineV5 {
   }
 
   _closeTrade(open, exitPrice, exitDate, exitReason, duration) {
+    // Calculate duration from timestamps if idx not available
+    const ageMinutes = duration ?? (open.timestamp && exitDate 
+      ? Math.round((new Date(exitDate) - new Date(open.timestamp)) / 60000)
+      : 0);
     const slippage = 0.985; // 1.5% institutional slippage
     const effectiveExit = exitPrice * slippage;
     const pnl = (effectiveExit - open.entryPrice) * open.quantity - 60;
-    return { ...open, exitPrice: effectiveExit, exitDate, exitReason, pnl, duration };
+    return { ...open, exitPrice: effectiveExit, exitDate, exitReason, pnl, duration: ageMinutes };
   }
 
   _computeMetrics(trades, capital) {
@@ -580,7 +703,8 @@ export class BacktestEngineV5 {
         structure,
         vix: currentVix,
         fii: fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 },
-        macro: dayCtx
+        macro: dayCtx,
+        idx: i  // Include index for precomputed runs
       };
       states.push(state);
     }
@@ -595,7 +719,7 @@ export class BacktestEngineV5 {
     return states;
   }
 
-  _runWithPrecomputed(candles, p) {
+  async _runWithPrecomputed(candles, p) {
     const { capital = 100000, weeklyExpiry = 'Thursday', preComputedStates } = p;
     const targetDayNum = DAY_MAP[weeklyExpiry] || 4;
     const trades = [];
@@ -649,7 +773,9 @@ export class BacktestEngineV5 {
       if (tMin < 9 * 60 + 30 || tMin >= 15 * 60 + 15) continue;
 
       if (openTrade) {
-        this._manageOpenTrade(openTrade, bar, idx, trades, (t) => openTrade = t, qAgent, p.useQLearning);
+        // For precomputed, we need to pass m5 history. Get from view if available
+        const m5History = view?.m5 || [];
+        await this._manageOpenTrade(openTrade, bar, idx, trades, (t) => openTrade = t, qAgent, p.useQLearning, p.simpleMode, m5History);
         if (!openTrade) continue;
       }
 
@@ -669,9 +795,16 @@ export class BacktestEngineV5 {
       if (dailyTrades < 1) {
         if (view.m5.length < REGIME_WARMUP_BARS) { engineRejections.warmup++; continue; }
         const regimeView = regimeDetector.detect(view.m5, vix, 1.0);
-        const activeRegimes = EXTENDED_REGIMES;
-        if (!activeRegimes.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
-        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT' : null;
+        
+        // DIRECTIONAL regimes: TRENDING + BREAKOUT (both have clear direction)
+        const directionalRegimes = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
+        if (!directionalRegimes.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
+        
+        // For BREAKOUT, determine direction from structure HTF bias
+        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' 
+          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
+            : (structure?.htf?.bias === 'BULL' ? 'BUY_CALL' 
+              : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null);
 
         // Relaxed LTF trigger: allow setups when HTF bias exists even if no clear LTF trigger
         const hasDirection = structure?.htf?.bias && structure.htf.bias !== 'NONE';
@@ -682,9 +815,19 @@ export class BacktestEngineV5 {
         });
 
         if (rec) {
-          if (regimeDirection && rec.direction !== regimeDirection) { engineRejections.regimeConflict++; }
-          else if (rec.orderType === 'LIMIT') { pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate }; }
-          else { openTrade = { ...rec, _entryIdx: idx, entryDate: barDate }; dailyTrades++; }
+          // Allow: rec provides direction OR no regime gate
+          const hasRecDirection = rec.direction && rec.direction !== 'NEUTRAL';
+          const hasRegimeDirection = regimeDirection != null;
+          const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== regimeDirection;
+          
+          if (shouldReject) {
+            engineRejections.regimeConflict++;
+          } else if (rec.orderType === 'LIMIT') {
+            pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate };
+          } else if (hasRecDirection || !hasRegimeDirection) {
+            openTrade = { ...rec, _entryIdx: idx, entryDate: barDate };
+            dailyTrades++;
+          }
         }
       }
     }
