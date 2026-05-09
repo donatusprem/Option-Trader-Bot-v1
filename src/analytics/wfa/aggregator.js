@@ -25,8 +25,31 @@ export function aggregateMinutesToFiveMin(minuteCandles) {
   const buckets = new Map();
 
   for (const c of minuteCandles) {
-    const d = c.date instanceof Date ? c.date : new Date(c.date);
-    const totalMinutes = d.getHours() * 60 + d.getMinutes();
+    // Parse date string directly to preserve declared timezone (avoids local-TZ shift
+    // from Date.getHours() when the runtime TZ differs from IST).
+    const origStr = typeof c.date === 'string' ? c.date : c.date.toISOString();
+    const tsMatch = origStr.match(/^(\d{4})-(\d{2})-(\d{2})T(\d{2}):(\d{2})(?::\d{2})?([+-]\d{4}|[+-]\d{2}:\d{2}|Z)?/);
+
+    let yyyy, mm, dd, hour, minute, tz;
+    if (tsMatch) {
+      [, yyyy, mm, dd, hour, minute, tz] = tsMatch;
+      hour = Number(hour);
+      minute = Number(minute);
+      tz = tz || '+0530';
+      if (tz.includes(':')) tz = tz.replace(':', '');
+      if (tz === 'Z') tz = '+0000';
+    } else {
+      // Fallback: best-effort via Date (for non-string inputs already in local IST runtime)
+      const d = c.date instanceof Date ? c.date : new Date(c.date);
+      yyyy = d.getFullYear();
+      mm = String(d.getMonth() + 1).padStart(2, '0');
+      dd = String(d.getDate()).padStart(2, '0');
+      hour = d.getHours();
+      minute = d.getMinutes();
+      tz = '+0530';
+    }
+
+    const totalMinutes = hour * 60 + minute;
     const offsetFromOpen = totalMinutes - MARKET_OPEN_MIN;
 
     // Floor to nearest 5-min bucket relative to market open
@@ -35,20 +58,6 @@ export function aggregateMinutesToFiveMin(minuteCandles) {
     const bucketHour = Math.floor(bucketMinute / 60);
     const bucketMin = bucketMinute % 60;
 
-    // Build a sortable key: YYYY-MM-DDTHH:MM:SS with timezone preserved
-    const dateStr = c.date instanceof Date
-      ? c.date.toISOString()
-      : c.date;
-
-    // Build a canonical bucket timestamp from the original date string
-    const origStr = typeof c.date === 'string' ? c.date : c.date.toISOString();
-    // Extract timezone suffix from original (e.g., "+0530" or "Z")
-    const tzMatch = origStr.match(/([+-]\d{4}|Z)$/);
-    const tz = tzMatch ? tzMatch[1] : '+0530';
-
-    const yyyy = d.getFullYear();
-    const mm = String(d.getMonth() + 1).padStart(2, '0');
-    const dd = String(d.getDate()).padStart(2, '0');
     const hh = String(bucketHour).padStart(2, '0');
     const mn = String(bucketMin).padStart(2, '0');
     const bucketKey = `${yyyy}-${mm}-${dd}T${hh}:${mn}:00${tz}`;

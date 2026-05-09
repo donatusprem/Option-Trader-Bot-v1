@@ -125,8 +125,10 @@ export class ProbabilityEngine {
     const buildupProbs = this.probabilityTables.buildup[buildup] || { up: 0.45, down: 0.40, flat: 0.15 };
     const regimeProbs = this.probabilityTables.regime[regime] || { up: 0.45, down: 0.40, flat: 0.15 };
     
-    let fiiKey = fiiBias || 'Neutral';
-    if (fiiBias?.includes('Institutional')) fiiKey = 'Institutional Synergy';
+    // Phase 2: prefer macro-composite-derived band when present; legacy fiiBias
+    // is the fallback so this is non-breaking.
+    let fiiKey = features.fiiCompositeBias || fiiBias || 'Neutral';
+    if (typeof fiiKey === 'string' && fiiKey.includes('Institutional')) fiiKey = 'Institutional Synergy';
     const fiiProbs = this.probabilityTables.fiiBias[fiiKey] || { up: 0.45, down: 0.40, flat: 0.15 };
     
     const weights = { pcr: 0.25, buildup: 0.30, regime: 0.20, fii: 0.25 };

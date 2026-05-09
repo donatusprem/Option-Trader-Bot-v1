@@ -26,6 +26,21 @@ export const PCR_BANDS = {
   STRONGLY_BEARISH: { min: 0, max: 0.7, label: 'STRONGLY_BEARISH' }
 };
 
+/**
+ * Phase 3: shared helper. Bin composite score ∈ [-1, +1] into the same
+ * labels the probability engine's fiiBias table uses. Exported so other
+ * modules (setup-detector) can stay aligned with proba-features without
+ * importing the class.
+ */
+export function compositeBand(score) {
+  if (typeof score !== 'number' || Number.isNaN(score)) return 'Neutral';
+  if (score >= 0.5) return 'Strongly Bullish';
+  if (score >= 0.2) return 'Bullish';
+  if (score <= -0.5) return 'Strongly Bearish';
+  if (score <= -0.2) return 'Bearish';
+  return 'Neutral';
+}
+
 export const BUILDUP_TYPES = {
   LONG_BUILDUP: 'LONG_BUILDUP',      // Price up + OI up (Strong bullish)
   SHORT_BUILDUP: 'SHORT_BUILDUP',    // Price down + OI up (Strong bearish)
@@ -39,6 +54,14 @@ export class ProbaFeatures {
     this.featureCache = new Map();
     this.history = [];
     this.maxHistory = 100;
+  }
+
+  /**
+   * Phase 2: bin a composite score ∈ [-1, +1] into the same labels the
+   * probability engine's fiiBias table uses.
+   */
+  _compositeBand(score) {
+    return compositeBand(score);
   }
 
   /**
@@ -127,7 +150,11 @@ export class ProbaFeatures {
       
       fiiLongRatio: fiiData?.ratio || 0.5,
       fiiNetPosition: fiiData?.net || 0,
-      fiiBias: fiiData?.bias || 'NEUTRAL'
+      fiiBias: fiiData?.bias || 'NEUTRAL',
+
+      // Phase 2: macro composite — replaces opaque fiiBias when present.
+      fiiCompositeScore: marketState.fiiCompositeScore ?? 0,
+      fiiCompositeBias: this._compositeBand(marketState.fiiCompositeScore ?? 0),
     };
 
     this.history.push(features);

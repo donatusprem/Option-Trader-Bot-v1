@@ -15,12 +15,11 @@ import MarketDataEngine from './core/market-data.js';
 import TickerManager from './core/kite-ticker.js';
 import OptionsChainBuilder from './core/options-chain.js';
 import DirectionalStrategy from './strategies/directional.js';
-import VerticalSpreadStrategy from './strategies/vertical-spread.js';
 import RiskManager from './risk/risk-manager.js';
 import TradeLogger from './execution/trade-logger.js';
 import DataCollector from './execution/data-collector.js';
-import RegimeDetector from './analytics/regime-detector.js';
 import RegimeDetectorV2 from './analytics/regime-detector-v2.js';
+import KiteHeartbeat from './monitoring/kite-heartbeat.js';
 import ProbabilityEngine from './analytics/probability-engine.js';
 import TradeLifecycleManager, { TradeState } from './execution/lifecycle-manager.js';
 import TradeAnalyzer from './analytics/trade-analyzer.js';
@@ -28,6 +27,12 @@ import ParameterOptimizer from './analytics/parameter-optimizer.js';
 import KiteAuthenticator from './auth/auto-login.js';
 import { startDashboard } from './dashboard-server.js';
 import VolumeProfileEngine from './analytics/volume-profile.js';
+import GiftNiftyTracker from './data-sources/gift-nifty.js';
+import ConstituentBreadth from './data-sources/constituents.js';
+import UsdInrTracker from './data-sources/usd-inr.js';
+import OilGoldTracker from './data-sources/oil-gold.js';
+import FiiCompositeScore from './data-sources/fii-composite.js';
+import MacroFeatureBundle from './data-sources/feature-bundle.js';
 import defaultConfig from '../config/default.json' with { type: 'json' };
 import riskConfig from '../config/risk.json' with { type: 'json' };
 import strategyConfig from '../config/strategies.json' with { type: 'json' };
@@ -46,7 +51,6 @@ class TradingSystem {
     
     // Self-improvement modules
     this.tradeAnalyzer = new TradeAnalyzer();
-    this.regimeDetector = new RegimeDetector();
     this.regimeDetectorV2 = new RegimeDetectorV2();
     this.paramOptimizer = new ParameterOptimizer();
     
@@ -58,9 +62,32 @@ class TradingSystem {
     this.authenticator = new KiteAuthenticator();
     this.dataCollector = new DataCollector();
 
+    // API heartbeat monitor (set after kite client is ready in start())
+    this.kiteHeartbeat = null;
+
+    // Macro data sources (Phase 1)
+    this.giftNifty = new GiftNiftyTracker(this.kite);
+    this.constituents = new ConstituentBreadth(this.kite, null); // marketData wired in start()
+    this.usdInr = new UsdInrTracker();
+    this.oilGold = new OilGoldTracker();
+    this.fiiComposite = new FiiCompositeScore({
+      giftNifty: this.giftNifty,
+      fiiTracker: this.regimeDetectorV2?.fiiTracker,
+      usdInr: this.usdInr,
+      constituents: this.constituents,
+    });
+    this.featureBundle = new MacroFeatureBundle({
+      giftNifty: this.giftNifty,
+      constituents: this.constituents,
+      usdInr: this.usdInr,
+      oilGold: this.oilGold,
+      fiiComposite: this.fiiComposite,
+    });
+
     this.running = false;
+    this.halted = false;
     this.evalInterval = null;
-    this.heartbeatInterval = null;
+    this.sessionHeartbeatInterval = null;
     this.volumeProfile = new VolumeProfileEngine(0.5); // 0.5 tick size for Nifty
     this.mode = process.env.TRADING_MODE || 'paper'; // 'paper' or 'live'
     this.evalCount = 0;
@@ -82,14 +109,15 @@ class TradingSystem {
     this.marketData = new MarketDataEngine(this.kite, this.ticker);
     this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
 
-    // Initialize the appropriate strategy based on config
-    if (strategyConfig.verticalSpread?.enabled) {
-      log.info('Using Strategy: VERTICAL_SPREAD');
-      this.strategy = new VerticalSpreadStrategy(this.optionsChain, this.marketData);
-    } else {
-      log.info('Using Strategy: DIRECTIONAL_SNIPER');
-      this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
-    }
+    // Initialize strategy (DirectionalSniper only — VerticalSpread removed in Phase 0)
+    log.info('Using Strategy: DIRECTIONAL_SNIPER');
+    this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+
+    // Initialize Kite API heartbeat monitor
+    this.kiteHeartbeat = new KiteHeartbeat(this.kite, {
+      checkIntervalMs: 900000,  // 15 min
+      failureThreshold: 3
+    });
 
     this.lifecycle = new TradeLifecycleManager({
       kite: this.kite,
@@ -151,10 +179,10 @@ class TradingSystem {
       log.info(`Loaded learned indicator weights v${weights.version}`);
     }
 
-    // Fetch latest overnight FII data for the RegimeDetector to use
+    // Fetch latest overnight FII data for the RegimeDetectorV2 to use
     log.info('Fetching latest Macro FII Data...');
     try {
-      await this.regimeDetector.fiiTracker.fetchLatestData();
+      await this.regimeDetectorV2.fiiTracker?.fetchLatestData();
     } catch (e) {
       log.warn('FII Scraper skipped/failed inline', { error: e.message });
     }
@@ -164,6 +192,21 @@ class TradingSystem {
     this.marketData.start();
     this.lifecycle.start();
     this.running = true;
+
+    // Phase 1: subscribe constituent tokens + route raw ticks into breadth engine
+    try {
+      this.constituents.marketData = this.marketData;
+      this.constituents.subscribe(this.ticker);
+      this.ticker.on('ticks', (ticks) => {
+        for (const t of ticks) this.constituents.onTick(t);
+      });
+    } catch (e) {
+      log.warn('Constituent breadth subscribe failed (non-fatal)', { error: e.message });
+    }
+
+    // Start Kite API heartbeat monitor
+    this.kiteHeartbeat.start();
+    log.info('[TradingSystem] Kite API heartbeat monitor started');
 
     // Listen for data events
     this.marketData.on('price-update', (data) => {
@@ -188,7 +231,7 @@ class TradingSystem {
 
     // Session Heartbeat (Refresh auth every 15 mins by default)
     const heartbeatMs = (defaultConfig.dataRefresh?.sessionHeartbeatMinutes || 15) * 60 * 1000;
-    this.heartbeatInterval = setInterval(() => this._sessionHeartbeat(), heartbeatMs);
+    this.sessionHeartbeatInterval = setInterval(() => this._sessionHeartbeat(), heartbeatMs);
 
     // Fast chain refresh every 15s — keeps LTPs current on dashboard
     this.chainInterval = setInterval(async () => {
@@ -200,10 +243,10 @@ class TradingSystem {
         this._broadcastDashboard('chain', this._centeredChainSlice());
         // Re-broadcast regime with fresh PCR/MaxPain without re-running full strategy
         this._broadcastDashboard('regime', {
-          regime: this.regimeDetector.currentRegime,
+          regime: this.regimeDetectorV2.getCurrentRegime?.() || this.regimeDetectorV2.currentRegime,
           pcr,
           maxPain,
-          fiiBias: this.regimeDetector.fiiTracker.getBias()
+          fiiBias: this.regimeDetectorV2.fiiTracker?.getBias?.() || null
         });
       } catch (e) {
         log.debug('Chain refresh error', { error: e.message });
@@ -221,6 +264,21 @@ class TradingSystem {
 
   async _evaluationLoop() {
     if (!this.running) return;
+
+    // Check API heartbeat before evaluating — halt if Kite is down
+    const heartbeatStatus = this.kiteHeartbeat?.getStatus();
+    if (heartbeatStatus && !heartbeatStatus.isHealthy) {
+      log.error('[TradingSystem] Kite API DOWN. Halting all trades until recovery.');
+      this.halted = true;
+      return;
+    }
+    // Resume if previously halted and API recovered
+    if (this.halted && heartbeatStatus?.isHealthy) {
+      log.info('[TradingSystem] Kite API recovered. Resuming evaluation.');
+      this.halted = false;
+    }
+    if (this.halted) return;
+
     this.evalCount++;
 
     // Check for weekly/monthly resets
@@ -243,6 +301,22 @@ class TradingSystem {
         log.debug('Waiting for spot price...');
         return;
       }
+
+      // Phase 1: refresh GIFT Nifty snapshot every ~25s (5 cycles @ 5s eval)
+      if (this.evalCount % 5 === 0) {
+        this.giftNifty.fetchLatest(spot).catch(() => {});
+      }
+
+      // Phase 1: recompute constituent breadth every ~60s (12 cycles)
+      if (this.evalCount % 12 === 0) {
+        try { this.constituents.computeBreadth(); } catch (_) {}
+        // Broadcast macro bundle to dashboard every minute
+        try { this._broadcastDashboard('macro-update', this.featureBundle.getBundle()); } catch (_) {}
+      }
+
+      // Phase 1: USD/INR every 5 min (60 cycles), Oil/Gold every 10 min (120 cycles)
+      if (this.evalCount % 60 === 0) this.usdInr.fetchLatest().catch(() => {});
+      if (this.evalCount % 120 === 0) this.oilGold.fetchLatest().catch(() => {});
 
       const candles = this.marketData.data.historicalCandles;
       if (!candles || candles.length < 50) {
@@ -267,7 +341,7 @@ class TradingSystem {
       // ─── 2. Detect Market Regime & SMC ────────────────────────────
       const vix = this.marketData.data.indiaVIX;
       const suppRes = this.optionsChain.getSupportResistance();
-      const regime = this.regimeDetector.detect(candles, vix, pcr);
+      const regime = this.regimeDetectorV2.detect(candles, vix, pcr);
       
       regime.maxPain = maxPain;
       regime.suppRes = suppRes;
@@ -275,7 +349,16 @@ class TradingSystem {
 
       // ─── 3. Heartbeat Recording (Record BEFORE protection filters) ──
       const atmBuildup = this.optionsChain.chain.get(Math.round(this.marketData.data.niftySpot / 50) * 50);
-      const recommendation = await this.strategy.evaluate(candles, { ...regime, suppRes, volumeRatio: regime.adaptations?.volumeRatio });
+      // Phase 3: pipe macro composite into the regime arg so setup-detector
+      // can gate / score on it via evaluate().
+      const _macroBundle = this.featureBundle?.compute?.();
+      const _fiiCompositeScore = _macroBundle?.fiiComposite?.score;
+      const recommendation = await this.strategy.evaluate(candles, {
+        ...regime,
+        suppRes,
+        volumeRatio: regime.adaptations?.volumeRatio,
+        fiiCompositeScore: typeof _fiiCompositeScore === 'number' ? _fiiCompositeScore : undefined,
+      });
       const currentSignal = this.strategy.getLastSignal();
       
       this.dataCollector.record(this.marketData.data, currentSignal, {
@@ -643,15 +726,17 @@ class TradingSystem {
       openTrades: this.tradeLogger.getOpenTrades(),
       todayTrades: this.tradeLogger.getTodayTrades(),
       chain: this.optionsChain.getChainArray(),
-      regime: this.regimeDetector.getSummary(),
       regimeV2: regimeV2Summary,
       probability: probabilities,
       analysis: this.tradeAnalyzer.getAnalysis(),
       indicatorWeights: this.tradeAnalyzer.getIndicatorWeights(),
       tradeMemory: this.tradeAnalyzer.getTradeCount(),
       strategyName: 'NAD SMC v4',
+      heartbeatStatus: this.kiteHeartbeat?.getStatus() || { isHealthy: true, consecutiveFailures: 0, lastCheckTime: null },
       systemHealth: {
         kiteConnected: this.ticker?.connected ?? false,
+        apiHealthy: this.kiteHeartbeat?.getStatus()?.isHealthy ?? true,
+        halted: this.halted,
         evalIntervalMs: 5000,
         engineRunning: this.running,
         uptime: process.uptime(),
@@ -662,6 +747,7 @@ class TradingSystem {
         trailActivate: '+25% · trail 8%',
         breakeven: '+5%',
       },
+      macro: this.featureBundle.getBundle(),
     };
   }
 
@@ -687,6 +773,9 @@ class TradingSystem {
         vix: market.indiaVix || 18,
         vixChange: 0,
         fiiData: { ratio: 0.5, net: 0, bias: 'Neutral' },
+        // Phase 2: feed the macro composite into the probability engine so
+        // the fiiBias table key is derived from real-time data, not hardcoded.
+        fiiCompositeScore: this.featureBundle?.compute?.()?.fiiComposite?.score ?? 0,
         regime: this.regimeDetectorV2.getCurrentRegime(),
         dayOfWeek: new Date().getDay(),
         timeToExpiry: 3,
@@ -756,6 +845,8 @@ class TradingSystem {
     this.running = false;
     if (this.evalInterval) clearInterval(this.evalInterval);
     if (this.chainInterval) clearInterval(this.chainInterval);
+    if (this.sessionHeartbeatInterval) clearInterval(this.sessionHeartbeatInterval);
+    this.kiteHeartbeat?.stop();
     this.lifecycle.stop();
     this.ticker.disconnect();
     this.marketData.stop();

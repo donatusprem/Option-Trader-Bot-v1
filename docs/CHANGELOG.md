@@ -5,6 +5,410 @@
 
 ---
 
+## 2026-05-09 — Phase 3: Composite → Setup Detector Propagation
+
+**Session**: Closed the WS3 deferred from Phase 2. `fii.compositeScore` set by the backtest macro injection / live featureBundle now reaches `SetupDetector.detect()` and gates trades. Spec: `docs/PHASE-3-COMPOSITE-PROPAGATION.md`.
+
+**Test suite**: **121/121 pass** ✅ (was 112, +9 new across 2 test files).
+
+### What was broken
+
+After Phase 2:
+- `BacktestEngineV5._runStandard` set `fii.compositeScore` per bar (backtest-v5.js:257)
+- `directional.evaluateIncremental` built `preMarket: { fii_sentiment: fii?.sentiment }` — composite **dropped on the floor**
+- `setup-detector.detect()` only consumed `preMarket.fii_sentiment` for diagnostics — never used as gate
+
+The composite reached the probability engine but never the trade decision.
+
+### Workstream 1 — Plumbing (4 call sites)
+
+| Site | File:Line | Change |
+|---|---|---|
+| Live `evaluate()` | directional.js:686 | regime arg now carries `fiiCompositeScore` (set in src/index.js:352-360 from `featureBundle.compute()`); packed into `preMarketCtx.fiiComposite` |
+| Async incremental legacy | directional.js:1083 | preMarket gets `fiiComposite: _fiiCompositeFromFii(fii)` |
+| Async incremental confluence | directional.js:1077 | same |
+| Sync wrapper (both branches) | directional.js:1013-1015 | same |
+
+New helper `_fiiCompositeFromFii(fii)` exported for testability.
+
+### Workstream 2 — Hard reject on strong contradiction
+
+`setup-detector.js detect()` after Gate 2 (HTF strict alignment), before MTF zone gate:
+
+```js
+if (compScore !== null) {
+  if (directionIsBull && compScore <= -0.5)  return reject('COMPOSITE CONFLICT: BUY_CALL ...');
+  if (!directionIsBull && compScore >= 0.5)  return reject('COMPOSITE CONFLICT: BUY_PUT ...');
+}
+```
+
+Bucketed in `rejectionCounts.COMPOSITE` via existing first-word convention.
+
+### Workstream 3 — Confluence bonus on alignment
+
+`finalScore = baseConfluence - macroPenalty + memoryBonus + compositeBonus`
+
+| compScore | direction | bonus |
+|---|---|---|
+| ≥ +0.5 | BUY_CALL | +1.0 |
+| ≥ +0.2 | BUY_CALL | +0.5 |
+| ≤ -0.5 | BUY_PUT  | +1.0 |
+| ≤ -0.2 | BUY_PUT  | +0.5 |
+| else | — | 0 |
+
+Mild contradiction does NOT subtract — HTF still rules.
+
+### Workstream 4 — Diagnostics
+
+`lastSignal.diagnostics` now includes:
+- `compositeBonus` — number 0/0.5/1.0
+- `fiiComposite` — `{ score, bias }` or `null`
+
+So the dashboard can render why a trade fired/didn't on the macro axis.
+
+### Workstream 5 — Single source of truth
+
+Extracted `compositeBand(score)` as a free function in `proba-features.js` so `setup-detector.js` and `proba-features.js` share one band table — no duplication risk on threshold tweaks.
+
+### New / Updated Tests
+
+| File | Tests | Coverage |
+|---|---|---|
+| `tests/setup-detector-composite.test.js` (NEW) | 7 | hard-reject both directions, full/mild bonus, undefined no-op, mild contradiction, BEAR symmetry |
+| `tests/wfa-macro-injection.test.js` (UPDATED) | +2 | `_fiiCompositeFromFii` packs score+bias correctly, returns null on missing/invalid |
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **121/121 pass** ✅ |
+| `node --check` on all 4 touched files | OK |
+
+### Acceptance Criteria — Phase 3
+
+- [x] `setup-detector.detect()` consumes `preMarket.fiiComposite.score` when present
+- [x] Strong contradiction (\|score\| ≥ 0.5 against direction) → hard reject
+- [x] Strong alignment → +1.0 bonus; mild → +0.5
+- [x] All 4 directional.js call sites forward composite
+- [x] `rejectionCounts.COMPOSITE` bucket present
+- [x] `lastSignal.diagnostics` exposes `fiiComposite`
+- [x] No regression: 112 baseline pass
+- [x] +9 new tests pin the new behaviour
+- [x] WFA path: `_fiiCompositeFromFii` chain locked by tests
+- [x] CHANGELOG entry written
+
+### Files Touched This Session
+
+- `src/analytics/setup-detector.js` — composite gate, bonus, diagnostics, import compositeBand
+- `src/strategies/directional.js` — pack composite at all 4 detect call sites + live evaluate(); export `_fiiCompositeFromFii`
+- `src/analytics/proba-features.js` — extract `compositeBand` as free named export; class method delegates
+- `src/index.js` — pipe `featureBundle.compute().fiiComposite.score` into regime arg of `strategy.evaluate()`
+- `tests/setup-detector-composite.test.js` (NEW) — 7 tests
+- `tests/wfa-macro-injection.test.js` — +2 tests
+- `docs/PHASE-3-COMPOSITE-PROPAGATION.md` (NEW) — spec
+- `docs/CHANGELOG.md` — this entry
+
+### Deferred (Phase 4+)
+
+- AVWAP slope filtering (today only side check)
+- WFA driver-side `featureBundle` construction in `scripts/run-wfa.js`
+- Daily ops job for GIFT prevClose seeding
+- Q-Learning agent: train OR delete
+
+---
+
+## 2026-05-09 — Phase 2: Trend Detection Overhaul
+
+**Session**: All 4 deferred Phase 1 hooks closed in one sprint per `docs/PHASE-2-TREND-DETECTION.md`. No strategy logic changed — only wiring + activation of code that already existed.
+
+**Test suite**: **112/112 pass** ✅ (was 99, +13 new across 4 test files).
+
+### Workstream 1 — FII tracker API unified
+
+`src/analytics/fii-scraper.js` now exposes `getSnapshot()` returning `{ ratio, netBuy, bias, source, ts }` — the same shape `src/data-sources/*` trackers use.
+
+`src/data-sources/fii-composite.js` `_fiiBias()` simplified: prefers `getSnapshot()` first; legacy `getBias()` and bare-`.ratio` fallbacks retained for test stubs and backward compat.
+
+### Workstream 2 — AVWAP wired into LIVE entry
+
+`src/strategies/directional.js evaluate()` now passes `ctxSnapshot.avwap` to `setupDetector.detect()`. Before this, the AVWAP confluence gate at `setup-detector.js:249-259` was a dead branch in live trading (only the backtest path supplied the snapshot). Single-line wiring fix; no rule logic changed.
+
+### Workstream 3 — Probability engine activated with macro
+
+Three coordinated touches:
+
+| File | Change |
+|---|---|
+| `proba-features.js` | Added `_compositeBand(score)` helper + `fiiCompositeScore` / `fiiCompositeBias` fields on the feature vector |
+| `probability-engine.js` | `computeTableProbability` now derives `fiiKey` from `features.fiiCompositeBias` first, falling back to legacy `fiiBias` |
+| `index.js` | `_computeLightweightProbability` injects `fiiCompositeScore = featureBundle.compute().fiiComposite.score` into `marketState` |
+
+The probability engine is now data-driven on the macro composite instead of a hardcoded `'Neutral'`. Score thresholds: `≥0.5 → Strongly Bullish`, `≥0.2 → Bullish`, `≤-0.5 → Strongly Bearish`, `≤-0.2 → Bearish`, else `Neutral`.
+
+### Workstream 4 — WFA macro consumption hook
+
+`BacktestEngineV5` constructor now accepts `opts.featureBundle`. In the per-bar loop (`_runStandard` ~line 245), when a bundle is provided, `fii.compositeScore` is set from `featureBundle.compute().fiiComposite.score` before strategy evaluation. Strategy itself unchanged in v5.0 to preserve WFA result comparability — full propagation into setup-detector through evaluateIncremental is a Phase 3 task.
+
+### New Tests
+
+| File | Tests | Coverage |
+|---|---|---|
+| `tests/setup-detector-avwap.test.js` | 3 | AVWAP gate live-wiring (reject below, allow above, no-op on null) |
+| `tests/probability-engine-macro.test.js` | 5 | composite band thresholds, feature propagation, bull/bear skew, neutral fallback |
+| `tests/fii-tracker-snapshot.test.js` | 2 | unified getSnapshot shape + composite consumption |
+| `tests/wfa-macro-injection.test.js` | 3 | engine constructor accepts/declines bundle, contract for fii enrichment |
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **112/112 pass** ✅ |
+| `node --check` on all 7 touched files | OK |
+
+### Acceptance Criteria — Phase 2
+
+- [x] FII tracker exposes unified `getSnapshot()`; fii-composite ducktyping reduced
+- [x] AVWAP gate is live in `evaluate()` — not just backtest
+- [x] Probability engine consumes `fiiCompositeScore`
+- [x] `BacktestEngineV5` accepts optional `featureBundle`
+- [x] All new behaviour pinned by tests
+- [x] No regression: pre-existing 99 tests still pass
+
+### Files Touched This Session
+
+- `src/analytics/fii-scraper.js` — added `getSnapshot()`
+- `src/data-sources/fii-composite.js` — simplified `_fiiBias()` order
+- `src/strategies/directional.js` — pass `avwap` to setup-detector in `evaluate()`
+- `src/analytics/proba-features.js` — `_compositeBand()` + fii composite fields in features
+- `src/analytics/probability-engine.js` — derive `fiiKey` from composite first
+- `src/index.js` — inject `fiiCompositeScore` into `marketState` for `_computeLightweightProbability`
+- `src/analytics/backtest-v5.js` — `opts.featureBundle` constructor + per-bar `fii.compositeScore`
+- `tests/setup-detector-avwap.test.js` (NEW)
+- `tests/probability-engine-macro.test.js` (NEW)
+- `tests/fii-tracker-snapshot.test.js` (NEW)
+- `tests/wfa-macro-injection.test.js` (NEW)
+- `docs/PHASE-2-TREND-DETECTION.md` (NEW)
+- `docs/CHANGELOG.md` — this entry
+
+### Deferred / Phase 3 Hooks
+
+- **Composite → setup-detector**: backtest-v5 now sets `fii.compositeScore` but `evaluateIncremental` doesn't yet read it past the strategy boundary. Phase 3 should propagate it into `setupDetector.detect` so macro influences zone gating, not just probability tables.
+- **WFA driver wiring**: `scripts/run-wfa.js` should construct `BacktestEngineV5` with a `featureBundle` so grid runs see macro. Currently the macro-aware path is opt-in via constructor arg.
+- **AVWAP slope**: gate today only checks side (above/below). Phase 3 could add slope-based filtering (rising vs falling AVWAP) for trend continuation.
+- **Q-Learning agent**: still untrained (carryover from Phase 0 #HIGH-1).
+
+### Phase 2 Status: COMPLETE ✅
+
+Move to Phase 3 (TBD per the 6-phase roadmap).
+
+---
+
+## 2026-05-08 (PM2) — Phase 1: Data Expansion (5 sources + macro bundle)
+
+**Session**: Full Phase 1 sprint per `docs/PHASE-1-DATA-EXPANSION.md`. Compressed 10-day plan into one session — no strategy logic changed, only data ingest + dashboard surfacing.
+
+**Test suite**: **99/99 pass** ✅ (was 69, +30 new across 6 data-source test files).
+
+### New Modules — `src/data-sources/`
+
+| File | Purpose |
+|---|---|
+| `http-client.js` | Shared `fetchWithRetry` wrapper (exp backoff, 5s timeout, 3 retries) |
+| `gift-nifty.js` | NSEIX GIFT futures tracker — overnight bias from basis vs spot + change |
+| `constituents.js` | Top-20 Nifty 50 weighted breadth via per-stock VolumeProfile + LTP vs VAH/VAL |
+| `usd-inr.js` | Yahoo `USDINR=X` 5-min poll → INR_STRONG/WEAK/FLAT classifier |
+| `oil-gold.js` | Yahoo `BZ=F`+`GC=F` 10-min poll → riskOff trigger (gold ↑0.5% + oil ±1.5%) |
+| `fii-composite.js` | Weighted blend: gift 35% + fii ratio 30% + usd 15% + breadth 20% → score ∈ [-1,+1] |
+| `feature-bundle.js` | Single-call aggregator returning all 5 snapshots |
+
+### Config + Scripts
+
+- `config/nifty-constituents.json` — top-20 Nifty 50 with weights + tokens (HDFC, RIL, INFY, ITC, TCS…)
+- `scripts/resolve-constituent-tokens.js` — quarterly script: fetches NSE instrument dump, refreshes tokens
+
+### Wired into `src/index.js`
+
+| Cycle (5s tick) | Action |
+|---|---|
+| Every 5 (~25s) | `giftNifty.fetchLatest(spot)` |
+| Every 12 (~60s) | `constituents.computeBreadth()` + broadcast `macro-update` |
+| Every 60 (~5min) | `usdInr.fetchLatest()` |
+| Every 120 (~10min) | `oilGold.fetchLatest()` |
+
+`getSystemState().macro` now exposes the full bundle. Constituent ticks routed via `ticker.on('ticks')` listener (non-fatal if subscribe fails).
+
+### Dashboard
+
+- New `MacroRibbon` component below the existing Ribbon — 5 cells (GIFT · Breadth · USD/INR · Brent/Gold · FII Score)
+- New `liveMacro` state seeded from `init.macro`, refreshed by `macro-update` WS event
+- All cells degrade to "—" when source is null (additive — no breaking changes)
+
+### Bug Fixes (Discovered During Phase 1)
+
+- **`package.json` test glob too narrow**: `tests/*.test.js` missed nested `tests/data-sources/*.test.js`. Changed to `tests/**/*.test.js`. Was hiding new tests from the runner.
+
+### New Tests — `tests/data-sources/`
+
+| File | Tests | Coverage |
+|---|---|---|
+| `gift-nifty.test.js` | 6 | resolveToken (nearest expiry, missing, csv-error), fetchLatest, bias mapping (5 bands), graceful failure |
+| `constituents.test.js` | 5 | bullish/bearish breadth, empty state, unknown-token rejection, subscribe contract |
+| `usd-inr.test.js` | 5 | INR_WEAK/STRONG/FLAT thresholds, fetch failure, empty payload |
+| `oil-gold.test.js` | 5 | riskOff true/false matrix, missing symbols, fetch failure |
+| `fii-composite.test.js` | 5 | bull/bear extremes, missing components, exact weighted-blend math, dual FII shapes |
+| `feature-bundle.test.js` | 4 | aggregation, null fallback, compute() vs getSnapshot() shapes, stable contract |
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **99/99 pass** ✅ |
+| `node --check src/index.js` | OK |
+| `node --check scripts/run-wfa.js` | OK (strategy/backtest pipeline untouched — no Phase 1 risk) |
+
+### Acceptance Criteria — Phase 1
+
+- [x] All 5 sources have `getSnapshot()` returning a stable shape
+- [x] `getSystemState().macro` exposes full bundle without throwing on null sources
+- [x] Dashboard renders MacroRibbon with all 5 fields
+- [x] `npm test` ≥ 74/74 (got 99/99)
+- [x] No regression: existing 69 tests still pass
+- [x] WFA pipeline import-clean (strategy unchanged → no behavioral risk)
+- [x] CHANGELOG documents what + why
+
+### Files Touched This Session
+
+- `src/data-sources/*.js` (NEW × 7)
+- `tests/data-sources/*.test.js` (NEW × 6)
+- `config/nifty-constituents.json` (NEW)
+- `scripts/resolve-constituent-tokens.js` (NEW)
+- `src/index.js` — imports + constructor + start() ticks subscribe + eval-loop polls + getSystemState `macro` + WS broadcast
+- `dashboard/index.html` — `liveMacro` state + `init`/`macro-update` handlers + `MacroRibbon` component + render slot
+- `package.json` — test glob `tests/*.test.js` → `tests/**/*.test.js`
+- `docs/CHANGELOG.md` — this entry
+
+### Deferred / Phase 2 Hooks
+
+- **FII tracker shape unification**: `fii-composite.js` tolerates both `getBias()` and `getSnapshot()` and bare `.ratio` — Phase 2 should consolidate `src/analytics/fii-scraper.js` API
+- **Probability engine wiring**: spec defers `marketState.fiiComposite` injection to Phase 2 (`probability-engine.js` feature vector)
+- **Pre-close seeding for GIFT**: `setPrevClose()` exists but isn't called on EOD yet — daily ops job for Phase 2
+- **WFA macro consumption**: backtest path doesn't see `featureBundle` — needs Phase 2 hook into `BacktestEngineV5`
+
+### Phase 1 Status: COMPLETE ✅
+
+Move to Phase 2 (Trend Detection Overhaul). Spec to be authored: `docs/PHASE-2-TREND-DETECTION.md`.
+
+---
+
+## 2026-05-08 — Phase 0: Cleanup & Foundation
+
+**Session**: Full maintenance sprint implementing the 5-point Phase 0 plan from `docs/HANDOFF-TO-OPUS.md`.
+
+**Test suite**: **69/69 pass** ✅ (was 65, +4 new risk-manager tests, -1 deleted confluence-detector test for dead code).
+
+### Dead Code Removed
+
+| File Deleted | Reason |
+|---|---|
+| `src/strategies/vertical-spread.js` | Unused strategy — never exercised in any code path |
+| `src/analytics/regime-detector.js` | Superseded by `RegimeDetectorV2` (HMM-based) |
+| `src/analytics/confluence-detector.js` | Phase 2 artifact — not wired into live trading |
+| `src/analytics/setup-detector-v3.js` | Replaced by `SetupDetector` |
+| `tests/confluence-detector.test.js` | Tested deleted dead code |
+
+### API Heartbeat Monitor — `src/monitoring/kite-heartbeat.js`
+
+New `KiteHeartbeat` class: checks `getProfile()` every 15 min (configurable), triggers halt after 3 consecutive failures (configurable). Integrated into `src/index.js`:
+- Started in `start()`, stopped in `stop()`
+- `_evaluationLoop()` checks health before every evaluation cycle
+- Auto-resumes trading when API recovers
+- `getSystemState()` exposes `heartbeatStatus` and `systemHealth.apiHealthy` + `systemHealth.halted` fields
+
+### Bug Fix #2: Daily Trade Reset — IST Timezone
+
+- **Root cause**: `new Date().toISOString().split('T')[0]` returns UTC date. The Indian market opens at 09:15 IST = 03:45 UTC, so the daily counter was resetting at 03:45–03:50 AM IST (before market open, correct) but comparing UTC date strings which rollover at 05:30 IST — causing the limit to reset mid-session on some days.
+- **Fix**: Added `RiskManager.getISTDate()` using `toLocaleString('en-IN', { timeZone: 'Asia/Kolkata' })` and replaced all daily reset date comparisons.
+
+### Bug Fix #3: In-Flight Loss Coupling
+
+- **Root cause**: When a trade is exiting with a loss, that P&L hasn't yet settled into `dailyPnL`. A new entry evaluated in the same tick could breach the daily loss budget.
+- **Fix**: `validate()` now accepts `trade.inFlightLoss` and applies a budget proximity check before approving new entries. If `currentLoss + inFlightLoss + newTradeCost > dailyLossLimit`, the trade is rejected with a detailed reason message.
+
+### Dead Import Consolidation
+
+- `src/index.js`: Removed `VerticalSpreadStrategy`, `RegimeDetector` imports. Added `KiteHeartbeat`. All `regimeDetector.*` calls migrated to `regimeDetectorV2`. Renamed `heartbeatInterval` → `sessionHeartbeatInterval` (disambiguates from KiteHeartbeat).
+- `src/strategies/directional.js`: Removed `RegimeDetector`, `ConfluenceDetector`, `SetupDetectorV3` imports. Added `RegimeDetectorV2` as internal backtest fallback. Removed dead `this.confluenceDetector` and `this.setupDetectorV3` constructor slots.
+- `src/analytics/backtest-v5.js`: Replaced `RegimeDetector` → `RegimeDetectorV2`. Removed `ConfluenceDetector` import (its usage was gated behind `p.confluenceMode` which is now a documented no-op stub).
+
+### New Tests — `tests/risk-manager.test.js`
+
+| Test | Covers |
+|------|--------|
+| `getISTDate() returns YYYY-MM-DD format` | IST date helper |
+| `daily trade reset uses IST date (Bug fix #2)` | UTC→IST migration |
+| `validate() rejects when in-flight losses breach budget (Bug fix #3)` | Overleverage guard |
+| `validate() passes when in-flight losses are within budget` | PASS path |
+
+### Phase 0 Status: Days 1-3 Complete
+
+- [x] Day 1-2: Dead code removal (strategies, detectors)
+- [x] Day 2: API heartbeat monitor
+- [x] Day 3: IST daily trade reset (Bug fix #2)
+- [x] Day 3: In-flight loss coupling (Bug fix #3)
+- [x] Day 4-5: Data bridge — **NOT NEEDED** (audit below)
+- [x] Day 5: Aggregator TZ bug fix + full test pass
+
+---
+
+## 2026-05-08 (PM) — Phase 0 Closure: Days 4-5
+
+**Session continuation**: Picked up from "Days 1-3 complete" mark. Verified the codebase, ran full test suite, and closed out Phase 0.
+
+### Test Suite: 69/69 pass ✅ (was 66/69)
+
+Three pre-existing failures in `tests/wfa-aggregator.test.js` (43, 44, 46) caused by `Date.getHours()` reading runtime local TZ (sandbox = UTC) instead of the declared `+0530` offset in input strings. The aggregator was bucketing 09:15 IST as 03:45 UTC.
+
+**Fix**: `src/analytics/wfa/aggregator.js` now parses the timestamp string directly via regex (`YYYY-MM-DD T HH:MM[:SS] [tz]`) instead of going through a `Date` object. Falls back to `Date.getHours()` only when input is a Date instance with no parseable string. Output bucket key preserves the original TZ suffix.
+
+**Why it matters**: Live `build-5m-bank.js` and WFA pipelines feed strings with `+0530` from JSON disk caches. On any non-IST runtime (CI, cloud, WFA worker pools), buckets were silently shifting by 5h30m — corrupting all 5-min OHLCV aggregations.
+
+### Phase 0.6 Data Bridge: NOT NEEDED
+
+The original plan assumed a 2023-03 → 2025-12 gap requiring a Kaggle download and merge. Audit of `data_bank/historical/nifty_5minute.json`:
+
+| Metric | Value |
+|---|---|
+| Total candles | 207,856 |
+| Range | 2015-01-09 → 2026-04-08 |
+| Per-year coverage | 2015: 18,003 · 2016-2025: ~18,400 each · 2026: 4,814 (YTD) |
+| Max gap | 4.7 days (2015-04-01 → 2015-04-06, weekend + Good Friday) |
+
+11.3 years already continuous on disk. No Kaggle merge required. Memory index references "337.8k candles after Phase 0 gap bridge" were aspirational — actual baseline is 207.8k 5-min candles plus 1.04M 1-min candles in `nifty_minute.json`.
+
+### Validation Run
+
+| Command | Result |
+|---|---|
+| `npm test` | 69/69 pass |
+| `npm run backtest 2026-01-01 2026-04-08` | Runs clean, 0 trades (default 30-day window applied — script ignored CLI dates) |
+| `npm run wfa` | Boots, generates 1296 combos, begins window 1 (2022-01-01 → 2022-07-01) without errors |
+
+### Files Touched This Session
+
+- `src/analytics/wfa/aggregator.js` — TZ-safe string parsing
+- `docs/CHANGELOG.md` — this entry
+
+### Issues Surfaced
+
+- **#LOW-1**: `scripts/run-backtest.js` ignores CLI date args and falls back to 30-day default. Defer — not a Phase 0 blocker.
+- **#LOW-2**: Backtest engine produces 0 trades on April 2026 window. Could be data-related (April YTD only) or strategy gating. Defer to Phase 1 verification.
+
+### Phase 0: COMPLETE ✅
+
+All blocking work done. Ready for Phase 1 (Data Expansion) handoff.
+
+---
+
 ## 2026-05-06 — SIMPLE STRATEGY: Supertrend Only
 
 ### Implementation (Code Changes)

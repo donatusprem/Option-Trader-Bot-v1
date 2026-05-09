@@ -42,6 +42,23 @@ export class RiskManager {
     }
   }
 
+  /**
+   * Returns current date string in IST (Asia/Kolkata) timezone.
+   * Fixes bug where 3:30–3:50 AM UTC (9:00–9:20 AM IST) would reset daily counter.
+   * Format: YYYY-MM-DD
+   */
+  getISTDate() {
+    const istTime = new Date().toLocaleString('en-IN', {
+      timeZone: 'Asia/Kolkata',
+      year: 'numeric',
+      month: '2-digit',
+      day: '2-digit'
+    });
+    // en-IN returns "DD/MM/YYYY"
+    const [day, month, year] = istTime.split('/');
+    return `${year}-${month}-${day}`;
+  }
+
   /** Check and perform periodic resets */
   checkPeriodicResets() {
     const now = new Date();
@@ -77,6 +94,10 @@ export class RiskManager {
    */
   validate(trade, availableCapital, vix = null, adaptations = null) {
     const checks = [];
+
+    // Bug fix #3: Account for in-flight losses from trades currently exiting
+    // Prevents overleverage when a losing trade is being closed simultaneously
+    const inFlightLoss = trade.inFlightLoss || 0;
 
     // 1. System halt check
     if (this.halted) {
@@ -126,8 +147,8 @@ export class RiskManager {
     }
     checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: maxConcurrent });
 
-    // 6b. Daily trade count — reset at start of each new session day
-    const todayStr = new Date().toISOString().split('T')[0];
+    // 6b. Daily trade count — reset at start of each new IST session day
+    const todayStr = this.getISTDate();  // Bug fix #2: use IST date, not UTC
     if (this.lastDailyReset !== todayStr) {
       this.dailyTradeCount = 0;
       this.lastDailyReset = todayStr;
@@ -135,11 +156,36 @@ export class RiskManager {
     const maxDailyTrades = this.maxTradesPerDay;
     if (this.dailyTradeCount >= maxDailyTrades) {
       checks.push({ rule: 'Daily Trades', status: 'FAIL', value: this.dailyTradeCount, limit: maxDailyTrades });
-      return { approved: false, reason: `Daily trade limit reached (${this.dailyTradeCount}/${maxDailyTrades})`, checks };
+      return { approved: false, reason: `Daily trade limit reached (IST date=${todayStr}, trades=${this.dailyTradeCount}/${maxDailyTrades})`, checks };
     }
     checks.push({ rule: 'Daily Trades', status: 'PASS', value: this.dailyTradeCount, limit: maxDailyTrades });
 
-    // 7. Capital check
+    // 7. In-flight loss proximity check (Bug fix #3)
+    // If a trade currently being exited is losing, that loss hasn't yet hit dailyPnL.
+    // Deduct it from the remaining daily budget to prevent silent overleverage.
+    if (inFlightLoss > 0) {
+      const dailyLossLimit = this.startingCapital * (cfg.circuitBreakers.maxDailyLossPct / 100);
+      const currentLoss = Math.abs(Math.min(0, this.dailyPnL));
+      const dailyBudgetRemaining = dailyLossLimit - (currentLoss + inFlightLoss);
+      const newTradeCost = trade.totalCost || (trade.premium * trade.quantity);
+      if (dailyBudgetRemaining < newTradeCost) {
+        checks.push({
+          rule: 'In-Flight Loss Proximity',
+          status: 'FAIL',
+          value: `₹${(currentLoss + inFlightLoss).toFixed(0)} used`,
+          limit: `₹${dailyLossLimit.toFixed(0)}`
+        });
+        return {
+          approved: false,
+          reason: `Daily loss proximity: ${((currentLoss + inFlightLoss) / dailyLossLimit * 100).toFixed(1)}% ` +
+            `used after in-flight losses (current=₹${currentLoss.toFixed(0)}, in-flight=₹${inFlightLoss.toFixed(0)}, max-risk=₹${newTradeCost.toFixed(0)})`,
+          checks
+        };
+      }
+      checks.push({ rule: 'In-Flight Loss Proximity', status: 'PASS', value: `₹${(currentLoss + inFlightLoss).toFixed(0)} used`, limit: `₹${dailyLossLimit.toFixed(0)}` });
+    }
+
+    // 7b. Capital check
     const tradeCost = trade.totalCost || (trade.premium * trade.quantity);
     if (tradeCost > availableCapital) {
       log.warn(`Trade REJECTED: Insufficient capital. Need ₹${tradeCost.toFixed(0)}, Have ₹${availableCapital.toFixed(0)}`);

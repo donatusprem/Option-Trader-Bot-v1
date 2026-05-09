@@ -23,6 +23,7 @@
 
 import { createLogger } from '../utils/logger.js';
 import TechnicalIndicators from './indicators.js';
+import { compositeBand } from './proba-features.js';
 
 const log = createLogger('SetupDetector');
 
@@ -151,14 +152,38 @@ export class SetupDetector {
 
     // --- Institutional Memory: Pattern Similarity Bonus (scaled to match: -3 to +3) ---
     const memoryBonus = preMarket?.memoryBonus || 0;
-    
+
+    // --- Phase 3: Macro Composite Alignment ---
+    // Hard reject only on strong contradiction (|score| ≥ 0.5 against trade
+    // direction). Mild composite leaves HTF/MTF/LTF rules in charge.
+    const compScore = (typeof preMarket?.fiiComposite?.score === 'number')
+      ? preMarket.fiiComposite.score : null;
+    if (compScore !== null) {
+      if (directionIsBull && compScore <= -0.5) {
+        return this._reject(`COMPOSITE CONFLICT: BUY_CALL with strongly-bearish macro (${compScore.toFixed(2)})`);
+      }
+      if (!directionIsBull && compScore >= 0.5) {
+        return this._reject(`COMPOSITE CONFLICT: BUY_PUT with strongly-bullish macro (${compScore.toFixed(2)})`);
+      }
+    }
+    let compositeBonus = 0;
+    if (compScore !== null) {
+      if (directionIsBull) {
+        if (compScore >= 0.5) compositeBonus = 1;
+        else if (compScore >= 0.2) compositeBonus = 0.5;
+      } else {
+        if (compScore <= -0.5) compositeBonus = 1;
+        else if (compScore <= -0.2) compositeBonus = 0.5;
+      }
+    }
+
     // Gate: base confluence must be > 1.5 after penalties
     let baseConfluence = 2; // base score
     if (htf.bias === (directionIsBull ? 'BULL' : 'BEAR')) baseConfluence++;
-    
-    const finalScore = baseConfluence - macroPenalty + memoryBonus;
+
+    const finalScore = baseConfluence - macroPenalty + memoryBonus + compositeBonus;
     if (finalScore < 1.5) {
-      return this._reject(`MACRO/MEMORY CONFLICT: score ${baseConfluence} - penalty ${macroPenalty} + bonus ${memoryBonus} = ${finalScore} < 1.5`);
+      return this._reject(`MACRO/MEMORY CONFLICT: score ${baseConfluence} - penalty ${macroPenalty} + bonus ${memoryBonus} + composite ${compositeBonus} = ${finalScore} < 1.5`);
     }
 
     // ─── Gate 2: Bias must be confirmed ────────────
@@ -325,7 +350,11 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
           if (activeZone && activeZone.type === (directionIsBull ? 'OB_BULL' : 'OB_BEAR')) score++;
           if (hitSweep) score++;
           return score;
-        })()
+        })(),
+        compositeBonus,
+        fiiComposite: compScore !== null
+          ? { score: compScore, bias: compositeBand(compScore) }
+          : null,
       },
     };
   }

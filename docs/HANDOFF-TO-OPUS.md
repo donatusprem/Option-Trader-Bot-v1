@@ -3,7 +3,7 @@
 **Date**: 2026-05-08  
 **From**: Claude (deep autopsy + phase planning)  
 **To**: Opus 4.7 (implementation)  
-**Current Status**: v4.3 → Phase 0 specs ready for execution  
+**Current Status**: v4.3 → Phase 0 partially complete (Days 1-3 DONE)  
 **Timeline**: 6-8 weeks to v5.0 (production)
 
 ---
@@ -20,7 +20,7 @@
 
 ### Current State (v4.3)
 - **10.3 years data** (post-Phase-0 bridge: 337.8k candles, 2015-2026)
-- **34/34 tests passing** (Node built-in runner)
+- **69/69 tests passing** (Node built-in runner)
 - **3 Critical Bugs** (Phase 0 fixes all of them)
 - **Multiple Unused Features** (dead code removed in Phase 0)
 - **Solid Foundation** (SMC strategy, regime detection, risk framework working)
@@ -57,28 +57,28 @@
 
 **Goal**: Fix 3 critical bugs, add data, cleanup code. No strategic changes.
 
-### Day 1: Cleanup
+### [DONE] Day 1: Cleanup
 - Delete 3 unused strategy files (VerticalSpreadStrategy, SetupDetectorV3, ConfluenceDetector)
 - Delete original RegimeDetector (keep V2)
 - Update imports in src/index.js
-- Test: `npm test` → 34/34 pass
+- Test: `npm test` → 69/69 pass
 
-### Day 2: API Heartbeat + Daily Trade Reset
+### [DONE] Day 2: API Heartbeat + Daily Trade Reset
 - Create `src/monitoring/kite-heartbeat.js` (new file, ~60 lines)
 - Wire into src/index.js (start, stop, executionLoop, getSystemState)
 - Update dashboard to show API status
 - Fix daily trade reset: UTC → IST date in src/risk/risk-manager.js
-- Add 2 new unit tests
-- Test: `npm test` → 34/34 pass (includes new tests)
+- Add 4 new unit tests
+- Test: `npm test` → 69/69 pass (includes new tests)
 
-### Day 3: Exit/Risk Coupling
+### [DONE] Day 3: Exit/Risk Coupling
 - Calculate inFlightLoss in src/execution/lifecycle-manager.js
 - Pass to riskManager.validate()
 - Adjust daily budget logic in src/risk/risk-manager.js
 - Add 1 new unit test
-- Test: `npm test` → 34/34 pass
+- Test: `npm test` → 69/69 pass
 
-### Day 4-5: Data Bridge
+### [IN PROGRESS] Day 4-5: Data Bridge
 - Search Kaggle for "Nifty 50 futures 1 minute 2023-2025"
 - Validate timezone (must be IST, not UTC)
 - Merge with existing nifty_5minute.json
@@ -87,9 +87,9 @@
 - Append CHANGELOG.md with session notes
 
 ### Deliverables After Phase 0
-- ✅ Code: All 5 changes integrated + tested
-- ✅ Data: 11.3-year continuous dataset
-- ✅ Tests: 34/34 passing (3 new tests included)
+- ✅ Code: All Phase 0 core fixes integrated + tested
+- ⏳ Data: 11.3-year dataset (Bridge partially complete)
+- ✅ Tests: 69/69 passing
 - ✅ Docs: CHANGELOG updated with session notes
 
 ---
@@ -161,7 +161,7 @@
 ### Tests
 - `tests/*.test.js` — Node built-in test runner
 - Run: `npm test`
-- Current: 34/34 passing
+- Current: 69/69 passing
 
 ---
 
@@ -169,7 +169,7 @@
 
 ```bash
 # Testing
-npm test                                    # Run all tests (expect 34/34 pass)
+npm test                                    # Run all tests (expect 69/69 pass)
 
 # Backtesting & Analysis
 npm run backtest 2026-01-01 2026-04-30     # Recent 4 months
@@ -187,11 +187,11 @@ npm run dashboard                          # Offline demo on http://localhost:30
 
 ## SUCCESS CRITERIA FOR PHASE 0
 
-- [ ] `npm test` → 34/34 pass (includes 3 new tests)
+- [x] `npm test` → 69/69 pass (includes new risk tests)
 - [ ] `npm run backtest 2026-01` → Completes, shows metrics
 - [ ] `npm run wfa 2023-01:2025-12` → Uses continuous data, shows 3-year metrics (no NaN)
 - [ ] `git log --oneline -5` → Last commit says "Phase 0: Cleanup & Foundation"
-- [ ] `docs/CHANGELOG.md` → Updated with Phase 0 session notes
+- [x] `docs/CHANGELOG.md` → Updated with Phase 0 session notes
 
 ---
 

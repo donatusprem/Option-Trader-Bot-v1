@@ -22,15 +22,22 @@ import institutionalMemory from '../services/institutional-memory.js';
 import PreMarketEngine from '../analytics/pre-market.js';
 import { StructureDetector } from '../analytics/structure-detector.js';
 import SetupDetector from '../analytics/setup-detector.js';
-import RegimeDetector from '../analytics/regime-detector.js';
+import { compositeBand } from '../analytics/proba-features.js';
+
+// Phase 3: pack a fii object's compositeScore (set by backtest macro injection
+// or live feature bundle) into the shape setup-detector consumes. Exported
+// so tests can pin the chain without instantiating the full strategy.
+export function _fiiCompositeFromFii(fii) {
+  if (!fii || typeof fii.compositeScore !== 'number') return null;
+  return { score: fii.compositeScore, bias: compositeBand(fii.compositeScore) };
+}
+import RegimeDetectorV2 from '../analytics/regime-detector-v2.js';
 import { buildTimeframeView } from '../analytics/timeframe.js';
 import { getDTE } from '../utils/date-utils.js';
 import { VWAPEngine } from '../indicators/vwap.js';
 import { SMCEngine } from '../indicators/smc.js';
 import { TechnicalIndicators as Indicators } from '../analytics/indicators.js';
 import { ContextEngine } from '../analytics/context-engine.js';
-import { ConfluenceDetector } from '../analytics/confluence-detector.js';
-import { SetupDetectorV3 } from '../analytics/setup-detector-v3.js';
 import MetaFilter from '../analytics/meta-filter.js';
 import { ProbabilityEngine } from '../analytics/probability-engine.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
@@ -59,17 +66,17 @@ export class DirectionalStrategy {
     this.preMarket = new PreMarketEngine();
     this.structureDetector = new StructureDetector();
     this.setupDetector = new SetupDetector();
-    this.regimeDetector = new RegimeDetector();
-    this.volumeProfile = marketData.volumeProfile;
+    // Regime detection is delegated to the orchestrator (regimeDetectorV2).
+    // For backtest fallback, a lightweight internal detect is done via the passed-in regime object.
+    this._regimeDetectorFallback = new RegimeDetectorV2();
+    this.volumeProfile = marketData?.volumeProfile;
     
     // New LTF Engines
     const smcConfig = this.cfg.indicators?.smc || { swingLength: 1, fvgMinSize: 5, atrPeriod: 14 };
     this.smcEngine = new SMCEngine(smcConfig);
 
-    // Confluence Engine v3
+    // Context Engine
     this.contextEngine = new ContextEngine();
-    this.confluenceDetector = new ConfluenceDetector();
-    this.setupDetectorV3 = new SetupDetectorV3();
 
     // XGBoost Meta-Filter (Phase 4)
     this.metaFilter = new MetaFilter({
@@ -573,11 +580,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
 
     // ─── REGIME GATE ─────────────────────────────────────────────────────────
     // v4.3: Reuse the orchestrator's regime when available (avoids double detection
-    // and ensures regime consistency). Fallback to internal detection for backtest.
+    // and ensures regime consistency). Fallback to internal RegimeDetectorV2 for backtest.
     const pcr = regime?.pcr || this.optionsChain.getPCR?.() || 1.0;
     const regimeView = regime?.regime
       ? regime
-      : this.regimeDetector.detect(candles, vix, pcr);
+      : this._regimeDetectorFallback.detect(candles, vix, pcr);
     if (!TRENDING_REGIMES.has(regimeView.regime)) {
       this.lastSignal = {
         direction: 'NEUTRAL',
@@ -674,13 +681,24 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     }
     preMarketCtx.memoryBonus = memoryBonus;
 
+    // Phase 3: composite carried via the regime arg from src/index.js. Pack
+    // into preMarketCtx so setup-detector sees it on the live path the same
+    // way the incremental/backtest paths see it.
+    const _liveCompScore = regime?.fiiCompositeScore;
+    if (typeof _liveCompScore === 'number') {
+      preMarketCtx.fiiComposite = { score: _liveCompScore, bias: compositeBand(_liveCompScore) };
+    }
+
     // ─── STEP 3: Setup composition (HTF + MTF zone + LTF trigger) ────────
-    const setup = this.setupDetector.detect({ 
-      view, 
-      structure, 
-      preMarket: preMarketCtx, 
-      vwap: vwapState, 
+    // Phase 2: pass AVWAP snapshot from contextEngine so the AVWAP confluence
+    // gate in setup-detector (line ~250) becomes live, not just a backtest path.
+    const setup = this.setupDetector.detect({
+      view,
+      structure,
+      preMarket: preMarketCtx,
+      vwap: vwapState,
       smc: smcState,
+      avwap: ctxSnapshot?.avwap || null,
       strategyParams,
       volumeProfile
     });
@@ -1009,9 +1027,9 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       const snapshot = this.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: vix });
       if (!structure.ltf?.trigger) return null;
       const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure, structure.htf, { scoreThreshold: 1 });
-      setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment } });
+      setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment, fiiComposite: _fiiCompositeFromFii(fii) } });
     } else {
-      setup = this.setupDetector.detect({ view, structure, preMarket: { fii_sentiment: fii?.sentiment }, vwap, smc, avwap });
+      setup = this.setupDetector.detect({ view, structure, preMarket: { fii_sentiment: fii?.sentiment, fiiComposite: _fiiCompositeFromFii(fii) }, vwap, smc, avwap });
     }
 
     if (!setup || !setup.setup) return null;
@@ -1074,13 +1092,13 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       if (!structure.ltf?.trigger) return null;
 
       const zones = preComputedZones || ConfluenceDetector.detect(snapshot, structure, structure.htf, { scoreThreshold: 1 });
-      setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment } });
+      setup = this.setupDetector.detectFromConfluence({ view, structure, zones, preMarket: { fii_sentiment: fii?.sentiment, fiiComposite: _fiiCompositeFromFii(fii) } });
     } else {
       // Phase 1: Legacy Path
       setup = this.setupDetector.detect({
         view,
         structure,
-        preMarket: { fii_sentiment: fii?.sentiment },
+        preMarket: { fii_sentiment: fii?.sentiment, fiiComposite: _fiiCompositeFromFii(fii) },
         vwap,
         smc,
         avwap,

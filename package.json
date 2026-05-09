@@ -20,7 +20,11 @@
     "download-history": "node scripts/download-history.js",
     "collect:daily": "node scripts/download-history.js",
     "backtest-real": "node scripts/backtest-real-pack.js",
-    "test": "node --test \"tests/*.test.js\""
+    "bridge:futures": "node scripts/bridge-futures-gap.js",
+    "bridge:kite": "node scripts/kite-gap-fetcher.js",
+    "bridge:kite:dry": "node scripts/kite-gap-fetcher.js --dry-run",
+    "harvest:github": "node scripts/harvest-wfa-data.js --source=github",
+    "test": "node --test \"tests/**/*.test.js\""
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

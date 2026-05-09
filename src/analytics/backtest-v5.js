@@ -12,9 +12,8 @@ import { VWAPEngine } from '../indicators/vwap.js';
 import { AVWAPEngine } from '../indicators/avwap.js';
 import { SMCEngineIncremental } from '../indicators/smc-incremental.js';
 import VolumeProfile from './volume-profile.js';
-import RegimeDetector from './regime-detector.js';
+import RegimeDetectorV2 from './regime-detector-v2.js';
 import { StructureDetector } from './structure-detector.js';
-import { ConfluenceDetector } from './confluence-detector.js';
 import { TechnicalIndicators } from './indicators.js';
 import QLearningAgent from './q-learning-agent.js';
 import { readFileSync, writeFileSync, existsSync } from 'fs';
@@ -60,9 +59,19 @@ const M1_BUFFER_SIZE = 60;
 const REGIME_WARMUP_BARS = 50;
 
 export class BacktestEngineV5 {
-  constructor(kite, StrategyClass) {
+  /**
+   * @param {object} kite          — Kite client (or mock)
+   * @param {Function} StrategyClass
+   * @param {object} [opts]
+   * @param {object} [opts.featureBundle] — Phase 2: optional macro feature bundle.
+   *   When supplied, each bar enriches `fii` with `compositeScore` so the
+   *   strategy / setup-detector can consume it without API surface change.
+   *   Pass null in WFA grid runs to keep results comparable to pre-Phase-2.
+   */
+  constructor(kite, StrategyClass, opts = {}) {
     this.kite = kite;
     this.StrategyClass = StrategyClass;
+    this.featureBundle = opts.featureBundle || null;
   }
 
   async run(p) {
@@ -103,7 +112,7 @@ export class BacktestEngineV5 {
     const smc = new SMCEngineIncremental({ swingLength: 1, fvgMinSize: 5 });
     const volumeProfile = new VolumeProfile(0.5);
     const avwap = new AVWAPEngine();
-    const regimeDetector = new RegimeDetector();
+    const regimeDetector = new RegimeDetectorV2();
     this.structureDetector = new StructureDetector();
     const qAgent = new QLearningAgent();
 
@@ -242,7 +251,10 @@ export class BacktestEngineV5 {
           m5: agg5m.getHistory(),
           m15: agg15m.getHistory()
         };
-        const fii = fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 };
+        const fii = { ...(fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 }) };
+        // Phase 2: inject macro composite score so WFA mirrors live behaviour.
+        const _macro = this.featureBundle?.compute?.();
+        if (_macro?.fiiComposite) fii.compositeScore = _macro.fiiComposite.score;
         const rec = await strategy.evaluateIncremental({ view, vwap: vwapState, smc: smcState, vix: currentVix, fii, avwap: avwap.snapshot(), futBar });
         if (rec) {
           const highs = view.m5.map(c => c.high);
@@ -301,10 +313,11 @@ export class BacktestEngineV5 {
         }
 
         // Pre-calculate confluence zones once per bar
+        // Note: ConfluenceDetector removed in Phase 0 — confluenceMode is now a no-op
         let zones = null;
         if (p.confluenceMode) {
-          const snapshot = strategy.contextEngine.update(futBar || view.m1[view.m1.length - 1], { indiaVIX: currentVix });
-          zones = ConfluenceDetector.detect(snapshot, structure);
+          // ConfluenceDetector removed. Pass null zones — evaluateIncremental handles missing zones gracefully.
+          zones = null;
         }
 
 // Note: Strategy evaluates the setup. We pass the pre-computed states to save time.
@@ -652,7 +665,7 @@ export class BacktestEngineV5 {
     const smc = new SMCEngineIncremental({ swingLength: 1, fvgMinSize: 5 });
     const volumeProfile = new VolumeProfile(0.5);
     const avwap = new AVWAPEngine();
-    const regimeDetector = new RegimeDetector();
+    const regimeDetector = new RegimeDetectorV2();
     const structureDetector = new StructureDetector();
 
     const states = [];
@@ -729,7 +742,7 @@ export class BacktestEngineV5 {
     let lastDate = null;
     const qAgent = new QLearningAgent();
     const engineRejections = { warmup: 0, regimeChop: 0, regimeConflict: 0, daily: 0, dte: 0 };
-    const regimeDetector = new RegimeDetector();
+    const regimeDetector = new RegimeDetectorV2();
 
     // Strategy Mock
     const mockMarketData = { data: { niftySpot: 0, indiaVIX: 15, timestamp: '', fiiBias: null, smc: null } };

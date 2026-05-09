@@ -1,0 +1,26 @@
+{
+  "lastUpdated": "2026-05-08",
+  "note": "Top 20 Nifty 50 constituents by approx weight. Tokens resolved by scripts/resolve-constituent-tokens.js. Set token: null until resolved.",
+  "stocks": [
+    { "symbol": "HDFCBANK",   "weight": 0.117, "token": 341249 },
+    { "symbol": "RELIANCE",   "weight": 0.094, "token": 738561 },
+    { "symbol": "ICICIBANK",  "weight": 0.084, "token": 1270529 },
+    { "symbol": "INFY",       "weight": 0.057, "token": 408065 },
+    { "symbol": "ITC",        "weight": 0.046, "token": 424961 },
+    { "symbol": "TCS",        "weight": 0.041, "token": 2953217 },
+    { "symbol": "LT",         "weight": 0.038, "token": 2939649 },
+    { "symbol": "AXISBANK",   "weight": 0.034, "token": 1510401 },
+    { "symbol": "BHARTIARTL", "weight": 0.033, "token": 2714625 },
+    { "symbol": "KOTAKBANK",  "weight": 0.029, "token": 492033 },
+    { "symbol": "MARUTI",     "weight": 0.025, "token": 2815745 },
+    { "symbol": "M&M",        "weight": 0.024, "token": 519937 },
+    { "symbol": "SBIN",       "weight": 0.024, "token": 779521 },
+    { "symbol": "HINDUNILVR", "weight": 0.022, "token": 356865 },
+    { "symbol": "BAJFINANCE", "weight": 0.020, "token": 81153 },
+    { "symbol": "SUNPHARMA",  "weight": 0.018, "token": 857857 },
+    { "symbol": "TATAMOTORS", "weight": 0.017, "token": 884737 },
+    { "symbol": "NTPC",       "weight": 0.016, "token": 2977281 },
+    { "symbol": "TITAN",      "weight": 0.015, "token": 897537 },
+    { "symbol": "ULTRACEMCO", "weight": 0.014, "token": 2952193 }
+  ]
+}

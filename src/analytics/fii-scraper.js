@@ -282,6 +282,20 @@ export class FIISentimentTracker {
       raw: this.fiiData.raw,
     };
   }
+
+  /**
+   * Phase 2: unified shape that matches src/data-sources/* trackers.
+   * fii-composite consumes this without ducktyping.
+   */
+  getSnapshot() {
+    return {
+      ratio: this.fiiData.longRatio,
+      netBuy: this.fiiData.netBuy,
+      bias: this.currentBias,
+      source: this.fiiData.source,
+      ts: this.fiiData.lastUpdated,
+    };
+  }
 }
 
 export default FIISentimentTracker;

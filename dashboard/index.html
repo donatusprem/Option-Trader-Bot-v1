@@ -732,6 +732,7 @@ function App() {
   const [liveAnalysis, setLiveAnalysis] = useState(null);
   const [liveHealth, setLiveHealth] = useState(null);
   const [liveStrategyConfig, setLiveStrategyConfig] = useState(null);
+  const [liveMacro, setLiveMacro] = useState(null);
   const [toast, setToast] = useState(null);
 
   useEffect(() => {
@@ -873,6 +874,7 @@ function App() {
           if (data.strategyName) setStrategyName(data.strategyName);
           if (data.systemHealth) setLiveHealth(data.systemHealth);
           if (data.strategyConfig) setLiveStrategyConfig(data.strategyConfig);
+          if (data.macro) setLiveMacro(data.macro);
           break;
         case 'price':
         case 'price-update':
@@ -898,6 +900,7 @@ function App() {
           setLiveCandles(prev => { const updated = [...(prev || []), data]; return updated.slice(-60); });
           break;
         case 'analysis': setLiveAnalysis(data); break;
+        case 'macro-update': setLiveMacro(data); break;
         case 'optimization': break; // acknowledged, no UI yet
 
         case 'paper-trade':
@@ -1043,6 +1046,8 @@ function App() {
       <SectorRail sectorId={sectorId} setSectorId={setSectorId} positionsBySector={positionsBySector}/>
 
       <Ribbon spot={spot} chain={effectiveChain} sector={sector} showPCR={tweaks.showPCR} showPreMarket={tweaks.showPreMarket} liveRegime={effectiveRegime} liveSignal={effectiveSignal}/>
+
+      <MacroRibbon macro={liveMacro}/>
 
       <main className="main">
         {tab === 'live' ? (
@@ -1230,6 +1235,47 @@ function Ribbon({ spot, chain, sector, showPCR, showPreMarket, liveRegime, liveS
           <div className="ec-item"><span className="label">Hard exit</span><span className="time">15:20 IST</span></div>
           <div className="ec-item"><span className="label">Close</span><span className="time">15:30 IST</span></div>
         </div>
+      </div>
+    </div>
+  );
+}
+
+function MacroRibbon({ macro }) {
+  // Phase 1: macro feature bundle from bot. Falls back gracefully when null.
+  const g = macro?.giftNifty;
+  const c = macro?.constituents;
+  const u = macro?.usdInr;
+  const o = macro?.oilGold;
+  const f = macro?.fiiComposite;
+  const fmt = (v, d = 2) => (v == null ? '—' : Number(v).toFixed(d));
+  const biasCls = (b) => (b === 'STRONG_BULL' || b === 'BULL') ? 'up' : (b === 'STRONG_BEAR' || b === 'BEAR') ? 'down' : 'muted';
+  const scoreCls = (s) => (s == null ? 'muted' : s > 0.1 ? 'up' : s < -0.1 ? 'down' : 'muted');
+  return (
+    <div className="ribbon" style={{borderTop:'1px dashed var(--border)'}}>
+      <div className="ribbon-cell">
+        <span className="ribbon-label">GIFT</span>
+        <span className="ribbon-value">{fmt(g?.last, 2)}</span>
+        <span className={`muted mono ${biasCls(g?.bias)}`} style={{fontSize:10}}>· {g?.bias || 'NEUTRAL'} · basis {fmt(g?.basis, 1)}</span>
+      </div>
+      <div className="ribbon-cell">
+        <span className="ribbon-label">Breadth</span>
+        <span className={`ribbon-value ${scoreCls(c?.breadthScore)}`}>{fmt(c?.breadthScore, 2)}</span>
+        <span className="muted mono" style={{fontSize:10}}>· A/D {c?.advDecline ?? 0}</span>
+      </div>
+      <div className="ribbon-cell">
+        <span className="ribbon-label">USD/INR</span>
+        <span className="ribbon-value">{fmt(u?.last, 2)}</span>
+        <span className={`muted mono ${u?.intradayTrend === 'INR_STRONG' ? 'up' : u?.intradayTrend === 'INR_WEAK' ? 'down' : 'muted'}`} style={{fontSize:10}}>· {u?.intradayTrend || 'FLAT'}</span>
+      </div>
+      <div className="ribbon-cell">
+        <span className="ribbon-label">Brent / Gold</span>
+        <span className="ribbon-value">{fmt(o?.brent, 1)} / {fmt(o?.gold, 0)}</span>
+        <span className={`muted mono ${o?.riskOff ? 'down' : 'muted'}`} style={{fontSize:10}}>· {o?.riskOff ? 'RISK-OFF' : 'risk-on'}</span>
+      </div>
+      <div className="ribbon-cell">
+        <span className="ribbon-label">FII Score</span>
+        <span className={`ribbon-value ${scoreCls(f?.score)}`}>{fmt(f?.score, 2)}</span>
+        <span className="muted mono" style={{fontSize:10}}>· composite</span>
       </div>
     </div>
   );
