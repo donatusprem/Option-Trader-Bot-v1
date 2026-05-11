@@ -13,7 +13,9 @@
 
 import { createLogger } from '../utils/logger.js';
 import { nowIST } from '../utils/date-utils.js';
-import { evaluateExit, applyBreakevenShield } from './exit-rules.js';
+import { evaluateExit, applyBreakevenShield, applyProfitLockShield } from './exit-rules.js';
+import { ThetaTracker } from '../analytics/theta-tracker.js';
+import config from '../../config/default.json' with { type: 'json' };
 
 const log = createLogger('PaperMonitor');
 
@@ -110,6 +112,17 @@ export class PaperPositionMonitor {
   _exitReason(trade, ltp) {
     // Apply breakeven shield in-place (mutates trade.stopLoss once +5%)
     applyBreakevenShield(trade, ltp);
+
+    // Phase 6.0 WS4 — Profit-lock shield (10% peak → 5% floor + tight trail)
+    if (config.profitLock?.enabled !== false) {
+      applyProfitLockShield(trade, ltp, {
+        lockAtPct: config.profitLock?.lockAtPct ?? 10,
+        trailPct: config.profitLock?.trailPct ?? 5,
+      });
+    }
+
+    // Phase 6.0 WS3 — annotate observed theta for telemetry
+    try { ThetaTracker.update(trade, ltp, Date.now()); } catch (_) { /* non-fatal */ }
 
     const entryTime = new Date(trade.timestamp);
     const ageMinutes = (Date.now() - entryTime.getTime()) / 60000;

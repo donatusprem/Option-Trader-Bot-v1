@@ -14,3 +14,5 @@ tailscale-state/
 tests/backtest-data.json
 .sessions/
 data_bank/historical/
+data_bank/q_table_worker_*.json
+

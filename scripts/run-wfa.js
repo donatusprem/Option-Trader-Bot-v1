@@ -3,9 +3,18 @@ import path from 'path';
 import { Worker } from 'worker_threads';
 import os from 'os';
 import { BacktestEngineV5 } from '../src/analytics/backtest-v5.js';
+import { BacktestFeatureBundle } from '../src/analytics/backtest-feature-bundle.js';
 import { DirectionalStrategy } from '../src/strategies/directional.js';
 import { createLogger, setLogSilent } from '../src/utils/logger.js';
 import strategyConfig from '../config/strategies.json' with { type: 'json' };
+
+// Phase 3.5: opt-in macro on OOS validator engine. Mirrors wfa-worker default.
+const WFA_MACRO = process.env.WFA_MACRO !== '0';
+// Phase 7.0: opt-in rich macro replay (must match worker setting for IS/OOS parity).
+const WFA_MACRO_RICH = process.env.WFA_MACRO_RICH === '1';
+const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || null;
+const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || null;
+const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || null;
 
 const log = createLogger('WFA');
 
@@ -285,7 +294,15 @@ async function main() {
 
     console.log(`Best IS score: ${bestIS.score.toFixed(2)}, PF: ${bestIS.pf.toFixed(2)}, PnL: ${bestIS.totalPnl}`);
 
-    const engine = new BacktestEngineV5(null, DirectionalStrategy);
+    const oosFeatureBundle = WFA_MACRO
+      ? new BacktestFeatureBundle({
+          rich: WFA_MACRO_RICH,
+          usdInrPath: MACRO_USD_PATH,
+          breadthPath: MACRO_BREADTH_PATH,
+          oilGoldPath: MACRO_OILGOLD_PATH,
+        })
+      : null;
+    const engine = new BacktestEngineV5(null, DirectionalStrategy, { featureBundle: oosFeatureBundle });
     const customConfig = JSON.parse(JSON.stringify(strategyConfig.directional));
     customConfig.indicators = { ...customConfig.indicators, ...bestIS.params };
 
@@ -297,7 +314,7 @@ async function main() {
       weeklyExpiry: 'Thursday',
       customConfig,
       confluenceMode: process.argv.includes('--mode=confluence'),
-      useQLearning: true,
+      useQLearning: false, // Phase 4.5: gated until pretrain produces a current-shape Q-table (#HIGH-1)
     });
     // V5 doesn't compute profitFactor in _computeMetrics — derive from trades.
     if (oosResult.metrics.profitFactor == null) {

@@ -34,7 +34,22 @@
   "system": {
     "lifecycleTickMs": 1000,
     "vixWindowBars": 60,
-    "maxHistoryDays": 5
+    "maxHistoryDays": 5,
+    "useQLearning": false
+  },
+  "execution": {
+    "slippageBufferPct": 0.5,
+    "recalcLevelsOnFill": true
+  },
+  "sizing": {
+    "streakMultipliers": [1.0, 1.0, 0.7, 0.5, 0.3],
+    "lossProximityHalfAt": 0.5,
+    "lossProximityQuarterAt": 0.8
+  },
+  "profitLock": {
+    "enabled": true,
+    "lockAtPct": 10,
+    "trailPct": 5
   },
   "dashboard": {
     "httpPort": 3000,

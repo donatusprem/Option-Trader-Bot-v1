@@ -281,6 +281,25 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
       if (!directionIsBull && spot > sessionAvwap + tol) {
         return this._reject(`AVWAP CONFLICT: BUY_PUT > session AVWAP`);
       }
+
+      // Phase 4: AVWAP slope gate. Side check only proves where price IS;
+      // slope proves where the anchor is HEADING. Trade direction must agree
+      // with slope direction when slope magnitude is meaningful.
+      //   |slopePct| ≥ 0.0001 ≈ 1bp/bar — over 10 bars (50 min on 5m TF) that
+      //   is ~10bp = 0.1% drift, well above noise. Below threshold: permissive
+      //   (treat as "flat enough — let other gates decide").
+      const slopePct = avwap?.session?.slopePct;
+      if (typeof slopePct === 'number' && Number.isFinite(slopePct)) {
+        const SLOPE_THRESHOLD = 0.0001;
+        if (Math.abs(slopePct) >= SLOPE_THRESHOLD) {
+          if (directionIsBull && slopePct < 0) {
+            return this._reject(`AVWAP SLOPE: BUY_CALL but session AVWAP falling (${(slopePct * 1e4).toFixed(1)}bp/bar)`);
+          }
+          if (!directionIsBull && slopePct > 0) {
+            return this._reject(`AVWAP SLOPE: BUY_PUT but session AVWAP rising (${(slopePct * 1e4).toFixed(1)}bp/bar)`);
+          }
+        }
+      }
     }
 
     // ─── Build the trade ─────────────────────────────────────────────

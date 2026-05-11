@@ -53,6 +53,35 @@ const log = createLogger('DirectionalStrategy');
 const cfg = strategyConfig.directional;
 const risk = riskConfig;
 
+/**
+ * Phase 6.0 WS2: derive defensive sizing multipliers from current risk state.
+ * - Streak: scale down after consecutive losses (memory: drawdown awareness).
+ * - Proximity: scale down as we approach the daily loss circuit breaker.
+ *
+ * Both default to 1.0 when no riskState is provided (back-compat).
+ */
+export function _riskStateMultipliers(riskState) {
+  if (!riskState) return { streakMultiplier: 1.0, proximityMultiplier: 1.0 };
+  const cfgSizing = defaultConfig.sizing || {};
+  const streakTable = cfgSizing.streakMultipliers || [1.0, 1.0, 0.7, 0.5, 0.3];
+
+  const losses = Math.max(0, riskState.consecutiveLosses ?? 0);
+  const idx = Math.min(losses, streakTable.length - 1);
+  const streakMultiplier = streakTable[idx];
+
+  let proximityMultiplier = 1.0;
+  const dailyLossPct = riskState.dailyLossPct ?? 0;
+  const maxDaily = riskState.maxDailyLossPct ?? 5;
+  if (maxDaily > 0) {
+    const ratio = dailyLossPct / maxDaily;
+    const halfAt = cfgSizing.lossProximityHalfAt ?? 0.5;
+    const quarterAt = cfgSizing.lossProximityQuarterAt ?? 0.8;
+    if (ratio >= quarterAt) proximityMultiplier = 0.25;
+    else if (ratio >= halfAt) proximityMultiplier = 0.5;
+  }
+  return { streakMultiplier, proximityMultiplier };
+}
+
 export class DirectionalStrategy {
   constructor(optionsChain, marketData, customConfig = null) {
     this.optionsChain = optionsChain;
@@ -624,10 +653,14 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     const atrPeriod = this.cfg.indicators?.atr?.period || 14;
     const atrCurrent = this._calculateATR(candles, atrPeriod);
     const atrMedian = this._calculateATR(candles.slice(0, -atrPeriod), atrPeriod) || atrCurrent;
-    const sizingOptions = { 
+    const sizingOptions = {
       probabilityConfidence: probability?.confidence || 0.5,
       atrCurrent,
-      atrMedian
+      atrMedian,
+      // Phase 6.0 WS2: pull current risk-state if orchestrator supplied it
+      riskState: this._currentRiskState || null,
+      // Phase 6.0 WS1: per-trade slippage buffer override (else config default)
+      slippageBufferPct: this._slippageBufferPct,
     };
 
     // Store for passing to _calculatePositionSize
@@ -932,8 +965,16 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     * Formula: lots = base_risk_lots * (prob_confidence / 0.5) * (atr_median / atr_current)
     */
   _calculatePositionSize(premium, slIndex, spot, delta = 0.5, options = {}) {
-    const { probabilityConfidence = 0.5, atrCurrent = null, atrMedian = null } = options;
-    
+    const {
+      probabilityConfidence = 0.5,
+      atrCurrent = null,
+      atrMedian = null,
+      // Phase 6.0 WS1: slippage buffer for sizing capacity (default 0.5%)
+      slippageBufferPct = defaultConfig.execution?.slippageBufferPct ?? 0.5,
+      // Phase 6.0 WS2: risk-state aware sizing
+      riskState = null, // { consecutiveLosses, dailyLossPct, maxDailyLossPct }
+    } = options;
+
     const capital = this.capital;
     const riskPct = risk.riskPerTrade?.percent || 1.0;
     const riskBudget = capital * (riskPct / 100);
@@ -941,11 +982,16 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     const slDistance = Math.abs(spot - slIndex);
     if (slDistance <= 0) return { lots: 0, capitalRiskPct: 0 };
 
+    // WS1: inflate effective cost-per-lot by slippage buffer so we don't
+    // over-allocate capacity assuming touch-fill. SL/target on the trade
+    // recommendation use the un-buffered premium (recalc happens post-fill).
+    const buffer = 1 + ((slippageBufferPct || 0) / 100);
     const costPerLot = premium * this.lotSize;
+    const effectiveCostPerLot = costPerLot * buffer;
     const riskPerLot = Math.max(1, slDistance * Math.abs(delta) * this.lotSize);
 
     const baseMaxLotsByRisk = Math.floor(riskBudget / riskPerLot);
-    const maxLotsByCost = Math.floor(capital * 0.90 / costPerLot);
+    const maxLotsByCost = Math.floor(capital * 0.90 / effectiveCostPerLot);
     const configMaxLots = risk.positionLimits.maxLotsPerTrade;
 
     let baseLots = Math.min(baseMaxLotsByRisk, maxLotsByCost, configMaxLots);
@@ -953,7 +999,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     // ─── DYNAMIC SIZING: Adjust based on probability confidence and volatility ───
     // Confidence multiplier: 0.5 = neutral, 1.0 = max confidence → up to 2x size
     const confidenceMultiplier = probabilityConfidence / 0.5;
-    
+
     // Volatility multiplier: lower ATR = larger size (more stable)
     // Higher ATR = smaller size (more volatile = tighter stops needed)
     let volatilityMultiplier = 1.0;
@@ -962,29 +1008,38 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       volatilityMultiplier = Math.min(2.0, Math.max(0.5, atrMedian / atrCurrent));
     }
 
-    const finalMultiplier = confidenceMultiplier * volatilityMultiplier;
+    // WS2: streak + loss-proximity multipliers (defensive scaling)
+    const { streakMultiplier, proximityMultiplier } = _riskStateMultipliers(riskState);
+
+    const finalMultiplier = confidenceMultiplier * volatilityMultiplier * streakMultiplier * proximityMultiplier;
     const finalLots = Math.floor(baseLots * finalMultiplier);
 
     // Small-account fallback: take 1 lot at elevated risk if affordable.
-    if (finalLots <= 0 && costPerLot <= capital * 0.90) {
+    // WS2: skip the fallback if we're in heavy defense (streak/proximity < 0.5).
+    const defensive = streakMultiplier * proximityMultiplier < 0.5;
+    if (finalLots <= 0 && effectiveCostPerLot <= capital * 0.90 && !defensive) {
       // Even with fallback, respect minimum confidence threshold
       if (probabilityConfidence >= 0.4) {
-        return { lots: 1, capitalRiskPct: (riskPerLot / capital * 100), dynamicSizing: { confidenceMultiplier, volatilityMultiplier, finalMultiplier: 1.0 } };
+        return { lots: 1, capitalRiskPct: (riskPerLot / capital * 100), dynamicSizing: { confidenceMultiplier, volatilityMultiplier, streakMultiplier, proximityMultiplier, finalMultiplier: 1.0 } };
       }
       return { lots: 0, capitalRiskPct: 0, reason: 'low_confidence' };
     }
 
-    if (finalLots <= 0) return { lots: 0, capitalRiskPct: 0 };
+    if (finalLots <= 0) {
+      return { lots: 0, capitalRiskPct: 0, reason: defensive ? 'risk_defensive' : 'no_lots' };
+    }
 
     const capitalRiskPct = (finalLots * riskPerLot) / capital * 100;
-    return { 
-      lots: finalLots, 
+    return {
+      lots: finalLots,
       capitalRiskPct,
       dynamicSizing: {
         confidenceMultiplier: confidenceMultiplier.toFixed(2),
         volatilityMultiplier: volatilityMultiplier.toFixed(2),
-        finalMultiplier: finalMultiplier.toFixed(2)
-      }
+        streakMultiplier: streakMultiplier.toFixed(2),
+        proximityMultiplier: proximityMultiplier.toFixed(2),
+        finalMultiplier: finalMultiplier.toFixed(2),
+      },
     };
   }
 
@@ -1227,6 +1282,14 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
 
   recordTrade(trade) { this.tradeHistory.push(trade); }
   setCapital(capital) { if (Number.isFinite(capital) && capital > 0) this.capital = capital; }
+  /**
+   * Phase 6.0 WS2: orchestrator pushes risk state in before evaluate() so
+   * sizing can scale down on losing streaks / loss-budget proximity.
+   * @param {{consecutiveLosses:number, dailyLossPct:number, maxDailyLossPct:number}|null} state
+   */
+  setRiskState(state) { this._currentRiskState = state || null; }
+  /** Phase 6.0 WS1: override default slippage buffer (%, applied to costPerLot). */
+  setSlippageBufferPct(pct) { this._slippageBufferPct = Number.isFinite(pct) ? pct : undefined; }
   getLastSignal() { return this.lastSignal; }
 }
 

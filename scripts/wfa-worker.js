@@ -1,8 +1,19 @@
 import { parentPort } from 'worker_threads';
 import { BacktestEngineV5 } from '../src/analytics/backtest-v5.js';
+import { BacktestFeatureBundle } from '../src/analytics/backtest-feature-bundle.js';
 import { DirectionalStrategy } from '../src/strategies/directional.js';
 import { setLogSilent } from '../src/utils/logger.js';
 import strategyConfig from '../config/strategies.json' with { type: 'json' };
+
+// Phase 3.5: opt-in macro injection for WFA grid runs. Default ON; set
+// `WFA_MACRO=0` to fall back to neutral (pre-Phase-2 comparable) runs.
+const WFA_MACRO = process.env.WFA_MACRO !== '0';
+// Phase 7.0: opt-in rich macro replay (synthetic GIFT + USD/INR + breadth).
+// Default OFF — caller sets `WFA_MACRO_RICH=1` to activate full composite.
+const WFA_MACRO_RICH = process.env.WFA_MACRO_RICH === '1';
+const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || null;
+const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || null;
+const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || null;
 
 setLogSilent(true);
 
@@ -12,7 +23,15 @@ parentPort.on('message', async (msg) => {
     const results = [];
 
     try {
-      const engine = new BacktestEngineV5(null, DirectionalStrategy);
+      const featureBundle = WFA_MACRO
+        ? new BacktestFeatureBundle({
+            rich: WFA_MACRO_RICH,
+            usdInrPath: MACRO_USD_PATH,
+            breadthPath: MACRO_BREADTH_PATH,
+            oilGoldPath: MACRO_OILGOLD_PATH,
+          })
+        : null;
+      const engine = new BacktestEngineV5(null, DirectionalStrategy, { featureBundle });
 
       // MEGA-OPTIMIZATION: Pre-calculate the entire market state (indicators, structure, zones)
       // for the entire window once. This removes the O(N * M) bottleneck where N is bars
@@ -34,7 +53,7 @@ parentPort.on('message', async (msg) => {
           confluenceMode,
           bypassRegimeGate,
           preComputedStates,   // Inject pre-computed state
-          useQLearning: true,
+          useQLearning: false, // Phase 4.5: gated until pretrain produces a current-shape Q-table (#HIGH-1)
         });
 
         const trades = result.trades;

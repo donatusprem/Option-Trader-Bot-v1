@@ -4,7 +4,7 @@
 
 import { bsmPrice, bsmDelta } from '../utils/math.js';
 import { getNextWeeklyExpiry, DAY_MAP } from '../utils/date-utils.js';
-import { evaluateExit, applyBreakevenShield } from '../execution/exit-rules.js';
+import { evaluateExit, applyBreakevenShield, applyProfitLockShield } from '../execution/exit-rules.js';
 import { createLogger, setLogSilent } from '../utils/logger.js';
 import { TrendRider } from '../strategies/trend-rider.js';
 import VolumeProfile from './volume-profile.js';
@@ -125,7 +125,16 @@ export class BacktestEngine {
 
         const checkExit = (s) => {
           const p = safePrice(s); if (!t.highWaterMark || p > t.highWaterMark) t.highWaterMark = p;
-          if (t.strategy !== 'VERTICAL_SPREAD') applyBreakevenShield(t, p);
+          if (t.strategy !== 'VERTICAL_SPREAD') {
+            applyBreakevenShield(t, p);
+            // Phase 6.0 WS4 — Profit-lock shield
+            if (defaultConfig.profitLock?.enabled !== false) {
+              applyProfitLockShield(t, p, {
+                lockAtPct: defaultConfig.profitLock?.lockAtPct ?? 10,
+                trailPct: defaultConfig.profitLock?.trailPct ?? 5,
+              });
+            }
+          }
           return evaluateExit(t, { worst: p, best: p, spotWorst: s, spotBest: s, ageMinutes: i - t._entryIdx, currentTime: barDt });
         };
 

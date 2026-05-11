@@ -5,7 +5,8 @@
 
 import { bsmPrice, bsmDelta } from '../utils/math.js';
 import { getNextWeeklyExpiry, DAY_MAP } from '../utils/date-utils.js';
-import { evaluateExit, applyBreakevenShield } from '../execution/exit-rules.js';
+import { evaluateExit, applyBreakevenShield, applyProfitLockShield } from '../execution/exit-rules.js';
+import defaultConfigV5 from '../../config/default.json' with { type: 'json' };
 import { createLogger, setLogSilent } from '../utils/logger.js';
 import { TimeframeAggregator } from './aggregator.js';
 import { VWAPEngine } from '../indicators/vwap.js';
@@ -140,6 +141,8 @@ export class BacktestEngineV5 {
 
     const trades = [];
     let openTrade = null, pendingOrder = null, lastDate = null, dailyTrades = 0, dailyDirection = null;
+    // Phase 7.0: track per-day open + previous-day close for synthetic GIFT.
+    let dayOpen = null, prevDayClose = null, prevDayLastClose = null;
     const m1Buffer = [];
 
     // AVWAP daily-anchor manager: at each new session, seed `session` from the
@@ -241,7 +244,15 @@ export class BacktestEngineV5 {
       // `dailyTrades` guard. Original V5 trapped the reset inside the
       // guard, so once dailyTrades hit 1 it never fell back to 0 on a new
       // day and every subsequent session was silently skipped.
-      if (lastDate !== barDate) { dailyTrades = 0; lastDate = barDate; }
+      if (lastDate !== barDate) {
+        // Day rolled. Snapshot previous-day close + new day's open for synthetic GIFT.
+        prevDayClose = prevDayLastClose;
+        dayOpen = bar.open;
+        dailyTrades = 0;
+        lastDate = barDate;
+      }
+      // Track running last-close so the next day-roll captures the right value.
+      prevDayLastClose = bar.close;
 
 // 3. Evaluate Strategy Setup
       if (dailyTrades < 1 && p.simpleMode && !openTrade) {
@@ -252,8 +263,10 @@ export class BacktestEngineV5 {
           m15: agg15m.getHistory()
         };
         const fii = { ...(fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 }) };
-        // Phase 2: inject macro composite score so WFA mirrors live behaviour.
-        const _macro = this.featureBundle?.compute?.();
+        // Phase 2/3.5/7.0: inject macro composite score so WFA mirrors live behaviour.
+        // Phase 7.0 rich-mode bundles consume `dayOpen` + `prevDayClose` for synthetic
+        // GIFT bias; legacy bundles ignore extra ctx fields and use fii.ratio only.
+        const _macro = this.featureBundle?.compute?.({ fii, barDate, dayOpen, prevDayClose });
         if (_macro?.fiiComposite) fii.compositeScore = _macro.fiiComposite.score;
         const rec = await strategy.evaluateIncremental({ view, vwap: vwapState, smc: smcState, vix: currentVix, fii, avwap: avwap.snapshot(), futBar });
         if (rec) {
@@ -465,7 +478,14 @@ export class BacktestEngineV5 {
     
     if (currentPrice > (t.highWaterMark || 0)) t.highWaterMark = currentPrice;
     applyBreakevenShield(t, currentPrice);
-    
+    // Phase 6.0 WS4 — Profit-lock shield (10% peak → 5% floor + tight trail)
+    if (defaultConfigV5.profitLock?.enabled !== false) {
+      applyProfitLockShield(t, currentPrice, {
+        lockAtPct: defaultConfigV5.profitLock?.lockAtPct ?? 10,
+        trailPct: defaultConfigV5.profitLock?.trailPct ?? 5,
+      });
+    }
+
     let exit = evaluateExit(t, { worst: currentPrice, best: currentPrice, spotWorst: spot, spotBest: spot, ageMinutes: idx - t._entryIdx, currentTime: bar.date });
     
     // Q-Learning Override

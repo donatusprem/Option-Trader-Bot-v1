@@ -5,6 +5,674 @@
 
 ---
 
+## 2026-05-10 (PM5) — Phase 8.0: Retrain Pipeline (WFA → pretrain-Q → flag-flip)
+
+**Session**: Set up the full retrain pipeline so the WFA grid → optimized-params → Q pretrain → live-flag flow can run end-to-end with snapshot/restore safety. Two main entry points: a sequential orchestrator (`run-pipeline.js`) and an A/B harness (`wfa-ab.js`) that compares baseline vs Phase-7 rich macro side-by-side.
+
+**Test suite**: **211/211 pass** ✅ (was 197, +14 in `tests/phase8-pipeline.test.js`).
+
+### Workstream 1 — Snapshot/restore helper
+
+`scripts/lib/model-snapshot.js`:
+- `snapshot({ label })` → backs up `data/optimized-params.json` + `data_bank/q_table.json` into `data/snapshots/<ts>/`. Returns `{ts, dir, present, missing}`.
+- `restoreSnapshot(ts)` — overwrites current files from the snapshot. Throws on bad `ts`.
+- `listSnapshots()` — newest first.
+
+The Q-table is keyed against the param set that produced it; the snapshot guarantees they stay in sync. Any pipeline failure rolls both files back together.
+
+### Workstream 2 — CLI helpers
+
+`scripts/lib/pipeline-cli.js` — pure flag/env builders, tested independently of the orchestrator:
+- `parsePipelineArgs(argv)` → flag object. Recognises `--rich`, `--no-macro`, `--smoke`, `--auto-flip`, `--skip-pretrain`, `--confluence`, `--bypass-regime`, `--usd=<path>`, `--breadth=<path>`, `--oilgold=<path>`. Unknown flags ignored (forward-compat).
+- `buildPipelineEnv(flags)` → `{ WFA_MACRO_RICH, WFA_MACRO_USD_PATH, WFA_LIMIT_COMBOS, ... }` env additions. Smoke mode: `WFA_LIMIT_COMBOS=8 WFA_LIMIT_WINDOWS=2` (~minutes runtime).
+- `buildWfaArgs(flags)` → CLI args (`--mode=confluence`, `--bypass-regime`).
+- `describePipeline(flags)` → short human-readable summary for log banner.
+
+### Workstream 3 — Orchestrator
+
+`scripts/run-pipeline.js` — five-step sequential run with rollback:
+
+1. **SNAPSHOT** — back up models
+2. **WFA** — `node scripts/run-wfa.js` (env + argv from flags). `stdio: 'inherit'` so user sees progress live.
+3. **GUARD** — verify `data/optimized-params.json` exists and `wfoe ≥ 0.6`. Fail otherwise.
+4. **PRETRAIN** — `node scripts/pretrain-q.js`. Skip with `--skip-pretrain`. Verifies `q_table.json` is non-empty.
+5. **FLAG-FLIP** — patch `config.system.useQLearning=true` only with `--auto-flip` (default leaves it manual).
+
+Any step failure → automatic `restoreSnapshot()` so the repo is left exactly as it was before the run. Snapshot dir is reported on success (kept) and on failure (in case rollback itself fails).
+
+### Workstream 4 — A/B harness
+
+`scripts/wfa-ab.js`:
+- Snapshots, runs WFA twice (baseline `--rich=false`, then `WFA_MACRO_RICH=1`), archives outputs into `data/ab/baseline/` and `data/ab/rich/`, then restores the original models so live capital isn't sitting on experimental params.
+- Diff output: side-by-side WFOE / mean OOS PF / mean PnL / total combos / top rejection reason / top gate-failure reason. Δ WFOE printed at the end.
+- Both arms run end-to-end even if one's WFOE gate fails — the comparison is informative either way.
+- Honors `--smoke`, `--confluence`, `--bypass-regime`.
+
+### Workstream 5 — npm scripts
+
+`package.json` scripts now include:
+```
+"wfa": "node scripts/run-wfa.js",
+"wfa:rich": "WFA_MACRO_RICH=1 node scripts/run-wfa.js",
+"wfa:smoke": "WFA_LIMIT_COMBOS=8 WFA_LIMIT_WINDOWS=2 node scripts/run-wfa.js",
+"wfa:ab": "node scripts/wfa-ab.js",
+"wfa:ab:smoke": "node scripts/wfa-ab.js --smoke",
+"pipeline": "node scripts/run-pipeline.js",
+"pipeline:rich": "node scripts/run-pipeline.js --rich",
+"pipeline:smoke": "node scripts/run-pipeline.js --rich --smoke",
+"pretrain-q": "node scripts/pretrain-q.js",
+```
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **211/211 pass** ✅ |
+| `node --check` on all 4 new scripts | OK |
+
+End-to-end pipeline runs were NOT executed in this session — full WFA is multi-hour, not runnable in the development sandbox. The flag/env/snapshot mechanics are unit-tested. Run `npm run pipeline:smoke` first to verify the spawn + snapshot wiring on a real machine before committing to a multi-hour `npm run pipeline:rich`.
+
+### Files Touched
+
+- `scripts/lib/model-snapshot.js` (NEW)
+- `scripts/lib/pipeline-cli.js` (NEW)
+- `scripts/run-pipeline.js` (NEW) — orchestrator
+- `scripts/wfa-ab.js` (NEW) — A/B harness
+- `package.json` — npm scripts
+- `tests/phase8-pipeline.test.js` (NEW) — 14 tests
+- `docs/CHANGELOG.md` — this entry
+
+### Acceptance Criteria — Phase 8.0
+
+- [x] Snapshot/restore primitive with unit tests
+- [x] CLI parser + env builder unit tested
+- [x] Orchestrator chains snapshot → WFA → guard → pretrain → flag-flip
+- [x] Auto-rollback on any step failure (Q-table never out of sync with params)
+- [x] A/B harness produces side-by-side diff
+- [x] Smoke mode for fast mechanics check (`WFA_LIMIT_COMBOS=8 WFA_LIMIT_WINDOWS=2`)
+- [x] npm scripts cover the common flows
+- [x] No regression: 197 baseline → 211 pass (+14 new)
+- [x] CHANGELOG entry written
+
+### Recommended runbook
+
+For the actual retrain (run on the user's box, not the dev sandbox):
+
+1. **Smoke first**: `npm run pipeline:smoke` — verifies all four phases hold hands. ~few min.
+2. **Baseline WFA**: `npm run wfa` — establishes WFOE under fii-only macro for comparison.
+3. **A/B**: `npm run wfa:ab` — see whether rich macro actually shifts the verdict (~2× WFA runtime).
+4. **Full pipeline rich**: `npm run pipeline:rich --skip-pretrain` first — confirm WFOE ≥ 0.6.
+5. **Full pipeline rich + pretrain**: `npm run pipeline:rich` — produces fresh `q_table.json` with current 13-field state keys.
+6. **Flip**: edit `config/default.json` → `system.useQLearning = true` (or pass `--auto-flip`).
+7. **Live validation**: paper-trade for a few sessions, watch `q-learning-exit` events on the dashboard. Stale-key guard (Phase 4.5) will warn if the table loaded with wrong shape.
+
+### Deferred
+
+- Daily-history fetch script for Phase 7 rich-mode (USD/INR + oil/gold via Yahoo, breadth recompute pipeline) — bundle gracefully nulls these now, but synthetic GIFT alone gets us most of the macro pressure.
+
+---
+
+## 2026-05-10 (PM4) — Phase 7.0: Per-bar Macro Replay (synthetic GIFT + daily files)
+
+**Session**: Closed the long-standing macro replay deferral. Before this, `BacktestFeatureBundle` only saw `fii.ratio` per bar — capped composite score at ±0.30, making the Phase 3 hard-reject band (|score| ≥ 0.5) **unreachable in WFA**. WFA was scoring trades on a different gate than live. Now WFA can mirror live macro pressure when the rich-mode flag is set.
+
+**Test suite**: **197/197 pass** ✅ (was 179, +18 in `tests/phase7-macro-replay.test.js`).
+
+### Workstream 1 — Synthetic GIFT bias
+
+**Problem**: GIFT Nifty futures only have data from 2023+ and aren't in `data_bank/historical/`. Couldn't replay the bias signal that drives 35% of the live composite weight.
+
+**Fix**: New module `src/analytics/synthetic-gift.js` — `syntheticGiftFromGap(prevDayClose, dayOpen)` derives an overnight-bias proxy from the actual cash-market gap. Bias bands (% of prev close) mirror live thresholds:
+- gapPct > 0.30% → STRONG_BULL (+1)
+- gapPct > 0.10% → BULL (+0.5)
+- gapPct < -0.30% → STRONG_BEAR (-1)
+- gapPct < -0.10% → BEAR (-0.5)
+- else → NEUTRAL (0)
+
+Returns `{ bias, score, gap, gapPct }`. Pure function. Reuses `BIAS_MAP` so downstream weights apply unchanged.
+
+### Workstream 2 — Daily macro file loader
+
+**Problem**: USD/INR + oil/gold + constituent breadth all need lookup-by-date. Many WFA workers spawn engines simultaneously — re-parsing JSON in each is wasteful.
+
+**Fix**: New module `src/analytics/daily-macro-file.js`. `new DailyMacroFile(path).lookup(date)` returns the per-date record or null. Lazy-loaded; **module-level cache** keyed by path so all workers share one parsed copy. Graceful nulls for missing path / missing file / corrupt JSON / missing date. Test hook `_resetCache()` for isolation.
+
+Files are populated by external fetch scripts (TBD, deferred). For now the system tolerates absence — composite components default to 0 weight when files aren't there.
+
+### Workstream 3 — Rich-mode BacktestFeatureBundle
+
+**Problem**: Current bundle was fii-only. Live composite weights are 0.35 GIFT + 0.30 FII + 0.15 USD + 0.20 breadth — rich mode mirrors them exactly.
+
+**Fix**: `BacktestFeatureBundle` constructor now accepts `{ rich, usdInrPath, oilGoldPath, breadthPath }`:
+- `rich: false` (default): preserves Phase 3.5 fii-only path. Existing WFA results still reproducible.
+- `rich: true`: combines synthetic GIFT (from `dayOpen`/`prevDayClose` ctx) + fii (from ctx.fii) + USD/INR (from daily file) + breadth (from daily file). Composite formula matches live `FiiCompositeScore.compute()`.
+
+Exported constant `COMPOSITE_WEIGHTS = { W_GIFT, W_FII, W_USD, W_BREADTH }` pinned by test against live values.
+
+### Workstream 4 — Backtest engine plumbing
+
+**Fix**: `src/analytics/backtest-v5.js` main loop now tracks `dayOpen` (snapshot at first bar of new IST date) and `prevDayClose` (running last-close from prior day). Both passed into `featureBundle.compute({ fii, barDate, dayOpen, prevDayClose })`. Legacy bundles ignore the extra ctx fields — back-compat preserved.
+
+`src/analytics/backtest.js` (legacy engine) doesn't use featureBundle — untouched.
+
+### Workstream 5 — WFA opt-in flags
+
+**Fix**: Both `scripts/wfa-worker.js` and `scripts/run-wfa.js` accept new env vars:
+- `WFA_MACRO_RICH=1` — activate rich mode (default OFF — opt in only)
+- `WFA_MACRO_USD_PATH` — path to `usd_inr_daily.json`
+- `WFA_MACRO_BREADTH_PATH` — path to `breadth_daily.json`
+- `WFA_MACRO_OILGOLD_PATH` — path to `oil_gold_daily.json` (currently unused in score)
+
+IS-grid (worker) and OOS-validator (run-wfa) read the same vars so IS/OOS parity is maintained.
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **197/197 pass** ✅ |
+| `node --check` on all touched files | OK |
+
+### Files Touched
+
+- `src/analytics/synthetic-gift.js` (NEW) — gap-based GIFT bias
+- `src/analytics/daily-macro-file.js` (NEW) — JSON-keyed-by-date loader + cache
+- `src/analytics/backtest-feature-bundle.js` — rich-mode constructor + multi-component composite
+- `src/analytics/backtest-v5.js` — `dayOpen` / `prevDayClose` plumbing in main loop
+- `scripts/wfa-worker.js` — `WFA_MACRO_RICH` env hook
+- `scripts/run-wfa.js` — `WFA_MACRO_RICH` env hook
+- `tests/phase7-macro-replay.test.js` (NEW) — 18 tests across all 3 modules
+- `docs/CHANGELOG.md` — this entry
+
+### Acceptance Criteria — Phase 7.0
+
+- [x] Synthetic GIFT bias derivable from cash gap (no external fetch)
+- [x] Daily-file lookup with shared module-level cache + graceful nulls
+- [x] Rich mode composite reaches |score| ≥ 0.5 (hard-reject band reachable in WFA)
+- [x] Default bundle behavior unchanged (back-compat with all prior WFAs)
+- [x] WFA scripts gated by `WFA_MACRO_RICH=1` env (opt-in only)
+- [x] No regression: 179 baseline → 197 pass (+18 new)
+- [x] CHANGELOG entry written
+
+### Notes / Risk
+
+- **WFA results will diverge** under `WFA_MACRO_RICH=1` — that's the entire point. Rich mode lets the strategy's `COMPOSITE CONFLICT` rejection actually fire in backtest, just like live.
+- **Daily files don't exist yet**. Bundle gracefully falls back to 0 weight for missing components. Even with NO daily files, rich mode still beats default by adding synthetic GIFT.
+- **Fetch scripts deferred**: USD/INR, oil/gold, breadth daily history needs an external puller (Yahoo or NSE constituent recompute). Build separately.
+- **BIG-deferred**: Constituent breadth replay would require recomputing 50-stock OHLCV breadth per bar from cached files. Heavy. Skipped for slice 1.
+
+### Deferred (Phase 7+)
+
+- Daily-history fetch script (USD/INR + oil/gold via Yahoo, breadth recompute)
+- WFA grid → optimized-params.json → Q pretrain (path #4)
+
+---
+
+## 2026-05-10 (PM3) — Phase 6.0: Position Sizing & Risk (4 fixes)
+
+**Session**: Closed the original Phase 3 (Sizing & Risk) deferral from the v5.0 phase plan. Spec called for 5 fixes — exit/risk coupling was already done in Phase 0, leaving 4 surgical changes: slippage, dynamic sizing by streak/proximity, theta tracker, profit-lock shield.
+
+**Test suite**: **179/179 pass** ✅ (was 160, +19 in `tests/phase6-sizing-risk.test.js`).
+
+### Workstream 1 — Slippage buffer (entry-time + post-fill recalc)
+
+**Problem**: Strategy computed SL/target from LTP at decision time. MARKET BUY fills at a worse price (slippage), but levels were never adjusted, so a 50% target silently became ~47% and a 40% SL became ~38.8% — off-spec on every trade.
+
+**Fix**:
+- `config/default.json` adds `execution.slippageBufferPct: 0.5` and `execution.recalcLevelsOnFill: true`.
+- `src/strategies/directional.js _calculatePositionSize()` inflates `costPerLot` by buffer when computing capacity (`maxLotsByCost`). Risk-budget side untouched (delta × SL distance is already worst-case). Buffer is overrideable via `setSlippageBufferPct(pct)`.
+- `src/execution/exit-rules.js` exports new `recalcLevelsFromFill(trade, actualFill)` — preserves original SL%/target% relative to actual fill, captures `signalEntryPrice/StopLoss/Target` for diagnostics, idempotent (drift < 0.01% is no-op, repeat fills no-op).
+- `src/execution/lifecycle-manager.js _handlePending()` calls `recalcLevelsFromFill()` after order completes; updated SL/target/HWM persisted via `tradeLogger.updateTrade()`.
+
+### Workstream 2 — Streak / loss-proximity sizing multipliers
+
+**Problem**: Sizing scaled by confidence × volatility, but ignored the obvious defensive signals: how many losses we've taken in a row and how close we are to the daily loss circuit breaker.
+
+**Fix**:
+- New named export `_riskStateMultipliers(riskState)` in `directional.js`:
+  - **Streak**: lookup table (config.sizing.streakMultipliers, default `[1.0, 1.0, 0.7, 0.5, 0.3]`). Saturates at the tail.
+  - **Proximity**: `dailyLossPct / maxDailyLossPct` ratio. ≥ 0.5 → halve, ≥ 0.8 → quarter.
+- `_calculatePositionSize` accepts `options.riskState`, multiplies by streak × proximity. Small-account 1-lot fallback is **suppressed** when `streakMultiplier × proximityMultiplier < 0.5` (defensive bypass — don't punch through on streak losses).
+- `directional.js setRiskState({consecutiveLosses, dailyLossPct, maxDailyLossPct})` setter; `src/index.js _evaluationLoop` pushes risk state in before each `evaluate()` call. Pulled live from `RiskManager.dailyPnL` and `consecutiveLosses`.
+
+### Workstream 3 — Theta tracker (passive telemetry)
+
+**Problem**: We had no observable measure of premium decay vs gamma realization for open positions. Couldn't tell "how badly is this trade bleeding theta right now?" without manual math.
+
+**Fix**:
+- New module `src/analytics/theta-tracker.js` (~50 LOC). Pure function — no I/O, no timers.
+- `ThetaTracker.update(trade, ltp, nowMs)` annotates `trade.theta = { thetaPerHour, thetaPctPerHour, hoursElapsed, ts }`. Negative thetaPerHour means gamma is winning.
+- `ThetaTracker.severity(theta)` classifies as `NEUTRAL | WARN (≥15%/h) | SEVERE (≥30%/h)`.
+- Hooked into `lifecycle-manager._handleOpen()` and `paper-position-monitor._exitReason()` — non-fatal, swallowed errors.
+- **Deliberately no new exit gate** — `exit-rules.js` stays the single source of truth for closure.
+
+### Workstream 4 — Profit-Lock Shield (10% lock, 5% trail)
+
+**Problem**: Existing `applyBreakevenShield` fires at +5% and locks SL to entry+0.5 (one-time bump). After that, runaway winners gave back arbitrarily until the 20%/10% trailing-stop kicked in. Phase 3 spec wanted a tighter second-stage shield.
+
+**Fix**:
+- New `applyProfitLockShield(trade, ltp, opts)` in `exit-rules.js`:
+  - Fires once when peak gain ≥ `lockAtPct` (default 10%).
+  - Sets `trade.maxPremiumLossPct = -trailPct` (negative → rule 0 cap becomes a *profit floor* at entry × 1.05).
+  - Tightens `trailingActivationPct → lockAtPct` and `trailingStop → trailPct` (only ever tightens, never widens).
+  - Idempotent. Coexists with breakeven shield — the tighter floor wins.
+- Wired into `lifecycle-manager._handleOpen()`, `paper-position-monitor._exitReason()`, `backtest.js`, `backtest-v5.js`. Gated by `config.profitLock.enabled` (default `true`).
+- Configurable: `config.profitLock = { enabled, lockAtPct, trailPct }`.
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **179/179 pass** ✅ |
+| `node --check` on all touched files | OK |
+
+### Files Touched
+
+- `config/default.json` — `execution`, `sizing`, `profitLock` blocks
+- `src/strategies/directional.js` — `_riskStateMultipliers`, sizing buffer + multipliers, `setRiskState`/`setSlippageBufferPct` setters
+- `src/execution/exit-rules.js` — `recalcLevelsFromFill`, `applyProfitLockShield`
+- `src/execution/lifecycle-manager.js` — recalc on fill, profit-lock + theta wire-in
+- `src/execution/paper-position-monitor.js` — profit-lock + theta wire-in
+- `src/analytics/theta-tracker.js` (NEW) — passive telemetry module
+- `src/analytics/backtest.js` — profit-lock wire-in
+- `src/analytics/backtest-v5.js` — profit-lock wire-in
+- `src/index.js` — `setRiskState` push from RiskManager into strategy
+- `tests/phase6-sizing-risk.test.js` (NEW) — 19 tests across all 4 workstreams
+- `docs/CHANGELOG.md` — this entry
+
+### Acceptance Criteria — Phase 6.0
+
+- [x] Sizing capacity respects slippage buffer
+- [x] SL/target auto-recalc'd from actual fill (live + idempotent)
+- [x] Streak + loss-proximity sizing multipliers wired live
+- [x] Theta drag observable on every open trade (live + paper)
+- [x] Profit-lock shield active in live, paper, and both backtest engines
+- [x] All shields config-gated (`profitLock.enabled` toggleable)
+- [x] No regression: 160 baseline → 179 pass (+19 new)
+- [x] CHANGELOG entry written
+
+### Notes / Risk
+
+- **Backtest comparability**: profit-lock is ON in both backtests by default. Existing optimized-params from earlier WFAs were tuned without it — re-run WFA before relying on Phase-6 backtest numbers as canonical.
+- **Live-only WS1**: `recalcLevelsFromFill` runs in `_handlePending` (live). Backtest already simulates fills directly so no recalc needed there.
+- **Defensive bypass**: heavy streak (3+ losses) + close to circuit breaker may now skip the 1-lot fallback. Intentional — don't keep punching through during a losing day.
+
+### Deferred
+
+- Per-bar macro replay (next path, #3)
+- WFA grid → optimized-params.json → Q pretrain (next path, #4)
+
+---
+
+## 2026-05-10 (PM2) — Phase 5.0: GIFT prevClose daily-ops job (#GIFT-PREVCLOSE)
+
+**Session**: Closed the long-standing `setPrevClose()` orphan. The method existed since Phase 1 but no caller ever invoked it, so `gift-nifty.js:84` self-seeded `prevClose ?? last` on first fetch — meaning `change` was always ≈0 on day 1, and bot restarts mid-day reset prev to whatever GIFT was showing that moment. The composite/bias signals downstream were quietly degraded.
+
+**Test suite**: **160/160 pass** ✅ (was 153, +7 new in `tests/data-sources/gift-nifty.test.js`).
+
+### Workstream 1 — `seedPrevClose()` method
+
+`src/data-sources/gift-nifty.js`:
+- New `async seedPrevClose({ daysBack = 7 })` — pulls `kite.getHistoricalData(token, 'day', from, to)`, picks the last candle whose date < today (IST), calls `setPrevClose`. Authoritative source.
+- Handles both Kite shapes: `{ candles: [[date, o, h, l, c, v], ...] }` and bare-array fallback.
+- Disk fallback: writes/reads `data_bank/gift-prevclose.json` (`{ close, asOf, ts }`). On history miss or throw, loads from disk; on history hit, persists fresh.
+- `_prevCloseSource` field tracks origin (`'history' | 'disk' | 'self-seed' | null`); surfaced via `getSnapshot()` so dashboard/telemetry can flag low-confidence days.
+- Constructor signature: `new GiftNiftyTracker(kite, { persistPath })` — second arg optional, defaults to `data_bank/gift-prevclose.json`. Test path injection via `persistPath`.
+
+### Workstream 2 — Daily rollover (auto)
+
+`fetchLatest()` checks IST date vs `_lastSeedDate` on every call. When date advances (multi-day live run crossing midnight), silently re-calls `seedPrevClose()`. No external scheduler needed.
+
+The `?? last` self-seed is preserved as last-resort safety, but is now labeled `'self-seed'` in `_prevCloseSource` so we can tell when seed pipeline failed.
+
+### Workstream 3 — Bot wire-in
+
+`src/index.js` (after FII fetch, before ticker connect):
+```js
+try {
+  await this.giftNifty.seedPrevClose();
+} catch (e) {
+  log.warn('GIFT prevClose seed skipped/failed inline', { error: e.message });
+}
+```
+
+Inline try/catch — seed failure is non-fatal, bot continues with self-seed fallback.
+
+### Workstream 4 — Tests (+7)
+
+`tests/data-sources/gift-nifty.test.js`:
+1. `seedPrevClose: pulls yesterday close from Kite historical and persists to disk` — Kite-shape `{candles}`, verifies prevClose, source='history', disk write.
+2. `seedPrevClose: falls back to disk when history fetch throws` — `throwHistory: true`, pre-written disk file, source='disk'.
+3. `seedPrevClose: returns null source when history empty and no disk file` — graceful no-data.
+4. `seedPrevClose: bare-array history shape is supported` — alternate Kite response shape.
+5. `fetchLatest: uses seeded prevClose, no self-seed when seed succeeded` — validates seed integrity through fetchLatest path.
+6. `fetchLatest: self-seed labels source when no prior seed` — labels self-seed correctly.
+7. `seedPrevClose: corrupt disk file is treated as missing` — JSON.parse failure → null, no crash.
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **160/160 pass** ✅ |
+| `node --check src/data-sources/gift-nifty.js` | OK |
+| `node --check src/index.js` | OK |
+
+### Files Touched
+
+- `src/data-sources/gift-nifty.js` — `seedPrevClose()`, persist helpers, source tracking, daily rollover
+- `src/index.js` — seed call after FII fetch
+- `tests/data-sources/gift-nifty.test.js` — +7 tests, +tmp persist path helper
+- `docs/CHANGELOG.md` — this entry
+
+### Acceptance Criteria — Phase 5.0
+
+- [x] `seedPrevClose()` fetches yesterday's daily candle from Kite historical
+- [x] Disk fallback at `data_bank/gift-prevclose.json` survives bot restart
+- [x] Daily rollover at IST midnight auto-handled (no external scheduler)
+- [x] `_prevCloseSource` field exposed via `getSnapshot()` for telemetry
+- [x] Bot startup wired (non-fatal)
+- [x] No regression: 153 baseline pass; +7 new = 160/160
+- [x] CHANGELOG entry written
+
+### Deferred (still-open from memory)
+
+- Per-bar macro replay (GIFT/USD/oil/constituents historical for WFA)
+- Original Phase 3 (Sizing/Risk) — slippage buffer, dyn sizing, theta tracker
+- WFA grid → optimized-params.json → Q pretrain pipeline
+
+---
+
+## 2026-05-10 — Phase 4.5: Q-Learning gated + stale-key guard (#HIGH-1)
+
+**Session**: Closed `#HIGH-1` Q-Learning issue (open since Phase 0). The agent was active in live trading and WFA, but two bugs combined to make it actively harmful:
+
+1. **Stale Q-table on disk**: `data_bank/q_table.json` had 294 entries with **10-field state keys** (`4|0|up|1|5|5|0|1|3|1`). Current `_stateKey()` produces **13-field keys** (peakRetention/barsSincePeak/profitAcceleration added later). Every lookup MISSED → all "best actions" defaulted to HOLD (first in ACTIONS list).
+2. **Lifecycle ran agent unconditionally**: `lifecycle-manager.js` called `qAgent.act()` on every tick. With eps=0.05 → ~5% bars randomly returned EXIT or TIGHTEN, plus regret-based exit-bias on the rare cached states. Live trades got randomly closed.
+
+**Decision**: Disable by default behind a config flag, add stale-key guard, keep architecture intact for future pretrain. Iterative — not a delete.
+
+**Test suite**: **153/153 pass** ✅ (was 145, +8 new across 2 test files).
+
+### Workstream 1 — Config flag
+
+`config/default.json`:
+```json
+"system": {
+  "lifecycleTickMs": 1000,
+  "vixWindowBars": 60,
+  "maxHistoryDays": 5,
+  "useQLearning": false       // NEW — default OFF
+}
+```
+
+### Workstream 2 — Lifecycle gate
+
+`src/execution/lifecycle-manager.js`:
+- Constructor reads `config.system.useQLearning` → `this.useQLearning` (logged on init when off).
+- Both `qAgent.act()` call sites (`_handleOpen`, `_handleTrailing`) wrapped in `if (this.useQLearning)`.
+- `_finalizeTrade` `qAgent.learn()` also gated.
+
+When off, the lifecycle runs purely on `exit-rules.js` (single source of truth for the 5 exit conditions). Predictable, no random churn.
+
+### Workstream 3 — Stale-key guard
+
+`src/analytics/q-learning-agent.js`:
+- New module-level constant `STATE_KEY_FIELDS = 13` exported, with comment listing each field in order. If anyone changes `_stateKey()` they must update the constant or the test below fails.
+- `_load()` samples first key, splits on `|`, compares field count. Mismatch → discard table + `console.warn`. Returns `{}` so the agent starts fresh instead of silently running blind.
+
+### Workstream 4 — WFA defaults flipped
+
+| File | Change |
+|---|---|
+| `scripts/wfa-worker.js` | `useQLearning: true → false` |
+| `scripts/run-wfa.js` | `useQLearning: true → false` (OOS engine) |
+
+Grid runs are now deterministic on the agent dimension. Re-enable per-run with a manual edit when a current-shape Q-table exists.
+
+### Workstream 5 — Tests
+
+`tests/q-learning-stale-key.test.js` (NEW, 4 tests):
+- `STATE_KEY_FIELDS` matches actual `_stateKey()` output (failsafe coupling test)
+- Stale Q-table (10 fields) is discarded + warning logged
+- Current-shape Q-table loads normally + restores eps
+- Empty/missing Q-table → fresh agent, no crash
+
+`tests/lifecycle-q-gate.test.js` (NEW, 4 tests):
+- Default `useQLearning` is `false` after constructor
+- `useQLearning=false`: `_handleOpen` does NOT call `qAgent.act()`
+- `useQLearning=true`: `_handleOpen` DOES call `qAgent.act()`
+- `useQLearning=false`: `_finalizeTrade` does NOT call `qAgent.learn()`
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **153/153 pass** ✅ |
+| `node --check` on touched files | OK |
+
+### Acceptance Criteria — Phase 4.5
+
+- [x] Config flag added; default OFF
+- [x] Lifecycle constructor reads flag; logs state on init
+- [x] All 3 qAgent call sites in lifecycle gated
+- [x] WFA worker + run-wfa default to `useQLearning: false`
+- [x] Stale-key guard discards mismatched on-disk tables
+- [x] Coupling test pins `_stateKey()` field count to constant
+- [x] No regression: 145 baseline pass; +8 new = 153/153
+- [x] CHANGELOG entry written
+
+### Files Touched
+
+- `config/default.json` — new `system.useQLearning: false`
+- `src/execution/lifecycle-manager.js` — flag + 3 gated call sites
+- `src/analytics/q-learning-agent.js` — `STATE_KEY_FIELDS` export + `_load()` guard
+- `scripts/wfa-worker.js` — `useQLearning: false`
+- `scripts/run-wfa.js` — `useQLearning: false`
+- `tests/q-learning-stale-key.test.js` (NEW) — 4 tests
+- `tests/lifecycle-q-gate.test.js` (NEW) — 4 tests
+- `docs/CHANGELOG.md` — this entry
+
+### Future re-enable path
+
+1. Run WFA → produces `data/optimized-params.json` with `wfoe ≥ 0.6`.
+2. Run `npm run pretrain-q` (script `scripts/pretrain-q.js` already present) — replays harvested trades through current `_stateKey()` shape, saves `data_bank/q_table.json`.
+3. Set `config.system.useQLearning: true`. Stale-key guard will validate the new table on load.
+4. Restart bot. Logs will confirm `Q-Learning ENABLED` (currently logs DISABLED).
+
+### Deferred (next session)
+
+- Original Phase 3 (Position Sizing & Risk): slippage buffer, dyn sizing by IV/streak, theta tracker, breakeven shield polish
+- GIFT prevClose daily seed job
+- Per-bar GIFT/USD/oil historical replay for full-fidelity WFA macro
+- Q-Learning pretrain (after WFA validates params)
+
+---
+
+## 2026-05-09 PM5 — Phase 4: AVWAP slope gate
+
+**Session**: Closed `#HIGH-2` AVWAP follow-up. Side check ("price above/below anchor") is now backed by a slope check ("anchor itself trending in trade direction"). Trade direction must agree with the slope sign when slope magnitude is meaningful (≥ 1bp/bar on slopePct).
+
+**Test suite**: **145/145 pass** ✅ (was 130, +15 new across 2 test files).
+
+### Why slope gate matters
+
+Side check answers "where is price NOW vs the anchor". A trader can be on the wrong side of a flipping anchor — anchor was sloping up, price was above, now anchor has rolled over but price hasn't caught up. Side check still passes; slope check catches it. On a 5m TF, `|slopePct| ≥ 1bp/bar` over 10 bars (50 min) ≈ 10bp drift — well above noise.
+
+### Workstream 1 — AVWAPEngine exposes slope
+
+`src/indicators/avwap.js`:
+- `AnchorState` adds `vwapHist: []` ring buffer, capped at `SLOPE_HIST_SIZE = 10`.
+- `_applyToAnchor()` pushes the latest vwap on every (non-zero-vol) bar.
+- New `_computeSlope(a)` returns `{slope, slopePct}`:
+    slope    = (last - first) / (n - 1)   // per-bar delta in price units
+    slopePct = slope / lastVwap            // normalized (dimensionless)
+- `snapshot()` includes `slope`, `slopePct`, `histLen` per anchor. Slope is `null` when fewer than 2 history samples exist (early-anchor bars treated as permissive by callers).
+- Zero-volume bars do NOT advance history (consistent with vwap math).
+
+### Workstream 2 — setup-detector slope gate
+
+`src/analytics/setup-detector.js` Gate 4 extension (immediately after the existing CONFLICT side check):
+
+```js
+const slopePct = avwap?.session?.slopePct;
+if (typeof slopePct === 'number' && Number.isFinite(slopePct)) {
+  const SLOPE_THRESHOLD = 0.0001;  // 1bp/bar
+  if (Math.abs(slopePct) >= SLOPE_THRESHOLD) {
+    if (directionIsBull && slopePct < 0)
+      return _reject('AVWAP SLOPE: BUY_CALL but session AVWAP falling (xx.x bp/bar)');
+    if (!directionIsBull && slopePct > 0)
+      return _reject('AVWAP SLOPE: BUY_PUT but session AVWAP rising (xx.x bp/bar)');
+  }
+}
+```
+
+Bucket: existing `rejectionCounts.AVWAP` (first-word convention catches both CONFLICT and SLOPE).
+
+### Workstream 3 — Tests
+
+`tests/avwap-slope.test.js` (NEW, 7 tests):
+- Slope null when history < 2
+- Positive slope on rising AVWAP, negative on falling, zero on flat
+- Ring buffer caps at 10 bars
+- Zero-volume bars do not advance history
+- Multi-anchor: independent slope per anchor
+
+`tests/setup-detector-avwap-slope.test.js` (NEW, 8 tests):
+- Reject BUY_CALL on -2bp/bar slope; BUY_PUT on +2bp/bar slope
+- Sub-threshold slope (-0.5bp/bar) is permissive
+- Aligned slope does not reject
+- Missing/non-numeric slopePct → permissive
+- CONFLICT (side) wins over SLOPE in ordering
+- Slope reject bucketed under AVWAP
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **145/145 pass** ✅ |
+| `node --check` on touched files | OK |
+
+### Acceptance Criteria — Phase 4
+
+- [x] AVWAPEngine maintains per-anchor vwap history
+- [x] `snapshot()` exposes slope + slopePct + histLen
+- [x] Slope is null until ≥ 2 valid samples (no false signal early)
+- [x] setup-detector rejects on opposing slope ≥ 1bp/bar
+- [x] Aligned/sub-threshold/missing slope is permissive
+- [x] Side check still wins (CONFLICT first, SLOPE second)
+- [x] Rejection bucketed under existing AVWAP key
+- [x] No regression: 130 baseline pass; +15 new = 145/145
+- [x] CHANGELOG entry written
+
+### Files Touched
+
+- `src/indicators/avwap.js` — vwapHist ring + _computeSlope + snapshot fields
+- `src/analytics/setup-detector.js` — slope gate after CONFLICT
+- `tests/avwap-slope.test.js` (NEW) — 7 tests
+- `tests/setup-detector-avwap-slope.test.js` (NEW) — 8 tests
+- `docs/CHANGELOG.md` — this entry
+
+### Deferred (next session)
+
+- GIFT prevClose daily seed job
+- Q-Learning: train OR delete (#HIGH-1)
+- Original Phase 3 (Position Sizing & Risk): slippage buffer, dyn sizing, theta tracker, breakeven shield
+- Per-bar GIFT/USD/oil historical replay
+
+---
+
+## 2026-05-09 PM4 — Phase 3.5: WFA macro wire + silent compute() bug fix
+
+**Session**: Closed the deferred "WFA driver wiring" item from Phase 3. Found and fixed a silent production bug: `MacroFeatureBundle` had no `compute()` method, but live (`src/index.js:354`) and backtest (`backtest-v5.js:256`) both called it via optional chaining → `undefined`, masking that the entire featureBundle conduit was dead in prod.
+
+**Test suite**: **130/130 pass** ✅ (was 121, +9 new in `tests/backtest-feature-bundle.test.js`).
+
+### What was broken
+
+| File:Line | Call | MacroFeatureBundle had | Result |
+|---|---|---|---|
+| `src/index.js:354` | `this.featureBundle?.compute?.()` | only `getBundle()` | silent `undefined` |
+| `src/analytics/backtest-v5.js:256` | `this.featureBundle?.compute?.()` | only `getBundle()` | silent `undefined` |
+
+Phase 2 WS3 + Phase 3 macro wiring through `featureBundle.compute()` was functionally inert in production. Composite still reached setup-detector via direct `fii.compositeScore` paths in tests, but the feature-bundle conduit itself was a no-op. Tests passed because they used `{compute: () => ...}` stubs, never the real class.
+
+### Workstream 1 — Live alias fix
+
+`src/data-sources/feature-bundle.js`: added `compute()` as an explicit alias for `getBundle()`. Both names now work — `getBundle` reads as "give me snapshot", `compute` reads as "recompute now". Internally identical.
+
+### Workstream 2 — Engine ctx for backtest replay
+
+`backtest-v5.js:256` now passes per-bar ctx: `featureBundle.compute({ fii, barDate })`. Live `MacroFeatureBundle.compute()` ignores the arg (loose contract); WFA-only bundles use the ctx to derive composite from `fii.ratio` history.
+
+### Workstream 3 — BacktestFeatureBundle (new file)
+
+`src/analytics/backtest-feature-bundle.js` (NEW). Minimal `compute({fii}) → {fiiComposite:{score}}` provider for WFA. Mirrors `FiiComposite.compute()`'s fii weight (0.30) with all other components (GIFT, USD/INR, oil/gold, constituents) collapsed to zero — none have historical replay today.
+
+  score = 0.30 * (fii.ratio - 0.5) * 2     // range ≈ [-0.3, +0.3]
+
+Properties (locked by tests):
+
+- Hard-reject band (|score| ≥ 0.5) **unreachable** from fii alone → WFA cannot trip `COMPOSITE CONFLICT` rejects from this synthetic bundle (preserves WFA / live comparability on the gate side).
+- Mild alignment band (|score| ≥ 0.2) reachable on lopsided fii days (ratio ≥ 0.85 or ≤ 0.15) → WFA earns directionally aligned bonuses.
+
+### Workstream 4 — WFA driver + worker wired
+
+| File | Change |
+|---|---|
+| `scripts/wfa-worker.js` | imports `BacktestFeatureBundle`; engine constructed with `{ featureBundle }`; `WFA_MACRO=0` env opt-out |
+| `scripts/run-wfa.js` | same wire on the OOS validator engine (around line 290) |
+
+Default ON. Set `WFA_MACRO=0` to fall back to neutral pre-Phase-2-comparable runs.
+
+### Workstream 5 — Tests
+
+`tests/backtest-feature-bundle.test.js` (NEW) — 9 tests:
+
+- BacktestFeatureBundle: composite math (mid, bullish, bearish)
+- Property: hard-reject band unreachable from fii alone
+- Mild alignment band reachable
+- Null-safety on missing/invalid fii
+- `getBundle` / `compute` parity
+- MacroFeatureBundle live alias works (regression for the silent bug)
+- MacroFeatureBundle.compute() ignores ctx args (loose contract preserved)
+
+### Validation
+
+| Command | Result |
+|---|---|
+| `npm test` | **130/130 pass** ✅ |
+| `node --check` on all 4 touched files | OK |
+
+### Acceptance Criteria — Phase 3.5
+
+- [x] `MacroFeatureBundle.compute()` exists and aliases `getBundle()`
+- [x] backtest-v5 passes per-bar `{fii, barDate}` ctx to compute()
+- [x] `BacktestFeatureBundle` provides WFA-side composite from fii.ratio
+- [x] Hard-reject band unreachable in WFA (locked by property test)
+- [x] `wfa-worker.js` constructs engine with featureBundle
+- [x] `run-wfa.js` constructs OOS engine with featureBundle
+- [x] `WFA_MACRO=0` env opt-out preserved
+- [x] No regression: 121 baseline pass; +9 new = 130/130
+- [x] CHANGELOG entry written
+
+### Files Touched
+
+- `src/data-sources/feature-bundle.js` — compute() alias
+- `src/analytics/backtest-v5.js` — pass {fii, barDate} ctx
+- `src/analytics/backtest-feature-bundle.js` (NEW) — WFA-side bundle
+- `scripts/wfa-worker.js` — wire featureBundle into engine
+- `scripts/run-wfa.js` — wire OOS engine
+- `tests/backtest-feature-bundle.test.js` (NEW) — 9 tests
+- `docs/CHANGELOG.md` — this entry
+
+### Deferred (next session)
+
+- AVWAP slope filtering (today only side check)
+- GIFT prevClose daily seed job
+- Q-Learning: train or delete (#HIGH-1)
+- Per-bar GIFT/USD/oil historical replay (when sources become available)
+
+---
+
 ## 2026-05-09 — Phase 3: Composite → Setup Detector Propagation
 
 **Session**: Closed the WS3 deferred from Phase 2. `fii.compositeScore` set by the backtest macro injection / live featureBundle now reaches `SetupDetector.detect()` and gates trades. Spec: `docs/PHASE-3-COMPOSITE-PROPAGATION.md`.

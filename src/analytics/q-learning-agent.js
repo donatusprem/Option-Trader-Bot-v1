@@ -32,6 +32,15 @@ const EPSILON_DECAY = 0.995;
 const ACTIONS = ['HOLD', 'EXIT', 'TIGHTEN'];
 const MAX_BARS  = 390; // ~6.5hr session worth of 1m bars
 
+// Phase 4.5 — Stale-key guard. _stateKey() returns 13 `|`-separated fields:
+//   pnlPct, ageBucket, momentum, vix, distToSl, distToTgt,
+//   breakevenShield, peakGain, vwapDist, smcDist,
+//   peakRetention, barsSincePeak, profitAcceleration
+// If the saved Q-table has keys with a different field count, it was trained
+// on an older _stateKey shape — looking up current keys against it will MISS
+// 100%, and the agent silently runs untrained while looking trained. Discard.
+export const STATE_KEY_FIELDS = 13;
+
 export class QLearningAgent {
   constructor() {
     this.eps = EPSILON_INIT;
@@ -235,14 +244,14 @@ export class QLearningAgent {
   }
 
   _load() {
-    try { 
+    try {
       // Try worker-specific file first, then fall back to main file
       const workerPath = process.env.WORKER_ID
         ? Q_TABLE_PATH.replace('.json', `_worker_${process.env.WORKER_ID}.json`)
         : null;
-      
+
       let data = null;
-      
+
       // Try worker file if exists
       if (workerPath && existsSync(workerPath)) {
         data = JSON.parse(readFileSync(workerPath, 'utf8'));
@@ -260,10 +269,28 @@ export class QLearningAgent {
           data = mainStates > workerStates ? mainData : data;
         }
       }
-      
+
       if (!data) return {};
-      
-      // Check for eps - use typeof to properly handle eps=0
+
+      const tableObj = data.q ?? data;
+      // Stale-key guard: sample first key, count `|`-separated fields. If the
+      // saved table was trained on an older _stateKey shape, current lookups
+      // will MISS 100% — discarding is safer than silently running untrained.
+      const sampleKey = Object.keys(tableObj)[0];
+      if (sampleKey) {
+        const stateOnly = sampleKey.split(':')[0];
+        const fieldCount = stateOnly.split('|').length;
+        if (fieldCount !== STATE_KEY_FIELDS) {
+          // eslint-disable-next-line no-console
+          console.warn(
+            `[QLearningAgent] Discarding stale Q-table: keys have ${fieldCount} fields, ` +
+            `current _stateKey produces ${STATE_KEY_FIELDS}. Table was trained on an ` +
+            `older state shape and would 100%-miss against the current one.`
+          );
+          return {};
+        }
+      }
+
       if (data.q && typeof data.eps === 'number') {
         this.eps = data.eps;
         return data.q;

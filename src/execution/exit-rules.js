@@ -109,6 +109,52 @@ export function evaluateExit(trade, snap) {
 }
 
 /**
+ * Phase 6.0 WS1 — Recalculate SL/target/HWM after the actual fill arrives.
+ *
+ * The signal computes premium SL/target from the LTP at decision time, but the
+ * MARKET order fills at a different price (slippage). Without recalc, a 2%
+ * slippage on a 1.5x target (50% gain) silently becomes a 47% gain target,
+ * and a 40% SL becomes 38.8% — both off-spec.
+ *
+ * This preserves the percentage relationships the strategy intended:
+ *   - new stopLoss     = actualFill * (originalStopLoss     / originalEntry)
+ *   - new target       = actualFill * (originalTarget       / originalEntry)
+ *   - highWaterMark    = max(actualFill, currentHWM) so we don't trip trailing instantly
+ *
+ * Index-level stopLossIndex / targetIndex are NOT recalculated — those are
+ * SPOT levels and don't move with premium fills.
+ *
+ * Idempotent: re-running with the same fill returns false, no mutation.
+ *
+ * @param {object} trade          — must contain entryPrice (signal price), stopLoss, target
+ * @param {number} actualFill     — average_price from order history
+ * @returns {boolean}             — true if levels were adjusted, false otherwise
+ */
+export function recalcLevelsFromFill(trade, actualFill) {
+  if (!trade || !Number.isFinite(actualFill) || actualFill <= 0) return false;
+  const orig = trade.signalEntryPrice ?? trade.entryPrice;
+  if (!Number.isFinite(orig) || orig <= 0) return false;
+  if (Math.abs(actualFill - orig) / orig < 0.0001) return false; // < 0.01% drift, no-op
+  if (trade._levelsRecalcedFor === actualFill) return false; // already done
+
+  // Capture original signal-time levels once for diagnostics + idempotency
+  if (trade.signalEntryPrice == null) trade.signalEntryPrice = orig;
+  if (trade.signalStopLoss == null && trade.stopLoss != null) trade.signalStopLoss = trade.stopLoss;
+  if (trade.signalTarget == null && trade.target != null) trade.signalTarget = trade.target;
+
+  if (trade.stopLoss != null) {
+    trade.stopLoss = +(actualFill * (trade.signalStopLoss / orig)).toFixed(2);
+  }
+  if (trade.target != null) {
+    trade.target = +(actualFill * (trade.signalTarget / orig)).toFixed(2);
+  }
+  trade.entryPrice = actualFill;
+  trade.highWaterMark = Math.max(actualFill, trade.highWaterMark || 0);
+  trade._levelsRecalcedFor = actualFill;
+  return true;
+}
+
+/**
  * Mutates the trade in place to apply the breakeven shield: once profit ≥ 5%,
  * raise the stop loss to entry + 0.5 so a winning trade can't flip into a loser.
  *
@@ -132,4 +178,52 @@ export function applyBreakevenShield(trade, ltp) {
   return newSL;
 }
 
-export default { evaluateExit, applyBreakevenShield };
+/**
+ * Phase 6.0 WS4 — Profit-Lock Shield (10% lock, 5% trail).
+ *
+ * Second-stage shield that fires AFTER the breakeven shield. Once peak gain
+ * reaches `lockAtPct` (default 10%), guarantee at least `trailPct` floor
+ * (default 5% above entry) and tighten the trailing-stop band so a runaway
+ * winner gives back no more than `trailPct` from the peak.
+ *
+ * Mechanics:
+ *   - Floor: hard premium stop at entry × (1 + trailPct/100). evaluateExit
+ *     rule 0 enforces via maxPremiumLossPct = -trailPct (negative-loss = profit floor).
+ *   - Trail tighten: trailingActivationPct → lockAtPct, trailingStop → trailPct.
+ *     This makes the trailing-stop rule (rule 3) fire from a smaller giveback.
+ *
+ * Idempotent. Coexists with applyBreakevenShield: shield fires at +5% and
+ * locks SL to entry+0.5; profit-lock fires at +10% and locks floor at entry × 1.05.
+ * Both can be active at once — the tighter floor wins.
+ *
+ * @param {object} trade  — { entryPrice, highWaterMark, profitLockShieldActive }
+ * @param {number} ltp    — current premium
+ * @param {object} [opts] — { lockAtPct = 10, trailPct = 5 }
+ * @returns {{ activated:boolean, floor:number, trailFromHWM:number } | null}
+ */
+export function applyProfitLockShield(trade, ltp, opts = {}) {
+  if (!trade || trade.profitLockShieldActive) return null;
+  if (!trade.entryPrice || !Number.isFinite(ltp)) return null;
+
+  const lockAtPct = opts.lockAtPct ?? 10;
+  const trailPct = opts.trailPct ?? 5;
+
+  const peak = Math.max(trade.highWaterMark || 0, ltp);
+  const peakProfitPct = ((peak - trade.entryPrice) / trade.entryPrice) * 100;
+  if (peakProfitPct < lockAtPct) return null;
+
+  // Lock floor at entry × (1 + trailPct/100). Since rule 0 uses
+  //   capPrice = entryPrice × (1 - maxPremiumLossPct/100),
+  // a negative pct yields capPrice ABOVE entry — the profit floor.
+  trade.maxPremiumLossPct = -trailPct;
+
+  // Tighten trailing-stop activation/trail so giveback is bounded by trailPct.
+  trade.trailingActivationPct = Math.min(trade.trailingActivationPct ?? 20, lockAtPct);
+  trade.trailingStop = Math.min(trade.trailingStop ?? 10, trailPct);
+  trade.profitLockShieldActive = true;
+
+  const floor = +(trade.entryPrice * (1 + trailPct / 100)).toFixed(2);
+  return { activated: true, floor, trailFromHWM: trailPct };
+}
+
+export default { evaluateExit, applyBreakevenShield, applyProfitLockShield, recalcLevelsFromFill };

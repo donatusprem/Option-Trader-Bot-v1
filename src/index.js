@@ -187,6 +187,14 @@ class TradingSystem {
       log.warn('FII Scraper skipped/failed inline', { error: e.message });
     }
 
+    // Phase 5: seed GIFT prevClose from yesterday's daily candle (or disk fallback).
+    // Daily rollover is auto-handled inside giftNifty.fetchLatest().
+    try {
+      await this.giftNifty.seedPrevClose();
+    } catch (e) {
+      log.warn('GIFT prevClose seed skipped/failed inline', { error: e.message });
+    }
+
     // Start market data feeds
     this.ticker.connect();
     this.marketData.start();
@@ -353,6 +361,17 @@ class TradingSystem {
       // can gate / score on it via evaluate().
       const _macroBundle = this.featureBundle?.compute?.();
       const _fiiCompositeScore = _macroBundle?.fiiComposite?.score;
+      // Phase 6.0 WS2: push current risk-state into strategy so sizing scales down
+      // on losing streaks / loss-budget proximity. Pull from RiskManager + config.
+      try {
+        const startCap = this.riskManager.startingCapital || 1;
+        const dailyLossPct = Math.abs(Math.min(0, this.riskManager.dailyPnL)) / startCap * 100;
+        this.strategy.setRiskState?.({
+          consecutiveLosses: this.riskManager.consecutiveLosses || 0,
+          dailyLossPct,
+          maxDailyLossPct: 5, // mirrors risk.json circuitBreakers.maxDailyLossPct
+        });
+      } catch (_) {}
       const recommendation = await this.strategy.evaluate(candles, {
         ...regime,
         suppRes,
