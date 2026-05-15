@@ -5,7 +5,21 @@
 
 ---
 
+## 2026-05-15 — NVIDIA NIM Integration & Q-Learning Sync
+
+**Session**: Integrated NVIDIA NIM proxy for Claude Code and synchronized the Q-Learning table with the current 13-field state key architecture.
+
+**Test suite**: **234/234 pass** ✅
+
+### Changes Made
+- **NVIDIA NIM Proxy**: Added `infra/nvidia-proxy/` and related scripts for free Claude Code execution via NVIDIA's API.
+- **Q-Learning Table**: Synchronized `data_bank/q_table.json` with the latest 13-field state keys.
+- **System Cleanup**: Finalized Phase 9.1 config gates (Partial Exit, VP Extreme Zone) and test suites.
+
+---
+
 ## 2026-05-12 (PM2) — WFA: Fix precomputed time filter IST vs UTC + aggregator openMinutes
+
 
 **Session**: Bypass path still produced 0 trades. Two bugs found simultaneously.
 
