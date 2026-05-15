@@ -135,3 +135,80 @@ test('validate() passes when in-flight losses are within daily budget', () => {
     'Should not be rejected due to in-flight losses when budget is fine'
   );
 });
+
+// ─── Test 5: Weekly loss limit blocks trade even when daily budget is OK ──────
+
+test('validate() rejects trade when weekly loss limit is breached', () => {
+  const rm = buildRM({ startingCapital: 100000 });
+  // risk.json: maxWeeklyLossPct = 10% → ₹10,000 weekly limit
+  // Simulate 10% weekly loss (= limit exactly)
+  rm.weeklyPnL = -10000; // exactly at the weekly limit
+
+  const trade = makeTrade({ totalCost: 2500 });
+  const result = rm.validate(trade, 90000, null, null);
+
+  assert.strictEqual(result.approved, false, 'Should reject when weekly loss limit hit');
+  assert.match(result.reason, /Weekly loss limit|weekly/i, 'Reason should mention weekly loss');
+});
+
+// ─── Test 6: Max concurrent positions blocks a third trade ───────────────────
+
+test('validate() rejects when maxConcurrentPositions is already reached', () => {
+  const rm = buildRM({ startingCapital: 100000 });
+  // risk.json: maxConcurrentPositions = 1 (default)
+  // Add one existing open position
+  rm.openPositions = [{ symbol: 'NFO:NIFTY26MAY24200CE', cost: 5000, entryTime: Date.now() }];
+
+  const trade = makeTrade({ totalCost: 2500 });
+  const result = rm.validate(trade, 90000, null, null);
+
+  assert.strictEqual(result.approved, false, 'Should reject when position limit reached');
+  assert.match(result.reason, /concurrent positions|position/i, 'Reason should mention position limit');
+
+  // Verify the check result is recorded
+  const posCheck = result.checks?.find(c => c.rule === 'Position Limit');
+  assert.ok(posCheck, 'Position Limit check should be in checks array');
+  assert.equal(posCheck.status, 'FAIL');
+});
+
+// ─── Test 7: Streak multipliers — 3-loss streak triggers cooldown ─────────────
+
+test('validate() enters cooldown after maxConsecutiveLosses (3)', () => {
+  const rm = buildRM({ startingCapital: 100000 });
+  // risk.json: maxConsecutiveLosses = 3
+  rm.consecutiveLosses = 3; // exactly at limit
+
+  const trade = makeTrade({ totalCost: 2500 });
+  const result = rm.validate(trade, 90000, null, null);
+
+  assert.strictEqual(result.approved, false, 'Should reject on 3 consecutive losses');
+  assert.match(result.reason, /consecutive losses|cooldown/i, 'Reason should mention streak or cooldown');
+  assert.ok(rm.cooldownUntil != null, 'cooldownUntil should be set');
+  assert.ok(rm.cooldownUntil > Date.now(), 'cooldown should be in the future');
+});
+
+// ─── Test 8: closePosition correctly updates dailyPnL and consecutiveLosses ───
+
+test('closePosition: updates dailyPnL, weeklyPnL, and resets streak on win', () => {
+  const rm = buildRM({ startingCapital: 100000 });
+  rm.consecutiveLosses = 2;
+  rm.openPositions = [{ symbol: 'NFO:NIFTY26MAY24200CE', cost: 5000, entryTime: Date.now() }];
+
+  rm.closePosition('NFO:NIFTY26MAY24200CE', 1500); // profitable close
+
+  assert.equal(rm.dailyPnL, 1500);
+  assert.equal(rm.weeklyPnL, 1500);
+  assert.equal(rm.consecutiveLosses, 0, 'Winning trade should reset streak');
+  assert.equal(rm.openPositions.length, 0, 'Position should be removed');
+});
+
+test('closePosition: increments consecutiveLosses on losing trade', () => {
+  const rm = buildRM({ startingCapital: 100000 });
+  rm.consecutiveLosses = 1;
+  rm.openPositions = [{ symbol: 'NFO:NIFTY26MAY24200CE', cost: 5000, entryTime: Date.now() }];
+
+  rm.closePosition('NFO:NIFTY26MAY24200CE', -2000);
+
+  assert.equal(rm.consecutiveLosses, 2, 'Loss should increment streak to 2');
+  assert.equal(rm.dailyPnL, -2000);
+});
