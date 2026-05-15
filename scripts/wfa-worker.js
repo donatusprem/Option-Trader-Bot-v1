@@ -11,9 +11,9 @@ const WFA_MACRO = process.env.WFA_MACRO !== '0';
 // Phase 7.0: opt-in rich macro replay (synthetic GIFT + USD/INR + breadth).
 // Default OFF — caller sets `WFA_MACRO_RICH=1` to activate full composite.
 const WFA_MACRO_RICH = process.env.WFA_MACRO_RICH === '1';
-const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || null;
-const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || null;
-const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || null;
+const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || 'data_bank/macro/usd_inr_daily_history.json';
+const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || 'data_bank/macro/breadth_daily_history.json';
+const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || 'data_bank/macro/oil_gold_daily_history.json';
 
 setLogSilent(true);
 
@@ -52,6 +52,7 @@ parentPort.on('message', async (msg) => {
           customConfig,
           confluenceMode,
           bypassRegimeGate,
+          simpleMode: bypassRegimeGate,  // bypass-regime → simpleMode (ST flip exit, no regime gate)
           preComputedStates,   // Inject pre-computed state
           useQLearning: false, // Phase 4.5: gated until pretrain produces a current-shape Q-table (#HIGH-1)
         });

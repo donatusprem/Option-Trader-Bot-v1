@@ -12,9 +12,9 @@ import strategyConfig from '../config/strategies.json' with { type: 'json' };
 const WFA_MACRO = process.env.WFA_MACRO !== '0';
 // Phase 7.0: opt-in rich macro replay (must match worker setting for IS/OOS parity).
 const WFA_MACRO_RICH = process.env.WFA_MACRO_RICH === '1';
-const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || null;
-const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || null;
-const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || null;
+const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || 'data_bank/macro/usd_inr_daily_history.json';
+const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || 'data_bank/macro/breadth_daily_history.json';
+const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || 'data_bank/macro/oil_gold_daily_history.json';
 
 const log = createLogger('WFA');
 

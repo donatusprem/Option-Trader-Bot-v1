@@ -136,19 +136,43 @@ export class DirectionalStrategy {
     const closes = m5.map(c => c.close);
 
     const st = Indicators.Supertrend(highs, lows, closes, 7, 2.5);
-    if (!st || !st.flipped) return null;
+    if (!st) return null;
 
     const currentTrend = st.trend;
-    const direction = currentTrend === 'UP' ? 'BUY_CALL' : 'BUY_PUT';
+    if (st.flipped) {
+      this._lastSimpleSignal = {
+        direction: currentTrend === 'UP' ? 'BUY_CALL' : 'BUY_PUT',
+        trend: currentTrend,
+      };
+      return {
+        direction: this._lastSimpleSignal.direction,
+        trend: currentTrend,
+        score: 3,
+        reason: `Simple ST(7,2.5) flip to ${currentTrend}`,
+        setup: 'SUPERTREND_ONLY',
+        stopLoss: currentTrend === 'UP' ? st.lowerBand : st.upperBand,
+      };
+    }
 
-    return {
-      direction,
-      trend: currentTrend,
-      score: 3,
-      reason: `Simple ST(7,2.5) flip to ${currentTrend}`,
-      setup: 'SUPERTREND_ONLY',
-      stopLoss: currentTrend === 'UP' ? st.lowerBand : st.upperBand,
-    };
+    if (this._lastSimpleSignal) {
+      const prev = this._lastSimpleSignal;
+      const sameDirection = (prev.trend === currentTrend);
+      const bandReached = currentTrend === 'UP'
+        ? (m5[m5.length - 1].low <= st.lowerBand * 1.002)
+        : (m5[m5.length - 1].high >= st.upperBand * 0.998);
+      if (sameDirection && bandReached) {
+        return {
+          direction: prev.direction,
+          trend: currentTrend,
+          score: 3,
+          reason: `Simple ST pullback re-entry ${currentTrend}`,
+          setup: 'SUPERTREND_ONLY',
+          stopLoss: currentTrend === 'UP' ? st.lowerBand : st.upperBand,
+        };
+      }
+    }
+
+    return null;
   }
 
   /**
@@ -667,9 +691,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     this._currentSizingOptions = sizingOptions;
 
     // ─── CONTEXT ENGINE: Get Volume Profile + Options Volume + AVWAP data ───
-    // Ensure context engine has latest options chain
+    // Phase 9.1: Feed real-time futures candle (with actual volume) so VP builds
+    // on real institutional volume, not spot's zero-volume candle.
     this.contextEngine.setOptionsChain(this.optionsChain);
-    const ctxSnapshot = this.contextEngine.update(candles[candles.length - 1], { indiaVIX: vix });
+    const futuresCandle = this.marketData?.data?.currentFuturesCandle || candles[candles.length - 1];
+    const ctxSnapshot = this.contextEngine.update({ futuresCandle, vix }, { indiaVIX: vix });
     const vpData = ctxSnapshot?.vp || {};
     const optVol = ctxSnapshot?.optionsVolume?.current || {};
     

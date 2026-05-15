@@ -5,7 +5,7 @@
 
 import { bsmPrice, bsmDelta } from '../utils/math.js';
 import { getNextWeeklyExpiry, DAY_MAP } from '../utils/date-utils.js';
-import { evaluateExit, applyBreakevenShield, applyProfitLockShield } from '../execution/exit-rules.js';
+import { evaluateExit, applyBreakevenShield, applyProfitLockShield, applyPartialExit, partitionTrade } from '../execution/exit-rules.js';
 import defaultConfigV5 from '../../config/default.json' with { type: 'json' };
 import { createLogger, setLogSilent } from '../utils/logger.js';
 import { TimeframeAggregator } from './aggregator.js';
@@ -73,6 +73,7 @@ export class BacktestEngineV5 {
     this.kite = kite;
     this.StrategyClass = StrategyClass;
     this.featureBundle = opts.featureBundle || null;
+    this.capital = 100000;
   }
 
   async run(p) {
@@ -86,6 +87,14 @@ export class BacktestEngineV5 {
     if (p.preComputedStates) {
       return this._runWithPrecomputed(candles, p);
     }
+
+    if (p.bypassRegimeGate) {
+      const preComputedStates = await BacktestEngineV5.precomputeState(
+        candles, this._loadVix(interval), this._loadFii(), null
+      );
+      return this._runWithPrecomputed(candles, { ...p, preComputedStates });
+    }
+
     return this._runStandard(candles, p);
   }
 
@@ -255,9 +264,12 @@ export class BacktestEngineV5 {
       prevDayLastClose = bar.close;
 
 // 3. Evaluate Strategy Setup
-      if (dailyTrades < 1 && p.simpleMode && !openTrade) {
+      let view = null;
+      let structure = null;
+      if (!p.bypassRegimeGate && dailyTrades < 1 && p.simpleMode && !openTrade) {
         // SIMPLE MODE: Fresh flip detection only + no reEntries during same trend
-        const view = {
+        // Only used in non-bypass path (bypassRegimeGate takes the else-if branch below)
+        view = {
           m1: m1Buffer,
           m5: agg5m.getHistory(),
           m15: agg15m.getHistory()
@@ -278,103 +290,83 @@ export class BacktestEngineV5 {
           dailyTrades++;
         }
         continue;
-      }
-      else if (dailyTrades < 1) {
-        // Old engine ran strategy.evaluate() which applies the regime gate
-        // internally. evaluateIncremental skips it. We mirror the gate at
-        // the engine layer so WFA results stay comparable to old-engine runs
-        // and the strategy itself stays untouched (Phase A constraint).
+      } else if (dailyTrades < 1) {
         const closed5m = agg5m.getClosed();
-        if (closed5m.length < REGIME_WARMUP_BARS) {
-          engineRejections.warmup++;
+        if (closed5m.length < REGIME_WARMUP_BARS) { engineRejections.warmup++; continue; }
+
+        view = { m1: m1Buffer, m5: agg5m.getHistory(), m15: agg15m.getHistory() };
+        structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
+
+        if (p.bypassRegimeGate) {
+          // Direct simple-mode path: compute Supertrend inline, create signal
+          const m5h = agg5m.getHistory();
+          if (m5h.length < 60) continue;
+          const m5Highs = m5h.map(c => c.high);
+          const m5Lows = m5h.map(c => c.low);
+          const m5Closes = m5h.map(c => c.close);
+          const st = TechnicalIndicators.Supertrend(m5Highs, m5Lows, m5Closes, 7, 2.5);
+          if (!st) continue;
+
+          const spot = bar.close;
+          const direction = st.trend === 'UP' ? 'BUY_CALL' : 'BUY_PUT';
+          const stopLossIndex = st.trend === 'UP' ? st.lowerBand : st.upperBand;
+          const expiry = mockOptionsChain.currentExpiry;
+          const isExpiryDay = expiry && (new Date(expiry) - bar.date) / 864e5 < 1;
+          const strikeParams = isExpiryDay ? { mode: 'ITM', otmOffset: 1 }
+            : (this.capital >= 35000 ? { mode: 'ATM', otmOffset: 0 } : { mode: 'OTM', otmOffset: 1 });
+          const selectedStrike = mockOptionsChain.selectStrike(direction === 'BUY_CALL' ? 'CE' : 'PE', {
+            mode: strikeParams.mode, otmOffset: strikeParams.otmOffset
+          });
+          if (!selectedStrike) continue;
+
+          const lotSize = mockOptionsChain.currentLotSize || 25;
+          const maxLots = Math.floor(this.capital / (selectedStrike.price * lotSize));
+          const lots = Math.max(1, Math.min(5, maxLots));
+          const slIdxPts = Math.abs(spot - stopLossIndex);
+          const absDelta = Math.abs(selectedStrike.delta);
+          let premiumSL = +(selectedStrike.price - slIdxPts * absDelta).toFixed(2);
+          if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+          const targetPct = strategy.cfg?.exitRules?.targetProfitPct || 50;
+          const premiumTarget = +(selectedStrike.price * (1 + targetPct / 100)).toFixed(2);
+
+          openTrade = {
+            action: 'BUY', optionType: direction === 'BUY_CALL' ? 'CE' : 'PE',
+            symbol: selectedStrike.symbol, strike: selectedStrike.strike,
+            premium: selectedStrike.price, entryPrice: selectedStrike.price,
+            orderType: 'MARKET', lotSize, lots, quantity: lots * lotSize,
+            stopLoss: premiumSL, stopLossIndex, target: premiumTarget,
+            expiry, highWaterMark: selectedStrike.price,
+            timestamp: barDateFull, setup: 'SUPERTREND_ONLY', direction,
+            _entryIdx: i, entryDate: barDate,
+            _entryTrend: st.trend, _entryView: view, _entryStructure: structure
+          };
+          dailyTrades++;
           continue;
         }
+
+        // Standard path: regime gate active
+        if (closed5m.length < REGIME_WARMUP_BARS) { engineRejections.warmup++; continue; }
+
         const regimeView = regimeDetector.detect(closed5m, currentVix, 1.0);
-        
-        // DIRECTIONAL regimes: TRENDING + BREAKOUT (not RANGEBOUND)
         const directionalRegimes = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
-        if (!directionalRegimes.has(regimeView.regime)) {
-          engineRejections.regimeChop++;
-          continue;
-        }
-        
-        // Determine direction from regime only (simple, safe)
-        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL'
-          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
-            : null;
+        if (!directionalRegimes.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
 
-        // Use incremental view instead of slicing
-        const view = {
-          m1: m1Buffer,
-          m5: agg5m.getHistory(),
-          m15: agg15m.getHistory()
-        };
-
-        // Pre-calculate structure ONCE per bar to avoid redundant 15m/5m resampling
-        // across 1000+ parameter grid iterations.
-        const structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
-
-        // Also derive direction from structure for BREAKOUT
-        const structureDirection = structure?.htf?.bias === 'BULL' ? 'BUY_CALL'
-          : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null;
+        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT' : null;
+        const structureDirection = structure?.htf?.bias === 'BULL' ? 'BUY_CALL' : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null;
         const tradeDirection = regimeDirection || structureDirection;
 
-        // Relaxed LTF trigger: allow setups when HTF bias exists even if no clear LTF trigger
         const hasDirection = structure?.htf?.bias && structure.htf.bias !== 'NONE';
-        if (!structure || (!structure.ltf?.trigger && !hasDirection)) {
-          continue;
-        }
+        if (!structure || (!structure.ltf?.trigger && !hasDirection)) continue;
 
-        // Pre-calculate confluence zones once per bar
-        // Note: ConfluenceDetector removed in Phase 0 — confluenceMode is now a no-op
-        let zones = null;
-        if (p.confluenceMode) {
-          // ConfluenceDetector removed. Pass null zones — evaluateIncremental handles missing zones gracefully.
-          zones = null;
-        }
-
-// Note: Strategy evaluates the setup. We pass the pre-computed states to save time.
-        const rec = await strategy.evaluateIncremental({
-          view,
-          vwap: vwapState,
-          smc: smcState,
-          vix: currentVix,
-          fii: mockMarketData.data.fiiBias,
-          avwap: avwap.snapshot(),
-          futBar: futBar,
-          confluenceMode: p.confluenceMode,
-          structure,
-          zones
-        });
+        const rec = await strategy.evaluateIncremental({ view, vwap: vwapState, smc: smcState, vix: currentVix, fii: mockMarketData.data.fiiBias, avwap: avwap.snapshot(), futBar, confluenceMode: p.confluenceMode, structure, zones: null });
 
         if (rec) {
-          // Allow when: rec has direction OR no regime restriction (BREAKOUT/unknown)
           const hasRecDirection = rec.direction && rec.direction !== 'NEUTRAL';
-          const hasRegimeDirection = tradeDirection != null;
-          
-          // Reject only if both exist and conflict
-          const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== tradeDirection;
-          if (shouldReject) {
-            engineRejections.regimeConflict++;
-          } else if (rec.orderType === 'LIMIT') {
-            pendingOrder = { 
-              ...rec, 
-              _signalIdx: i, 
-              entryDate: barDate,
-              _entryView: view,
-              _entryStructure: structure
-            };
-          } else if (hasRecDirection || !hasRegimeDirection) {
-            // Allow: rec provides direction OR no regime gate (BREAKOUT)
-            openTrade = { 
-              ...rec, 
-              _entryIdx: i, 
-              entryDate: barDate,
-              _entryView: view,
-              _entryStructure: structure
-            };
-            dailyTrades++;
-          }
+          const hasRegimeDirection = regimeDirection != null;
+          const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== regimeDirection;
+          if (shouldReject) { engineRejections.regimeConflict++; }
+          else if (rec.orderType === 'LIMIT') { pendingOrder = { ...rec, _signalIdx: i, entryDate: barDate, _entryView: view, _entryStructure: structure }; }
+          else if (hasRecDirection || !hasRegimeDirection) { openTrade = { ...rec, _entryIdx: i, entryDate: barDate, _entryView: view, _entryStructure: structure }; dailyTrades++; }
         }
       }
     }
@@ -484,6 +476,31 @@ export class BacktestEngineV5 {
         lockAtPct: defaultConfigV5.profitLock?.lockAtPct ?? 10,
         trailPct: defaultConfigV5.profitLock?.trailPct ?? 5,
       });
+    }
+
+    // Phase 9.1 — Partial exit: when peak profit ≥ threshold and lots ≥ 2,
+    // close ceil(qty/2) lots now at current price and tighten trail on remaining.
+    let partialFired = false;
+    if (defaultConfigV5.partialExit?.enabled !== false) {
+      const partialResult = applyPartialExit(t, currentPrice, {
+        profitThresholdPct: defaultConfigV5.partialExit?.profitThresholdPct ?? 15,
+        partialFraction: defaultConfigV5.partialExit?.partialFraction ?? 0.5,
+        tightenTrailToPct: defaultConfigV5.partialExit?.tightenTrailToPct ?? 5,
+      });
+      if (partialResult?.activated) {
+        const { primary, secondary } = partitionTrade(t, partialResult.partialLots, currentPrice, 'partial-exit');
+        const closed = this._closeTrade(t, currentPrice, bar.date, 'partial-exit', idx - t._entryIdx);
+        closed.lots = partialResult.partialLots;
+        closed.quantity = partialResult.partialLots * (t.lotSize || 1);
+        closed.pnl = +((currentPrice - t.entryPrice) * closed.quantity).toFixed(2);
+        closed.pnlPct = +((((currentPrice - t.entryPrice) / t.entryPrice) * 100)).toFixed(2);
+        trades.push(closed);
+        Object.assign(t, primary);
+        t._partialExitCompleted = true;
+        t._partialExitLots = partialResult.partialLots;
+        partialFired = true;
+        t.highWaterMark = currentPrice;
+      }
     }
 
     let exit = evaluateExit(t, { worst: currentPrice, best: currentPrice, spotWorst: spot, spotBest: spot, ageMinutes: idx - t._entryIdx, currentTime: bar.date });
@@ -678,9 +695,9 @@ export class BacktestEngineV5 {
     };
   }
 
-  static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
-    const agg5m = new TimeframeAggregator(5);
-    const agg15m = new TimeframeAggregator(15);
+static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
+    const agg5m = new TimeframeAggregator(5, 225);
+    const agg15m = new TimeframeAggregator(15, 225);
     const vwap = new VWAPEngine();
     const smc = new SMCEngineIncremental({ swingLength: 1, fvgMinSize: 5 });
     const volumeProfile = new VolumeProfile(0.5);
@@ -692,19 +709,26 @@ export class BacktestEngineV5 {
     let curDayDate = null;
     let curDayHigh = -Infinity, curDayLow = Infinity;
     let prevDayHigh = null, prevDayLow = null;
+    let lastStTrend = null;
 
     for (let i = 0; i < minuteData.length; i++) {
       const bar = minuteData[i];
       const barDate = bar.date.toISOString().split('T')[0];
       const barDateFull = bar.date.toISOString();
-      
+
+      let currentVix = 15;
+      if (vixHistory instanceof Map) {
+        currentVix = vixHistory.get(barDateFull) || vixHistory.get(barDate) || 15;
+      } else {
+        currentVix = vixHistory[barDateFull] || vixHistory[barDate] || 15;
+      }
+
       const c5m = agg5m.update(bar);
       const c15m = agg15m.update(bar);
       const vwapState = vwap.update(bar);
       const smcState = smc.addCandle(bar);
-      
-      const dayCtx = this._getDailyContext ? this._getDailyContext(barDateFull, dailyData) : null;
 
+      const dayCtx = this._getDailyContext ? this._getDailyContext(barDateFull, dailyData) : null;
 
       const view = {
         m1: minuteData.slice(Math.max(0, i - 60), i + 1),
@@ -718,15 +742,21 @@ export class BacktestEngineV5 {
         }
       };
       const structure = structureDetector.analyzeMultiTF(view);
-      
-      let currentVix = 15;
-      if (vixHistory instanceof Map) {
-        currentVix = vixHistory.get(barDateFull) || vixHistory.get(barDate) || 15;
-      } else {
-        currentVix = vixHistory[barDateFull] || vixHistory[barDate] || 15;
+
+      const m5History = agg5m.getHistory();
+      let stTrend = null, stLowerBand = null, stUpperBand = null;
+      if (m5History.length >= 75) {
+        const recent = m5History.slice(-75);
+        const st = TechnicalIndicators.Supertrend(
+          recent.map(c => c.high), recent.map(c => c.low), recent.map(c => c.close), 7, 2.5
+        );
+        if (st) {
+          stTrend = st.trend;
+          stLowerBand = st.lowerBand;
+          stUpperBand = st.upperBand;
+        }
       }
 
-      
       const state = {
         bar,
         vwapState,
@@ -737,12 +767,17 @@ export class BacktestEngineV5 {
         vix: currentVix,
         fii: fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 },
         macro: dayCtx,
-        idx: i  // Include index for precomputed runs
+        idx: i,
+        stTrend,
+        stLowerBand,
+        stUpperBand,
+        stFlipped: lastStTrend !== null && stTrend !== null && stTrend !== lastStTrend
       };
       states.push(state);
+
+      if (stTrend) lastStTrend = stTrend;
     }
-    
-    // Attach trigger map for high-speed simulation
+
     const triggerIndices = [];
     for (let k = 0; k < states.length; k++) {
       if (states[k].structure?.ltf?.trigger) triggerIndices.push(k);
@@ -779,16 +814,18 @@ export class BacktestEngineV5 {
 
     const triggerIndices = p.preComputedStates.triggerIndices || [];
     let nextTriggerPtr = 0;
+    let lastSimpleSignal = null;
+    const bypassMode = p.bypassRegimeGate;
 
     for (let i = 0; i < preComputedStates.length; i++) {
       const state = preComputedStates[i];
 
       // TRIGGER-HOPPING: Skip idle bars if no trade is open
-      if (!openTrade && i < (triggerIndices[nextTriggerPtr] || 999999)) {
+      if (!bypassMode && !openTrade && i < (triggerIndices[nextTriggerPtr] || 999999)) {
         i = (triggerIndices[nextTriggerPtr] || preComputedStates.length) - 1;
         continue;
       }
-      if (i === triggerIndices[nextTriggerPtr]) nextTriggerPtr++;
+      if (!bypassMode && i === triggerIndices[nextTriggerPtr]) nextTriggerPtr++;
 
       const { bar, vwapState, smcState, avwapSnapshot, view, structure, zones, vix, fii, futBar, idx } = state;
       const barDate = bar.date.toISOString().split('T')[0];
@@ -802,8 +839,8 @@ export class BacktestEngineV5 {
       mockMarketData.data.currentExpiry = expiry;
       mockOptionsChain.currentExpiry = expiry;
 
-      const tMin = bar.date.getHours() * 60 + bar.date.getMinutes();
-      if (tMin < 9 * 60 + 30 || tMin >= 15 * 60 + 15) continue;
+      const tMin = bar.date.getUTCHours() * 60 + bar.date.getUTCMinutes();
+      if (tMin < 570 || tMin >= 915) continue;
 
       if (openTrade) {
         // For precomputed, we need to pass m5 history. Get from view if available
@@ -825,45 +862,69 @@ export class BacktestEngineV5 {
 
       if (lastDate !== barDate) { dailyTrades = 0; lastDate = barDate; }
 
-      if (dailyTrades < 1) {
-        if (view.m5.length < REGIME_WARMUP_BARS) { engineRejections.warmup++; continue; }
+if (dailyTrades < 1) {
+        if (p.bypassRegimeGate) {
+          if (!state.stFlipped) continue;
+
+          const spot = bar.close;
+          const direction = state.stTrend === 'UP' ? 'BUY_CALL' : 'BUY_PUT';
+          const stopLossIndex = state.stTrend === 'UP' ? state.stLowerBand : state.stUpperBand;
+
+          const expiry = mockOptionsChain.currentExpiry;
+          const isExpiryDay = expiry && (new Date(expiry) - bar.date) / 864e5 < 1;
+          const strikeParams = isExpiryDay ? { mode: 'ITM', otmOffset: 1 }
+            : (capital >= 35000 ? { mode: 'ATM', otmOffset: 0 } : { mode: 'OTM', otmOffset: 1 });
+          const selectedStrike = mockOptionsChain.selectStrike(direction === 'BUY_CALL' ? 'CE' : 'PE', {
+            mode: strikeParams.mode, otmOffset: strikeParams.otmOffset
+          });
+          if (!selectedStrike) { engineRejections.dte++; continue; }
+
+          const lotSize = mockOptionsChain.currentLotSize || 25;
+          const maxLots = Math.floor(capital / (selectedStrike.price * lotSize));
+          if (maxLots <= 0) { engineRejections.dte++; continue; }
+          const lots = Math.max(1, Math.min(5, maxLots));
+          const slIdxPts = Math.abs(spot - stopLossIndex);
+          const absDelta = Math.abs(selectedStrike.delta);
+          let premiumSL = +(selectedStrike.price - slIdxPts * absDelta).toFixed(2);
+          if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+          openTrade = {
+            action: 'BUY', optionType: direction === 'BUY_CALL' ? 'CE' : 'PE',
+            symbol: selectedStrike.symbol, strike: selectedStrike.strike,
+            premium: selectedStrike.price, entryPrice: selectedStrike.price,
+            orderType: 'MARKET', lotSize, lots, quantity: lots * lotSize,
+            stopLoss: premiumSL, stopLossIndex, target: 0,
+            expiry, highWaterMark: selectedStrike.price,
+            timestamp: bar.date.toISOString(), setup: 'SUPERTREND_ONLY', direction,
+            _entryIdx: idx, entryDate: barDate, _entryTrend: state.stTrend
+          };
+          dailyTrades++;
+          continue;
+        }
+
+        // Standard path: regime gate active
+        if (openTrade) continue;
         const regimeView = regimeDetector.detect(view.m5, vix, 1.0);
-        
-        // DIRECTIONAL regimes: TRENDING + BREAKOUT (both have clear direction)
         const directionalRegimes = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
         if (!directionalRegimes.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
-        
-        // For BREAKOUT, determine direction from structure HTF bias
-        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' 
-          : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT'
-            : (structure?.htf?.bias === 'BULL' ? 'BUY_CALL' 
-              : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null);
-
-        // Relaxed LTF trigger: allow setups when HTF bias exists even if no clear LTF trigger
+        const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT' : null;
+        const structureDirection = structure?.htf?.bias === 'BULL' ? 'BUY_CALL' : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null;
+        const tradeDirection = regimeDirection || structureDirection;
         const hasDirection = structure?.htf?.bias && structure.htf.bias !== 'NONE';
         if (!structure || (!structure.ltf?.trigger && !hasDirection)) continue;
-
         const rec = strategy.evaluateIncrementalSync({
           view, vwap: vwapState, smc: smcState, vix, fii, avwap: avwapSnapshot, futBar, confluenceMode: p.confluenceMode, structure, zones
         });
-
         if (rec) {
-          // Allow: rec provides direction OR no regime gate
           const hasRecDirection = rec.direction && rec.direction !== 'NEUTRAL';
           const hasRegimeDirection = regimeDirection != null;
           const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== regimeDirection;
-          
-          if (shouldReject) {
-            engineRejections.regimeConflict++;
-          } else if (rec.orderType === 'LIMIT') {
-            pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate };
-          } else if (hasRecDirection || !hasRegimeDirection) {
-            openTrade = { ...rec, _entryIdx: idx, entryDate: barDate };
-            dailyTrades++;
-          }
+          if (shouldReject) { engineRejections.regimeConflict++; }
+          else if (rec.orderType === 'LIMIT') { pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure }; }
+          else if (hasRecDirection || !hasRegimeDirection) { openTrade = { ...rec, _entryIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure }; dailyTrades++; }
         }
       }
-    }
+      }
 
     return {
       trades,

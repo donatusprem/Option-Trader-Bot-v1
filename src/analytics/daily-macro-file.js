@@ -71,7 +71,18 @@ export class DailyMacroFile {
     if (!date) return null;
     const data = this._ensureLoaded();
     if (!data) return null;
+    this._lastDate = date;
     return data[date] ?? null;
+  }
+
+  /** Return the previous day's record (for trend computation). */
+  _prevRecord(date) {
+    if (!date || !this._lastDate) return null;
+    const data = this._ensureLoaded();
+    if (!data) return null;
+    const keys = Object.keys(data).sort();
+    const idx = keys.indexOf(date);
+    return idx > 0 ? data[keys[idx - 1]] : null;
   }
 
   /** Test hook: clear the module-level cache so tests can re-load with fresh files. */

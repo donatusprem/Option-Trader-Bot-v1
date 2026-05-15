@@ -226,4 +226,88 @@ export function applyProfitLockShield(trade, ltp, opts = {}) {
   return { activated: true, floor, trailFromHWM: trailPct };
 }
 
-export default { evaluateExit, applyBreakevenShield, applyProfitLockShield, recalcLevelsFromFill };
+export function applyPartialExit(trade, ltp, opts = {}) {
+  if (!trade || !trade.entryPrice || !Number.isFinite(ltp)) return null;
+  if (trade._partialExitFired) return null;
+
+  const thresholdPct = opts.profitThresholdPct ?? 15;
+  const fraction = opts.partialFraction ?? 0.5;
+  const tightenTrailPct = opts.tightenTrailToPct ?? 5;
+
+  const peak = Math.max(trade.highWaterMark || 0, ltp);
+  const peakProfitPct = ((peak - trade.entryPrice) / trade.entryPrice) * 100;
+  if (peakProfitPct < thresholdPct) return null;
+
+  const lots = trade.lots ?? 1;
+  if (lots < 2) return null;
+
+  const partialQty = Math.ceil(lots * fraction);
+  if (partialQty < 1) return null;
+
+  trade._partialExitFired = true;
+  trade._partialExitLots = partialQty;
+  trade._partialExitThresholdPct = thresholdPct;
+  trade._partialExitPartialFraction = fraction;
+  trade._partialExitLtp = ltp;
+
+  trade.trailingActivationPct = Math.min(
+    trade.trailingActivationPct ?? 20,
+    tightenTrailPct + (trade.profitLockShieldActive ? 0 : thresholdPct * 0.5)
+  );
+  trade.trailingStop = Math.min(trade.trailingStop ?? 10, tightenTrailPct);
+
+  return {
+    activated: true,
+    partialLots: partialQty,
+    remainingLots: lots - partialQty,
+    partialPremium: +(ltp * partialQty * (trade.lotSize || 1)).toFixed(2),
+    trailActivationPct: trade.trailingActivationPct,
+    trailStopPct: trade.trailingStop,
+  };
+}
+
+/**
+ * Partition a trade into two sub-trades for partial exit.
+ * Returns { primary: tradeWithReducedQty, secondary: closedTrade }.
+ * Call this when the partial exit condition fires — it splits the position
+ * into a reduced primary that keeps trailing and a secondary that books profit.
+ *
+ * @param {object} trade
+ * @param {number} partialLots — number of lots to close in partial exit
+ * @param {number} exitPrice — premium at which partial exit fires
+ * @param {string} reason
+ * @returns {{ primary: object, secondary: object }}
+ */
+export function partitionTrade(trade, partialLots, exitPrice, reason) {
+  const remainingLots = (trade.lots ?? 1) - partialLots;
+  const lotSize = trade.lotSize || 1;
+  const partialQty = partialLots * lotSize;
+  const remainingQty = remainingLots * lotSize;
+
+  const primary = { ...trade };
+  primary.lots = remainingLots;
+  primary.quantity = remainingQty;
+  primary.totalCost = +(exitPrice * remainingQty).toFixed(2);
+  primary._partialExitCompleted = true;
+
+  const secondary = {
+    ...trade,
+    id: trade.id ? `${trade.id}-PE` : undefined,
+    lots: partialLots,
+    quantity: partialQty,
+    totalCost: +(exitPrice * partialQty).toFixed(2),
+    status: 'CLOSED',
+    exit: {
+      exitPrice,
+      pnl: +((exitPrice - trade.entryPrice) * partialQty).toFixed(2),
+      pnlPct: +((((exitPrice - trade.entryPrice) / trade.entryPrice) * 100)).toFixed(2),
+      reason,
+      ts: Date.now(),
+      partial: true,
+    },
+  };
+
+  return { primary, secondary };
+}
+
+export default { evaluateExit, applyBreakevenShield, applyProfitLockShield, applyPartialExit, partitionTrade, recalcLevelsFromFill };

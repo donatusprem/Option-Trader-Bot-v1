@@ -51,6 +51,17 @@
     "lockAtPct": 10,
     "trailPct": 5
   },
+  "partialExit": {
+    "enabled": true,
+    "profitThresholdPct": 15,
+    "partialFraction": 0.5,
+    "tightenTrailToPct": 5
+  },
+  "volumeProfile": {
+    "rejectExtremeZone": true,
+    "valBufferPct": 0.5,
+    "vahBufferPct": 0.5
+  },
   "dashboard": {
     "httpPort": 3000,
     "wsPort": 3001

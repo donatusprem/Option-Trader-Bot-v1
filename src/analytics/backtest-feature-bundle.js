@@ -98,22 +98,34 @@ export class BacktestFeatureBundle {
       fiiScore = (fii.ratio - 0.5) * 2;
     }
 
-    // USD/INR — daily file lookup; expects { intradayTrend: 'INR_STRONG'|'INR_WEAK'|'FLAT' }
+    // USD/INR — daily history file lookup; format: { "YYYY-MM-DD": { close, prevClose } }
+    // Score from delta: +0.5 if up ≥0.15%, -0.5 if down ≥0.15%, else 0
+    // Back-compat: also supports legacy { intradayTrend: 'INR_STRONG'|'INR_WEAK'|'FLAT' }
     let usdScore = 0;
     let usdRecord = null;
-    if (this.usdInrFile) {
+    if (this.usdInrFile && barDate) {
       usdRecord = this.usdInrFile.lookup(barDate);
       if (usdRecord?.intradayTrend === 'INR_STRONG') usdScore = 0.5;
       else if (usdRecord?.intradayTrend === 'INR_WEAK') usdScore = -0.5;
+      else if (usdRecord?.close && usdRecord?.prevClose) {
+        const changePct = (usdRecord.close - usdRecord.prevClose) / usdRecord.prevClose;
+        if (changePct >= 0.0015) usdScore = 0.5;
+        else if (changePct <= -0.0015) usdScore = -0.5;
+      }
     }
 
-    // Constituent breadth — daily file lookup; expects { breadthScore: -1..+1 }
+    // Constituent breadth — daily history file
+    // Format: { "YYYY-MM-DD": { close, prevClose } } — score from % change
+    // Back-compat: also supports legacy { breadthScore: -1..+1 }
     let breadthScore = 0;
     let breadthRecord = null;
-    if (this.breadthFile) {
+    if (this.breadthFile && barDate) {
       breadthRecord = this.breadthFile.lookup(barDate);
       if (breadthRecord && Number.isFinite(breadthRecord.breadthScore)) {
         breadthScore = breadthRecord.breadthScore;
+      } else if (breadthRecord?.close && breadthRecord?.prevClose) {
+        const pctChange = (breadthRecord.close - breadthRecord.prevClose) / breadthRecord.prevClose;
+        breadthScore = Math.max(-1, Math.min(1, pctChange * 20));
       }
     }
 
@@ -132,7 +144,7 @@ export class BacktestFeatureBundle {
         ts: null,
       },
       giftNifty: gift ? { last: dayOpen, prevClose: prevDayClose, change: gift.gap, basis: null, bias: gift.bias, ts: null, source: 'synthetic-gap' } : null,
-      usdInr: usdRecord,
+      usdInr: usdRecord ? { ...usdRecord, date: barDate } : null,
       breadth: breadthRecord,
       oilGold: oilGoldRecord,
     };

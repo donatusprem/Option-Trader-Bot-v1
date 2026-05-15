@@ -7,7 +7,7 @@
 
 import { createLogger } from '../utils/logger.js';
 import { nowIST } from '../utils/date-utils.js';
-import { evaluateExit, applyBreakevenShield, applyProfitLockShield, recalcLevelsFromFill } from './exit-rules.js';
+import { evaluateExit, applyBreakevenShield, applyProfitLockShield, applyPartialExit, partitionTrade, recalcLevelsFromFill } from './exit-rules.js';
 import { ThetaTracker } from '../analytics/theta-tracker.js';
 import QLearningAgent from '../analytics/q-learning-agent.js';
 import { VWAPEngine } from '../indicators/vwap.js';
@@ -168,6 +168,39 @@ export class TradeLifecycleManager {
           profitLockShieldActive: true,
         });
         log.info(`🔒 PROFIT LOCK: floor ₹${lock.floor}, trail ${lock.trailFromHWM}% for ${trade.symbol}`);
+      }
+    }
+
+    // Phase 9.1 — Partial Exit: when profit ≥ threshold, exit ceil(qty/2) lots now
+    // and keep remaining with a tightened trailing stop.
+    if (config.partialExit?.enabled !== false) {
+      const partialResult = applyPartialExit(trade, ltp, {
+        profitThresholdPct: config.partialExit?.profitThresholdPct ?? 15,
+        partialFraction: config.partialExit?.partialFraction ?? 0.5,
+        tightenTrailToPct: config.partialExit?.tightenTrailToPct ?? 5,
+      });
+      if (partialResult?.activated) {
+        log.info(`📦 PARTIAL EXIT: closing ${partialResult.partialLots} lots @ ₹${ltp.toFixed(2)} for ${trade.symbol}, keeping ${partialResult.remainingLots} lots`);
+        const { primary, secondary } = partitionTrade(trade, partialResult.partialLots, ltp, 'partial-exit');
+
+        this.tradeLogger.updateTrade(trade.id, {
+          lots: primary.lots,
+          quantity: primary.quantity,
+          totalCost: primary.totalCost,
+          trailingActivationPct: primary.trailingActivationPct,
+          trailingStop: primary.trailingStop,
+          _partialExitCompleted: true,
+        });
+
+        this.broadcast('trade-closed', secondary);
+        this.riskManager.closePosition(trade.symbol, secondary.exit.pnl);
+        if (this.tradeAnalyzer) {
+          this.tradeAnalyzer.recordTrade({
+            ...secondary,
+            pnl: secondary.exit.pnl,
+            exitReason: secondary.exit.reason,
+          });
+        }
       }
     }
 

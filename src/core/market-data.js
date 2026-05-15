@@ -29,6 +29,7 @@ export class MarketDataEngine extends EventEmitter {
       historicalCandles: [],
       candles1m: [],             // Real-time 1m precision
       currentMinuteCandle: null,  // Currently forming candle
+      currentFuturesCandle: null, // Currently forming futures 1m candle (for VP)
       lastUpdate: null
     };
     this._intervals = [];
@@ -92,9 +93,10 @@ export class MarketDataEngine extends EventEmitter {
           this.data.niftyFutures.volume = tick.volume_traded;
         }
         if (this.data.currentMinuteCandle) {
-          // Use futures volume as proxy for index volume
           this.data.currentMinuteCandle.volume = tick.volume_traded || this.data.currentMinuteCandle.volume;
         }
+        // Phase 9.1: Build real-time futures 1m candle for Volume Profile
+        this._updateFuturesCandle(tick.last_price, tick.volume_traded, tick.timestamp);
       } else {
         // Option tick or unknown
         this.data.optionsQuotes.set(tick.instrument_token, {
@@ -108,6 +110,27 @@ export class MarketDataEngine extends EventEmitter {
       }
     }
   }
+  _updateFuturesCandle(price, volume, timestamp) {
+    const minute = new Date(timestamp || Date.now()).setSeconds(0, 0);
+    if (!this.data.currentFuturesCandle || this.data.currentFuturesCandle.date.getTime() !== minute) {
+      if (this.data.currentFuturesCandle) {
+        this.data.candlesFutures1m = this.data.candlesFutures1m || [];
+        this.data.candlesFutures1m.push(this.data.currentFuturesCandle);
+        if (this.data.candlesFutures1m.length > 500) this.data.candlesFutures1m.shift();
+      }
+      this.data.currentFuturesCandle = {
+        date: new Date(minute),
+        open: price, high: price, low: price, close: price, volume: volume || 0
+      };
+    } else {
+      const c = this.data.currentFuturesCandle;
+      c.high = Math.max(c.high, price);
+      c.low = Math.min(c.low, price);
+      c.close = price;
+      c.volume = (c.volume || 0) + (volume || 0);
+    }
+  }
+
   /**
    * Aggregate ticks into 1-minute OHLCV candles
    */

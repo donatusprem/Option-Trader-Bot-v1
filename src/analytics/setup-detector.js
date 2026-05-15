@@ -186,6 +186,22 @@ export class SetupDetector {
       return this._reject(`MACRO/MEMORY CONFLICT: score ${baseConfluence} - penalty ${macroPenalty} + bonus ${memoryBonus} + composite ${compositeBonus} = ${finalScore} < 1.5`);
     }
 
+    // ─── VP Hard-Reject Gate: EXTREME zone = institutional adverse selection ───
+    // If spot is above VAH+buffer or below VAL-buffer, the move may already be
+    // exhausted — the "dumb money" filled at the extreme and smart money is
+    // already distributing. Reject these entries; wait for reversion inside the VA.
+    if (vpVah && vpVal && spotForVp) {
+      const buffer = (vpVah - vpVal) * (strategyParams?.vpBufferPct ?? 0.005);
+      const upperEdge = vpVah + buffer;
+      const lowerEdge = vpVal - buffer;
+      if (spotForVp > upperEdge) {
+        return this._reject(`VP EXTREME ZONE: spot (${spotForVp.toFixed(0)}) above VAH+buffer (${upperEdge.toFixed(0)}), price may be exhausted`);
+      }
+      if (spotForVp < lowerEdge) {
+        return this._reject(`VP EXTREME ZONE: spot (${spotForVp.toFixed(0)}) below VAL-buffer (${lowerEdge.toFixed(0)}), price may be exhausted`);
+      }
+    }
+
     // ─── Gate 2: Bias must be confirmed ────────────
     if (htf.bias === 'NONE' || htf.bias === 'RANGE') return this._reject('HTF no-bias');
 
