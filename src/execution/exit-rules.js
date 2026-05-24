@@ -163,7 +163,11 @@ export function recalcLevelsFromFill(trade, actualFill) {
 export function applyBreakevenShield(trade, ltp) {
   if (trade.breakevenShieldActive || !trade.entryPrice || !ltp) return null;
   const profitPct = ((ltp - trade.entryPrice) / trade.entryPrice) * 100;
-  if (profitPct < 5) return null;
+  // Step 4 — activation is configurable per-trade. Default 5 (preserves Phase 6
+  // test contract); strategy trades carry ~12 so a winner gets room to breathe
+  // before the stop is yanked to breakeven and rule-0 stops it at ~entry.
+  const activation = trade.breakevenActivationPct ?? 5;
+  if (profitPct < activation) return null;
   const newSL = +(trade.entryPrice + 0.5).toFixed(2);
   if (trade.stopLoss != null && newSL <= trade.stopLoss) return null;
   trade.originalSL = trade.stopLoss;

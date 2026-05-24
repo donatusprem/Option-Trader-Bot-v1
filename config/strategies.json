@@ -1,8 +1,13 @@
 {
   "directional": {
     "enabled": true,
-    "simpleMode": true,
-    "description": "Gate-based NAD Sniper v3.0 — naked call/put buying with structural entry",
+    "simpleMode": false,
+    "trendContinuationMode": true,
+    "trendContinuation": {
+      "atrMult": 1.5,
+      "rrTarget": 2.0
+    },
+    "description": "Trend-Continuation Strategy — naked call/put buying with VWAP/PDH continuation edges",
     "entryRules": {
       "minSignalScore": 6,
       "requiredConfirmations": 2,
@@ -46,8 +51,9 @@
       "stopLossPct": 10,
       "maxPremiumLossPct": 20,
       "targetProfitPct": 40,
-      "trailingStopPct": 10,
-      "trailingActivationPct": 20,
+      "trailingStopPct": 6,
+      "trailingActivationPct": 12,
+      "breakevenActivationPct": 15,
       "timeDecayExitDTE": 1,
       "intradayCutoff": "15:20",
       "holdMinMinutes": 15,
@@ -91,6 +97,13 @@
         "period": 14,
         "threshold": 18
       }
+    },
+    "regimeSupertrend": {
+      "enabled": true,
+      "note": "Step 2 — dynamic ST by market condition. TREND uses indicators.supertrend (WFA-tuned base); others override. Classify: VIX>=20 VOLATILE, efficiencyRatio>=0.35 TREND, VIX<12 QUIET, else CHOP.",
+      "CHOP": { "period": 10, "multiplier": 3 },
+      "VOLATILE": { "period": 14, "multiplier": 3 },
+      "QUIET": { "period": 7, "multiplier": 2 }
     }
   },
   "verticalSpread": {

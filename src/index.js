@@ -9,7 +9,7 @@
 
 import 'dotenv/config';
 import { createLogger } from './utils/logger.js';
-import { isMarketOpen, nowIST, formatDateTime, getNextWeeklyExpiry } from './utils/date-utils.js';
+import { isMarketOpen, nowIST, formatDate, formatDateTime, getNextWeeklyExpiry } from './utils/date-utils.js';
 import KiteClient from './core/kite-client.js';
 import MarketDataEngine from './core/market-data.js';
 import TickerManager from './core/kite-ticker.js';
@@ -92,6 +92,7 @@ class TradingSystem {
     this.mode = process.env.TRADING_MODE || 'paper'; // 'paper' or 'live'
     this.evalCount = 0;
     this._chainBuilding = false; // Mutex to prevent concurrent chain builds
+    this._eodRanDate = null; // YYYY-MM-DD of last EOD run; gates _endOfDayAnalysis to once/day after close
   }
 
   async start() {
@@ -111,7 +112,19 @@ class TradingSystem {
 
     // Initialize strategy (DirectionalSniper only — VerticalSpread removed in Phase 0)
     log.info('Using Strategy: DIRECTIONAL_SNIPER');
-    this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData);
+    // Step 1: apply WFA/optimizer params over strategy defaults so optimized-params.json
+    // actually drives the live strategy (previously loaded below but never applied).
+    const _opParams = this.paramOptimizer.getOptimizedParams();
+    const _dirCfg = JSON.parse(JSON.stringify(strategyConfig.directional));
+    if (_opParams?.params) {
+      _dirCfg.indicators = _dirCfg.indicators || {};
+      for (const k of ['supertrend', 'smc', 'ema', 'vwap', 'rsi', 'atr', 'macd', 'bollinger']) {
+        if (_opParams.params[k] != null) _dirCfg.indicators[k] = _opParams.params[k];
+      }
+      const _st = _dirCfg.indicators.supertrend || {};
+      log.info(`Applied optimized params v${_opParams.version} → Supertrend(${_st.period},${_st.multiplier})`);
+    }
+    this.strategy = new DirectionalStrategy(this.optionsChain, this.marketData, _dirCfg);
 
     // Initialize Kite API heartbeat monitor
     this.kiteHeartbeat = new KiteHeartbeat(this.kite, {
@@ -297,8 +310,13 @@ class TradingSystem {
       const mins = now.getHours() * 60 + now.getMinutes();
 
       if (!isMarketOpen()) {
-        // End-of-day: run optimization if we haven't today
-        if (this.evalCount % 60 === 0) { // check once an hour
+        // EOD analysis: fires once per trading day, only after market close (>= 15:30 IST).
+        // Pre-market (before 09:15) is skipped — nothing to analyze yet.
+        // Idempotent across the evaluation loop via _eodRanDate (resets implicitly each new day).
+        const postClose = mins >= 15 * 60 + 30;
+        const today = formatDate(now); // YYYY-MM-DD IST
+        if (postClose && this._eodRanDate !== today) {
+          this._eodRanDate = today;
           this._endOfDayAnalysis();
         }
         return;
@@ -319,7 +337,7 @@ class TradingSystem {
       if (this.evalCount % 12 === 0) {
         try { this.constituents.computeBreadth(); } catch (_) {}
         // Broadcast macro bundle to dashboard every minute
-        try { this._broadcastDashboard('macro-update', this.featureBundle.getBundle()); } catch (_) {}
+        try { this._broadcastDashboard('macro-update', this.featureBundle.compute()); } catch (_) {}
       }
 
       // Phase 1: USD/INR every 5 min (60 cycles), Oil/Gold every 10 min (120 cycles)
@@ -766,7 +784,7 @@ class TradingSystem {
         trailActivate: '+25% · trail 8%',
         breakeven: '+5%',
       },
-      macro: this.featureBundle.getBundle(),
+      macro: this.featureBundle.compute(),
     };
   }
 

@@ -1,0 +1,13 @@
+{
+  "minADX": 28.2,
+  "maxADX": 20.5,
+  "emaSlopeUp": 0.001574,
+  "emaSlopeDown": -0.001574,
+  "adxTrend": 28.2,
+  "emaSlopeTrend": 0.001725,
+  "bbWidthRange": 4,
+  "atrRatioBreakout": 1.036,
+  "vixVolatile": 22,
+  "vixExtreme": 28,
+  "volumeRatioThreshold": 1.5
+}

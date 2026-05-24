@@ -1,0 +1,461 @@
+{
+  "schemaVersion": "1.0",
+  "generatedAt": "2026-05-18",
+  "project": {
+    "name": "NAD Sniper — Nifty Options Trading Bot",
+    "version": "v4.3 (working toward v5.0)",
+    "language": "JavaScript (Node.js ESM)",
+    "nodeMin": ">=20.0.0",
+    "license": "PRIVATE",
+    "entryPoints": {
+      "live": "src/index.js",
+      "dashboard-demo": "scripts/dashboard-demo.js",
+      "backtest-cli": "scripts/run-backtest.js",
+      "wfa": "scripts/run-wfa.js",
+      "wfa-ab": "scripts/wfa-ab.js",
+      "pretrain": "scripts/pretrain-q.js",
+      "retrain-pipeline": "scripts/run-pipeline.js"
+    },
+    "kpi": {
+      "srcFiles": 58,
+      "srcLines": 14937,
+      "testFiles": 29,
+      "testsPassing": "234/234"
+    }
+  },
+  "techStack": {
+    "runtime": "Node.js 20+, ESM, type:module",
+    "broker": "Zerodha Kite Connect (kiteconnect@^5.3, REST + WebSocket ticker)",
+    "http": "express@^4.18",
+    "ws": "ws@^8.16 (WebSocket server, dashboard)",
+    "scheduling": "node-cron@^3.0",
+    "ml": ["ml-cart@^2.1 (decision tree)", "mathjs@^12.2", "custom HMM + Q-learning"],
+    "ta": "technicalindicators@^3.1 + in-house indicators",
+    "auth": "puppeteer@^24 + totp-generator@^2 (Kite auto-login)",
+    "logging": "winston@^3.11",
+    "data": "axios@^1.15, dotenv@^16",
+    "secrets": "@modelcontextprotocol/sdk (MCP wiring), @pinecone-database/pinecone (vector mem — unused?)",
+    "frontend": "React 18 + Babel standalone (no bundler) — single dashboard/index.html"
+  },
+  "modules": {
+    "core": {
+      "path": "src/core/",
+      "purpose": "Broker + market plumbing — Kite REST, WebSocket ticker, instrument cache, options chain, in-memory market state",
+      "files": [
+        {"name": "kite-client.js", "role": "REST wrapper for Kite Connect", "exports": ["KiteClient"]},
+        {"name": "kite-ticker.js", "role": "WebSocket ticker manager", "exports": ["TickerManager"]},
+        {"name": "market-data.js", "role": "EventEmitter aggregating spot/VIX/chain", "exports": ["MarketDataEngine"]},
+        {"name": "options-chain.js", "role": "Strike selection, IV/delta lookup", "exports": ["OptionsChainBuilder"]},
+        {"name": "instrument-cache.js", "role": "Symbol↔token mapping cache", "exports": ["InstrumentCache"]}
+      ]
+    },
+    "auth": {
+      "path": "src/auth/",
+      "purpose": "Daily Kite session refresh via Puppeteer + TOTP",
+      "files": [{"name": "auto-login.js", "exports": ["KiteAuthenticator"]}]
+    },
+    "monitoring": {
+      "path": "src/monitoring/",
+      "purpose": "Ticker liveness watchdog",
+      "files": [{"name": "kite-heartbeat.js", "exports": ["KiteHeartbeat"]}]
+    },
+    "strategies": {
+      "path": "src/strategies/",
+      "purpose": "Trading strategies — MTF SMC pipeline, trend-rider variant",
+      "files": [
+        {"name": "directional.js", "role": "Primary: 15m HTF bias → 5m MTF zone → 1m LTF trigger. Composite/AVWAP/macro gates", "exports": ["DirectionalStrategy", "_fiiCompositeFromFii", "_riskStateMultipliers"]},
+        {"name": "trend-rider.js", "role": "Alternate ST-flip variant", "exports": ["TrendRiderStrategy"]}
+      ]
+    },
+    "indicators": {
+      "path": "src/indicators/",
+      "purpose": "Pure incremental indicators reused by strategy + backtest",
+      "files": [
+        {"name": "avwap.js", "role": "Anchored VWAP with rolling slope ring (Phase 4)", "exports": ["AVWAPEngine"]},
+        {"name": "smc.js", "role": "Smart Money Concepts (FVG, OB, swings)", "exports": ["SMCEngine"]},
+        {"name": "smc-incremental.js", "role": "Incremental SMC for backtest perf", "exports": ["SMCEngineIncremental"]},
+        {"name": "vwap.js", "role": "Session VWAP + SD bands", "exports": ["VWAPEngine"]}
+      ]
+    },
+    "analytics": {
+      "path": "src/analytics/",
+      "purpose": "Pre-market, regime, structure, probability, RL, macro composite, backtest engines",
+      "files": [
+        {"name": "backtest-v5.js", "role": "WFA-grade backtest engine (precompute state pipeline). 936 lines.", "exports": ["BacktestEngineV5"]},
+        {"name": "backtest.js", "role": "Legacy backtest engine used by dashboard /api/backtest", "exports": ["BacktestEngine"]},
+        {"name": "regime-detector-v2.js", "role": "HMM + rule-based regime classifier. ⚠ Suspect bottleneck.", "exports": ["RegimeDetectorV2"]},
+        {"name": "structure-detector.js", "role": "Multi-TF HTF/MTF/LTF structure", "exports": ["StructureDetector"]},
+        {"name": "setup-detector.js", "role": "Pulls structure + AVWAP slope/side + composite + zones into scored signal", "exports": ["SetupDetector"]},
+        {"name": "context-engine.js", "role": "Tape/spread/depth context", "exports": ["ContextEngine"]},
+        {"name": "pre-market.js", "role": "Daily pre-open seeding (FII, GIFT prevClose, S/R)", "exports": ["PreMarketEngine"]},
+        {"name": "probability-engine.js", "role": "Stage-2 probability calibration", "exports": ["ProbabilityEngine"]},
+        {"name": "proba-features.js", "role": "Feature builders + compositeBand helper", "exports": ["compositeBand"]},
+        {"name": "meta-filter.js", "role": "XGBoost-style stage-2 filter (ml-cart)", "exports": ["MetaFilter"]},
+        {"name": "q-learning-agent.js", "role": "Q-learning exit agent. 13-field state key. ⚠ DISABLED via config.system.useQLearning=false until pretrain.", "exports": ["QLearningAgent", "STATE_KEY_FIELDS"]},
+        {"name": "trade-analyzer.js", "role": "Post-trade performance + Kelly suggestions", "exports": ["TradeAnalyzer"]},
+        {"name": "parameter-optimizer.js", "role": "Online adaptive parameter nudging", "exports": ["ParameterOptimizer"]},
+        {"name": "fii-scraper.js", "role": "FII/DII flow scraper (sentiment, ratio)", "exports": ["getSnapshot", "FiiScraper"]},
+        {"name": "synthetic-gift.js", "role": "Cash-gap → synthetic GIFT bias for WFA replay (Phase 7)", "exports": ["syntheticGiftFromGap", "BIAS_MAP"]},
+        {"name": "daily-macro-file.js", "role": "Lazy-load+cache daily macro JSON for WFA", "exports": ["DailyMacroFile"]},
+        {"name": "backtest-feature-bundle.js", "role": "Per-bar macro replay bundle (fii-only or rich)", "exports": ["BacktestFeatureBundle"]},
+        {"name": "theta-tracker.js", "role": "Passive option theta annotation per tick", "exports": ["update"]},
+        {"name": "volume-profile.js", "role": "POC/VAL/VAH + extreme-zone detection (Phase 9.1)", "exports": ["VolumeProfile"]},
+        {"name": "timeframe.js", "role": "5m/15m timeframe view aggregator helpers", "exports": ["buildTimeframeView"]},
+        {"name": "aggregator.js", "role": "Generic 1m→Nm bucket aggregator (TZ-aware openMinutes)", "exports": ["TimeframeAggregator"]},
+        {"name": "indicators.js", "role": "TA lib (ATR, ADX, Supertrend, BB, RSI, EMA, MACD)", "exports": ["TechnicalIndicators"]},
+        {"name": "bias-engine.js", "role": "Top-down bias mixing", "exports": ["BiasEngine"]},
+        {"name": "sequential-model.js", "role": "Sequence/streak features for RL state", "exports": ["SequentialModel"]},
+        {"name": "pattern-vectorizer.js", "role": "Pattern → feature-vector for ML", "exports": ["PatternVectorizer"]},
+        {"name": "wfa/aggregator.js", "role": "WFA per-window result aggregator", "exports": ["aggregate"]}
+      ]
+    },
+    "execution": {
+      "path": "src/execution/",
+      "purpose": "Trade lifecycle FSM, exit rules SSOT, paper monitor, trade logs",
+      "files": [
+        {"name": "lifecycle-manager.js", "role": "Order FSM: PENDING→OPEN→TRAIL→CLOSED. Calls exit-rules per tick.", "exports": ["TradeLifecycleManager", "TradeState"]},
+        {"name": "exit-rules.js", "role": "SSOT for 5 exit conditions + breakeven/profit-lock/partial-exit shields + recalcLevelsFromFill (slippage buffer Phase 6)", "exports": ["evaluateExit", "recalcLevelsFromFill", "applyBreakevenShield", "applyProfitLockShield", "applyPartialExit", "partitionTrade"]},
+        {"name": "paper-position-monitor.js", "role": "Paper-mode LTP polling + exit eval", "exports": ["PaperPositionMonitor"]},
+        {"name": "trade-logger.js", "role": "JSONL persistent trade journal", "exports": ["TradeLogger"]},
+        {"name": "data-collector.js", "role": "Per-bar context snapshot for offline ML", "exports": ["DataCollector"]}
+      ]
+    },
+    "risk": {
+      "path": "src/risk/",
+      "purpose": "Circuit breakers, daily/weekly/monthly resets, position cap, VIX halt",
+      "files": [{"name": "risk-manager.js", "exports": ["RiskManager"]}]
+    },
+    "dataSources": {
+      "path": "src/data-sources/",
+      "purpose": "Macro feed adapters (live + historical)",
+      "files": [
+        {"name": "http-client.js", "role": "Axios wrapper with retry/timeout"},
+        {"name": "gift-nifty.js", "role": "GIFT Nifty live + daily prev-close seed (Phase 5)"},
+        {"name": "fii-composite.js", "role": "FII + DII composite scorer (Phase 2)"},
+        {"name": "constituents.js", "role": "Nifty 50 constituent breadth"},
+        {"name": "usd-inr.js", "role": "USD/INR live tracker"},
+        {"name": "oil-gold.js", "role": "Oil + gold live tracker"},
+        {"name": "feature-bundle.js", "role": "Live macro composite (mirrors BacktestFeatureBundle)", "exports": ["MacroFeatureBundle"]}
+      ]
+    },
+    "services": {
+      "path": "src/services/",
+      "purpose": "Cross-cutting in-memory services",
+      "files": [{"name": "institutional-memory.js", "role": "Per-zone memory of bullish/bearish reactions"}]
+    },
+    "utils": {
+      "path": "src/utils/",
+      "files": [
+        {"name": "date-utils.js", "role": "IST helpers, expiry math, market-open check"},
+        {"name": "logger.js", "role": "Winston logger + ring-buffer for dashboard"},
+        {"name": "math.js", "role": "BSM + numeric helpers", "exports": ["bsmPrice"]}
+      ]
+    },
+    "dashboard": {
+      "path": "dashboard/ + src/dashboard-server.js",
+      "purpose": "Self-contained React 18 + Babel standalone UI; Express HTTP + WS bridge",
+      "files": [
+        {"name": "src/dashboard-server.js", "role": "Express on :3000 + WSS on :3001", "exports": ["startDashboard"]},
+        {"name": "dashboard/index.html", "role": "Single-file React app (NO app.js — deliberately deleted)"},
+        {"name": "dashboard/backtest.html", "role": "Standalone backtest UI"}
+      ],
+      "apiEndpoints": [
+        {"method": "GET", "path": "/api/state", "purpose": "Full system snapshot"},
+        {"method": "GET", "path": "/api/signal", "purpose": "Latest signal"},
+        {"method": "GET", "path": "/api/risk", "purpose": "Risk manager status"},
+        {"method": "GET", "path": "/api/trades", "purpose": "Trade log slice"},
+        {"method": "GET", "path": "/api/chain", "purpose": "Current options chain"},
+        {"method": "GET", "path": "/api/candles", "purpose": "Recent OHLC"},
+        {"method": "POST", "path": "/api/mode", "purpose": "paper|live toggle (must hit this, not just React state)"},
+        {"method": "POST", "path": "/api/trade/inject", "purpose": "Force-inject a synthetic trade"},
+        {"method": "POST", "path": "/api/trade/liquidate", "purpose": "Close a position"},
+        {"method": "POST", "path": "/api/trade/exit", "purpose": "Manual exit"},
+        {"method": "POST", "path": "/api/backtest", "purpose": "Trigger backtest"}
+      ],
+      "websocketEvents": [
+        "init", "price", "price-update", "vix", "signal", "regime", "chain", "risk-check",
+        "mode-change", "log", "candle-update", "candle-closed", "analysis",
+        "paper-trade", "trade-executed", "trade-entry",
+        "paper-position-update", "order-status-update",
+        "paper-trade-closed", "trade-liquidated", "trade-closed", "trade-exit",
+        "trade-rejected", "trade-avoided", "trade-error"
+      ]
+    },
+    "scripts": {
+      "path": "scripts/",
+      "purpose": "Operational CLIs — WFA, pretrain, backtest, data harvest, retrain pipeline",
+      "highlights": [
+        {"name": "run-pipeline.js", "role": "Phase 8 orchestrator: snapshot→WFA→guard→pretrain→optional flag-flip; auto-rollback on failure"},
+        {"name": "run-wfa.js", "role": "Walk-Forward Analysis driver, worker_threads parallel"},
+        {"name": "wfa-worker.js", "role": "Per-window WFA worker"},
+        {"name": "wfa-ab.js", "role": "Baseline vs rich-macro A/B comparison"},
+        {"name": "pretrain-q.js", "role": "Pre-train Q-table from historical backtest trades"},
+        {"name": "run-backtest.js", "role": "CLI single-run backtest"},
+        {"name": "dashboard-demo.js", "role": "Synthetic-event dashboard demo (offline, no Kite creds)"},
+        {"name": "fetch-usd-inr.js / fetch-oil-gold.js / fetch-nse-breadth.js", "role": "Macro daily-history fetchers"},
+        {"name": "lib/model-snapshot.js", "role": "Backup/restore optimized-params + q_table atomically"},
+        {"name": "lib/pipeline-cli.js", "role": "Pure CLI arg parser + env builder for pipeline"}
+      ]
+    },
+    "infra": {
+      "path": "infra/",
+      "files": [{"name": "nvidia-proxy/", "role": "NVIDIA NIM proxy for Claude Code (added 2026-05-15)"}]
+    }
+  },
+  "configuration": {
+    "files": [
+      {"path": "config/default.json", "purpose": "Instrument, market hours, sizing, profit-lock, slippage, useQLearning flag"},
+      {"path": "config/strategies.json", "purpose": "Per-strategy params: entry rules, ADX threshold, gates, strike selection, meta-filter"},
+      {"path": "config/risk.json", "purpose": "Circuit breakers, riskPerTrade (1%), position limits, VIX halt"}
+    ],
+    "envVars": [
+      "KITE_API_KEY", "KITE_API_SECRET", "KITE_ACCESS_TOKEN",
+      "DASHBOARD_PORT (default 3000)", "WS_PORT (default 3001)",
+      "WFA_LIMIT_COMBOS", "WFA_LIMIT_WINDOWS",
+      "WFA_MACRO (default '1', set '0' to disable)",
+      "WFA_MACRO_RICH (set '1' for Phase 7 rich macro)",
+      "WFA_MACRO_USD_PATH", "WFA_MACRO_BREADTH_PATH", "WFA_MACRO_OILGOLD_PATH"
+    ]
+  },
+  "persistence": {
+    "type": "filesystem JSON + JSONL",
+    "noDatabase": true,
+    "stores": [
+      {"path": "data/optimized-params.json", "purpose": "WFA-validated params loaded by live bot + pretrain", "freshness": "STALE — 2026-05-05, predates Phase 6/7/9"},
+      {"path": "data_bank/q_table.json", "purpose": "Q-Learning Q-values (13-field state keys)"},
+      {"path": "data_bank/q_table_worker_*.json", "purpose": "Per-worker shards from pretrain"},
+      {"path": "data_bank/nifty_5minute.json / nifty_1minute.json", "purpose": "Historical OHLC (2015→2026 continuous)"},
+      {"path": "data_bank/historical/", "purpose": "VIX, futures, fii_historical.json"},
+      {"path": "data_bank/macro/", "purpose": "USD/INR, oil/gold, breadth daily history (rich macro)"},
+      {"path": "data_bank/gift-prevclose.json", "purpose": "GIFT Nifty prev-close cache"},
+      {"path": "data/trades/*.jsonl", "purpose": "Per-day trade journal"},
+      {"path": "data/trade-memory.json", "purpose": "Institutional memory of zone reactions"},
+      {"path": "data/wfa-analysis.json / wfa-distribution.json / wfa-report.json", "purpose": "Latest WFA outputs"},
+      {"path": "data/.kite-token", "purpose": "Daily Kite access token (chmod 600 recommended)"}
+    ]
+  },
+  "externalServices": [
+    {"name": "Zerodha Kite Connect", "kind": "broker REST + WS", "criticality": "P0"},
+    {"name": "Kite WebSocket Ticker", "kind": "real-time prices", "criticality": "P0"},
+    {"name": "Money Control / NSE FII feeds", "kind": "scraped", "criticality": "P2"},
+    {"name": "GIFT Nifty (intl exchange feed)", "kind": "scraped/HTTP", "criticality": "P2"},
+    {"name": "Yahoo Finance (planned for macro fetchers)", "kind": "HTTP", "criticality": "P3"},
+    {"name": "NVIDIA NIM proxy", "kind": "LLM (dev tooling, not runtime)", "criticality": "P3"}
+  ],
+  "dataFlows": [
+    {
+      "id": "live-tick-flow",
+      "name": "Live tick → trade decision → execution",
+      "steps": [
+        "Kite WS ticker → TickerManager → MarketDataEngine (EventEmitter)",
+        "OptionsChainBuilder periodically rebuilds chain",
+        "Evaluation loop (10s) reads market state",
+        "MacroFeatureBundle.compute() merges FII+GIFT+USD+breadth into fii.compositeScore",
+        "DirectionalStrategy.evaluateIncremental() → StructureDetector → SetupDetector",
+        "SetupDetector enforces AVWAP slope+side, composite hard-reject, zone confluence",
+        "(Optional) ProbabilityEngine + MetaFilter (stage-2 filter)",
+        "RiskManager.validate() — caps, VIX halt, daily-loss proximity",
+        "TradeLifecycleManager opens PENDING → OPEN (fill) → manages exits",
+        "exit-rules.evaluateExit() per tick; breakeven + profit-lock shields layer on top",
+        "TradeLogger persists to data/trades/*.jsonl",
+        "dashboard broadcast every state change via WSS:3001"
+      ]
+    },
+    {
+      "id": "backtest-flow",
+      "name": "Historical backtest (WFA)",
+      "steps": [
+        "scripts/run-wfa.js loads nifty_5minute.json + 1minute (and macro JSONs if rich)",
+        "Splits into IS/OOS windows by walk-forward",
+        "worker_threads parallelize per chunk → wfa-worker.js",
+        "BacktestEngineV5.precomputeState() builds per-bar state cache (no regime computed here)",
+        "_runWithPrecomputed() iterates state[] using trigger-hopping",
+        "Standard path: regimeDetector.detect() per trigger bar (⚠ kills 100% of setups currently)",
+        "Bypass path: ST-flip-only entry (--bypass-regime flag)",
+        "Per-combo PF/PnL/WR rolled into IS+OOS metrics → WFOE",
+        "wfa/aggregator.js merges window results; writes data/wfa-*.json",
+        "Gate: WFOE ≥ 0.6 to overwrite data/optimized-params.json"
+      ]
+    },
+    {
+      "id": "retrain-flow",
+      "name": "Phase 8 retrain pipeline",
+      "steps": [
+        "scripts/run-pipeline.js parsePipelineArgs() → flags + env",
+        "Step 1: snapshot optimized-params + q_table (lib/model-snapshot.js)",
+        "Step 2: spawn run-wfa.js with env (rich/smoke flags)",
+        "Step 3: verify optimized-params.json was rewritten (WFOE gate)",
+        "Step 4: spawn pretrain-q.js — harvests trades from full backtest, builds Q-table",
+        "Step 5 (optional --auto-flip): patch config.system.useQLearning=true",
+        "Any failure → restoreSnapshot() — q_table never desyncs from params"
+      ]
+    },
+    {
+      "id": "regime-merge",
+      "name": "Regime classification (suspect bottleneck)",
+      "steps": [
+        "extractFeatures(): adx, atrRatio, emaSlope=(ema20-ema50)/ema50, bbWidth, rsi, vix",
+        "predictWithHMM() — 3-state markov: TRENDING_UP/DOWN/RANGE. ⚠ emaSlope threshold mismatched units",
+        "detectWithRules() — explicit ADX/slope/bbWidth bands",
+        "detect() merge: weighted combine, HMM dominates when its confidence ≥ rules",
+        "BacktestEngineV5 only allows {TRENDING_UP, TRENDING_DOWN, BREAKOUT} downstream → all else = regimeChop"
+      ]
+    }
+  ],
+  "architecturalDecisions": [
+    {
+      "id": "ADR-001",
+      "title": "ESM throughout, no bundler for dashboard",
+      "decision": "Pure ESM Node; dashboard is single-file React + Babel standalone over CDN",
+      "rationale": "Zero build step; one HTML file is the SSOT; faster iteration in Cowork sessions",
+      "consequence": "Dashboard limited to libs available on CDN; can't use TS or modern build optimizations"
+    },
+    {
+      "id": "ADR-002",
+      "title": "Filesystem persistence, no DB",
+      "decision": "JSON + JSONL files for state, params, Q-table, trades",
+      "rationale": "Single-process bot, easy diff/backup, snapshotting trivial",
+      "consequence": "Concurrency requires care (Phase 8 snapshot/restore exists for safety); no SQL query power"
+    },
+    {
+      "id": "ADR-003",
+      "title": "Single source of truth: exit-rules.js",
+      "decision": "All exit logic lives in 5 named conditions inside exit-rules.js; shields (breakeven, profit-lock, partial) wrap but never duplicate exits",
+      "rationale": "Prevents drift between live and backtest exit paths",
+      "consequence": "Q-Learning agent is passive — annotates state but only exit-rules can terminate trades"
+    },
+    {
+      "id": "ADR-004",
+      "title": "Two backtest engines on purpose",
+      "decision": "backtest.js (legacy, dashboard /api/backtest) vs backtest-v5.js (WFA-grade with precompute)",
+      "rationale": "v5 needs precompute pipeline + macro replay; legacy is lighter for UI",
+      "consequence": "Code duplication risk; per-bar logic must mirror both; tracked in CHANGELOG"
+    },
+    {
+      "id": "ADR-005",
+      "title": "Q-Learning DISABLED by default",
+      "decision": "config.system.useQLearning=false; STATE_KEY_FIELDS guard discards stale tables on load",
+      "rationale": "13-field state key change made earlier 10-field Q-table useless; re-enable only after WFA-validated pretrain",
+      "consequence": "Live exits are 100% rule-based today; Q-Learning is shadow architecture"
+    },
+    {
+      "id": "ADR-006",
+      "title": "Rich macro is opt-in",
+      "decision": "WFA_MACRO_RICH=1 env to enable Phase 7 synthetic-GIFT + USD/INR + breadth replay",
+      "rationale": "Preserves Phase 3.5 fii-only WFOE for comparability; A/B before adoption",
+      "consequence": "Two parallel macro paths to maintain; BacktestFeatureBundle ignores extra ctx in fii-only mode"
+    },
+    {
+      "id": "ADR-007",
+      "title": "Trigger-hopping in WFA",
+      "decision": "Precompute trigger indices; main loop skips idle bars to those indices when no open trade",
+      "rationale": "Order-of-magnitude WFA speedup",
+      "consequence": "Breaks if trigger detection bug — silent zero trades; debug requires --bypass-regime"
+    },
+    {
+      "id": "ADR-008",
+      "title": "UTC-stored candles, IST-keyed logic",
+      "decision": "Bar.date stored as UTC; aggregator/time-filter use getUTCHours+getUTCMinutes with openMinutes=225 (09:15 IST)",
+      "rationale": "Avoid local-tz drift on servers",
+      "consequence": "Subtle bugs when getHours() is used instead of getUTCHours (see 2026-05-12 PM2 changelog)"
+    }
+  ],
+  "issues": [
+    {
+      "id": "ISSUE-001",
+      "severity": "P0",
+      "title": "Regime gate unit-mismatch — HMM emaSlope threshold unreachable",
+      "location": "src/analytics/regime-detector-v2.js:204-205 (HMM)",
+      "detail": "HMM tests emaSlope>0.2 (treats it as 20%) but feature is a raw ratio with typical magnitude 0.001-0.01. HMM permanently classifies RANGE. Phase 8 WFA showed 7528/7528 setups rejected as regimeChop. Loosened temporarily on 2026-05-18 to 0.005 for plumbing verification.",
+      "impact": "Strategy can't trade in WFA — every downstream gate (AVWAP, composite, profit-lock) is dead code in backtest.",
+      "fixDirection": "Rescale HMM threshold from feature distribution; OR drop HMM weight in detect() merge; OR replace HMM with calibrated rule classifier."
+    },
+    {
+      "id": "ISSUE-002",
+      "severity": "P1",
+      "title": "optimized-params.json stale",
+      "location": "data/optimized-params.json",
+      "detail": "Last updated 2026-05-05; predates Phase 6 profit-lock, Phase 7 macro replay, Phase 9.1 VP+partial-exit. windowCount=1.",
+      "impact": "Live bot loads parameters tuned without current shields. Behavior in paper-trade meaningless until retune.",
+      "fixDirection": "Once ISSUE-001 fixed, run full WFA + pipeline:rich; gate WFOE≥0.6 before adoption."
+    },
+    {
+      "id": "ISSUE-003",
+      "severity": "P2",
+      "title": "OOS=0 in bypass-regime smoke",
+      "location": "scripts/run-wfa.js + backtest-v5.js",
+      "detail": "Both bypass windows: IS produced trades, OOS produced zero. Likely trigger-hopping artifact on short OOS or simpleMode ST-only edge cases.",
+      "impact": "Even if regime fixed, WFOE will read 0 if OOS path can't fire.",
+      "fixDirection": "Single-window debug run; dump triggers per IS vs OOS; verify state precompute spans OOS boundary."
+    },
+    {
+      "id": "ISSUE-004",
+      "severity": "P3",
+      "title": "Two-engine drift risk (backtest.js vs backtest-v5.js)",
+      "location": "src/analytics/backtest.js + backtest-v5.js",
+      "detail": "Dashboard /api/backtest uses legacy engine; WFA uses v5. Exit logic SSOT (exit-rules.js) helps but per-bar paths still diverge.",
+      "impact": "Dashboard results may not match live; debug confusion.",
+      "fixDirection": "Long-term: collapse to single engine, parameterize precompute on/off."
+    },
+    {
+      "id": "ISSUE-005",
+      "severity": "P3",
+      "title": "Unused/optional deps in package.json",
+      "location": "package.json dependencies",
+      "detail": "@pinecone-database/pinecone and @modelcontextprotocol/sdk listed but no top-level imports found in src/",
+      "impact": "Install bloat; security audit surface.",
+      "fixDirection": "Audit; either wire or drop."
+    },
+    {
+      "id": "ISSUE-006",
+      "severity": "P3",
+      "title": "Q-Learning architecture preserved but dormant",
+      "location": "src/analytics/q-learning-agent.js + src/execution/lifecycle-manager.js",
+      "detail": "Phase 4.5 gated all qAgent.act() calls behind config.system.useQLearning. STATE_KEY_FIELDS=13 guard discards stale tables. Q-table file persists but unused at runtime.",
+      "impact": "Latent path; risk of bit-rot if state shape evolves without test coverage.",
+      "fixDirection": "Either reach pretrain + flip on (path #4 RUNBOOK), or formally retire the agent."
+    },
+    {
+      "id": "ISSUE-007",
+      "severity": "P2",
+      "title": "Hardcoded thresholds spread across regime/setup detectors",
+      "location": "regime-detector-v2.js, setup-detector.js, directional.js",
+      "detail": "Many magic numbers (ADX 25/40, atrRatio 1.2/1.5, emaSlope 0.005, profit-lock 10%) hardcoded; not all in config files.",
+      "impact": "Tuning requires code edits; WFA can't grid-search all knobs.",
+      "fixDirection": "Migrate thresholds into config/*.json; expose via constructor opts."
+    }
+  ],
+  "testing": {
+    "framework": "Node built-in --test runner",
+    "command": "npm test → node --test tests/**/*.test.js",
+    "currentStatus": "234/234 pass (2026-05-18)",
+    "coverage": "29 test files covering indicators, AVWAP, regime, structure, setup, exit-rules, lifecycle, backtest engines, WFA pipeline, macro replay, Q-Learning gating, slippage/sizing"
+  },
+  "constraints": {
+    "runtime": [
+      "Node >=20 ESM only",
+      "Market-hours guard in src/index.js — bot no-ops outside 09:15-15:30 IST",
+      "Single position concurrency (config.positionLimits.maxConcurrentPositions=1)",
+      "Lot size 75 (NIFTY), max 2 lots per trade",
+      "1% capital risk per trade (config.risk.riskPerTrade.percent)"
+    ],
+    "operational": [
+      "Daily Kite auto-login via Puppeteer + TOTP (auth/auto-login.js)",
+      "Dashboard ports 3000 (HTTP) + 3001 (WS) must be free",
+      "Snapshot/restore mandatory around any retrain (Phase 8 WS1)",
+      "Never edit dashboard/app.js — file was intentionally deleted; index.html is SSOT"
+    ],
+    "behavioral": [
+      "Per CLAUDE.md: read docs/CHANGELOG.md before changes, append after, never extend an interface without updating ALL consumers"
+    ]
+  },
+  "consumerNotes": {
+    "agentGuidance": [
+      "Before recommending a code path: grep the symbol, check it still exists, verify config flag isn't disabling it (e.g., useQLearning).",
+      "For WFA debugging: always check data/wfa-distribution.json → aggRejections first; regimeChop>0 with all others 0 means regime is killing everything.",
+      "When adding a new gate to setup-detector or directional: also update bucket name in rejectionCounts and dashboard label.",
+      "Never add a new exit condition outside exit-rules.js — single source of truth.",
+      "Dashboard event names: bot uses CE/PE uppercase, dashboard normalizes to ce/pe lowercase via normChain() — preserve both sides."
+    ]
+  }
+}

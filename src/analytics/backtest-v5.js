@@ -16,6 +16,9 @@ import VolumeProfile from './volume-profile.js';
 import RegimeDetectorV2 from './regime-detector-v2.js';
 import { StructureDetector } from './structure-detector.js';
 import { TechnicalIndicators } from './indicators.js';
+import { evaluateRangeReversion } from './range-reversion.js';
+import { evaluateTrendContinuation, evaluateORB, atrFromTail } from './momentum-setups.js';
+import { evaluateVWAPSignal, premiumLevels } from './vwap-signal.js';
 import QLearningAgent from './q-learning-agent.js';
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import path from 'path';
@@ -88,8 +91,8 @@ export class BacktestEngineV5 {
       return this._runWithPrecomputed(candles, p);
     }
 
-    if (p.bypassRegimeGate) {
-      const preComputedStates = await BacktestEngineV5.precomputeState(
+    if (p.usePrecomputed === true) {
+      const preComputedStates = p.preComputedStates || await BacktestEngineV5.precomputeState(
         candles, this._loadVix(interval), this._loadFii(), null
       );
       return this._runWithPrecomputed(candles, { ...p, preComputedStates });
@@ -114,6 +117,9 @@ export class BacktestEngineV5 {
   async _runStandard(candles, p) {
     const { capital = 100000, weeklyExpiry = 'Thursday', interval = '5minute' } = p;
     const targetDayNum = DAY_MAP[weeklyExpiry] || 4;
+    // ST params from combo (simple-mode WFA varies these; default to live-bot values)
+    const stP = p.customConfig?.indicators?.supertrend?.period ?? 7;
+    const stM = p.customConfig?.indicators?.supertrend?.multiplier ?? 2.5;
 
     // Initialize stateful components
     const agg5m = new TimeframeAggregator(5);
@@ -128,7 +134,7 @@ export class BacktestEngineV5 {
 
     // Engine-level rejection counters mirror the strategy's setupDetector buckets
     // so WFA can attribute losses to gate type without monkey-patching the strategy.
-    const engineRejections = { warmup: 0, regimeChop: 0, regimeConflict: 0, daily: 0, dte: 0 };
+    const engineRejections = { warmup: 0, regimeChop: 0, regimeConflict: 0, daily: 0, dte: 0, setup: 0 };
     
     // External Data
     const vixMap = this._loadVix(interval);
@@ -152,6 +158,8 @@ export class BacktestEngineV5 {
     let openTrade = null, pendingOrder = null, lastDate = null, dailyTrades = 0, dailyDirection = null;
     // Phase 7.0: track per-day open + previous-day close for synthetic GIFT.
     let dayOpen = null, prevDayClose = null, prevDayLastClose = null;
+    // Simple-mode flip tracking: only enter on ST direction change (matches live bot).
+    let lastStTrend = null;
     const m1Buffer = [];
 
     // AVWAP daily-anchor manager: at each new session, seed `session` from the
@@ -285,7 +293,7 @@ export class BacktestEngineV5 {
           const highs = view.m5.map(c => c.high);
           const lows = view.m5.map(c => c.low);
           const closes = view.m5.map(c => c.close);
-          const st = TechnicalIndicators.Supertrend(highs, lows, closes, 7, 2.5);
+          const st = TechnicalIndicators.Supertrend(highs, lows, closes, stP, stM);
           openTrade = { ...rec, _entryIdx: i, entryDate: barDate, _entryTrend: st?.trend };
           dailyTrades++;
         }
@@ -298,47 +306,43 @@ export class BacktestEngineV5 {
         structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
 
         if (p.bypassRegimeGate) {
-          // Direct simple-mode path: compute Supertrend inline, create signal
+          // VWAP cross + EMA slope path (replaces ST-only). Probe-backed edge.
+          // p.vwapCfg overrides: {crossLookback, targetSD, emaSlope, emaSlowPeriod}
           const m5h = agg5m.getHistory();
-          if (m5h.length < 60) continue;
-          const m5Highs = m5h.map(c => c.high);
-          const m5Lows = m5h.map(c => c.low);
-          const m5Closes = m5h.map(c => c.close);
-          const st = TechnicalIndicators.Supertrend(m5Highs, m5Lows, m5Closes, 7, 2.5);
-          if (!st) continue;
+          if (!vwapState || !vwapState.vwap) continue;
 
+          const vwapSig = evaluateVWAPSignal(m5h, vwapState, p.vwapCfg || {});
+          if (!vwapSig) continue;
+
+          const { direction, stopLevel, targetLevel } = vwapSig;
           const spot = bar.close;
-          const direction = st.trend === 'UP' ? 'BUY_CALL' : 'BUY_PUT';
-          const stopLossIndex = st.trend === 'UP' ? st.lowerBand : st.upperBand;
           const expiry = mockOptionsChain.currentExpiry;
           const isExpiryDay = expiry && (new Date(expiry) - bar.date) / 864e5 < 1;
           const strikeParams = isExpiryDay ? { mode: 'ITM', otmOffset: 1 }
             : (this.capital >= 35000 ? { mode: 'ATM', otmOffset: 0 } : { mode: 'OTM', otmOffset: 1 });
-          const selectedStrike = mockOptionsChain.selectStrike(direction === 'BUY_CALL' ? 'CE' : 'PE', {
-            mode: strikeParams.mode, otmOffset: strikeParams.otmOffset
-          });
+          const optType = direction === 'BUY_CALL' ? 'CE' : 'PE';
+          const selectedStrike = mockOptionsChain.selectStrike(optType, strikeParams);
           if (!selectedStrike) continue;
 
           const lotSize = mockOptionsChain.currentLotSize || 25;
           const maxLots = Math.floor(this.capital / (selectedStrike.price * lotSize));
+          if (maxLots <= 0) continue;
           const lots = Math.max(1, Math.min(5, maxLots));
-          const slIdxPts = Math.abs(spot - stopLossIndex);
-          const absDelta = Math.abs(selectedStrike.delta);
-          let premiumSL = +(selectedStrike.price - slIdxPts * absDelta).toFixed(2);
-          if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
-          const targetPct = strategy.cfg?.exitRules?.targetProfitPct || 50;
-          const premiumTarget = +(selectedStrike.price * (1 + targetPct / 100)).toFixed(2);
+
+          const { premiumSL, premiumTarget } = premiumLevels(
+            selectedStrike.price, spot, stopLevel, targetLevel, selectedStrike.delta
+          );
 
           openTrade = {
-            action: 'BUY', optionType: direction === 'BUY_CALL' ? 'CE' : 'PE',
+            action: 'BUY', optionType: optType,
             symbol: selectedStrike.symbol, strike: selectedStrike.strike,
             premium: selectedStrike.price, entryPrice: selectedStrike.price,
             orderType: 'MARKET', lotSize, lots, quantity: lots * lotSize,
-            stopLoss: premiumSL, stopLossIndex, target: premiumTarget,
+            stopLoss: premiumSL, stopLossIndex: stopLevel, target: premiumTarget,
             expiry, highWaterMark: selectedStrike.price,
-            timestamp: barDateFull, setup: 'SUPERTREND_ONLY', direction,
+            timestamp: barDateFull, setup: 'VWAP_CROSS', direction,
             _entryIdx: i, entryDate: barDate,
-            _entryTrend: st.trend, _entryView: view, _entryStructure: structure
+            _entryView: view, _entryStructure: structure
           };
           dailyTrades++;
           continue;
@@ -623,20 +627,41 @@ export class BacktestEngineV5 {
     const ageMinutes = duration ?? (open.timestamp && exitDate 
       ? Math.round((new Date(exitDate) - new Date(open.timestamp)) / 60000)
       : 0);
-    const slippage = 0.985; // 1.5% institutional slippage
+    const slippage = 0.9995; // 0.05% realistic slippage
     const effectiveExit = exitPrice * slippage;
-    const pnl = (effectiveExit - open.entryPrice) * open.quantity - 60;
-    return { ...open, exitPrice: effectiveExit, exitDate, exitReason, pnl, duration: ageMinutes };
+    
+    const rawPnl = +((exitPrice - open.entryPrice) * open.quantity).toFixed(2);
+    const slippagePaid = +((exitPrice - effectiveExit) * open.quantity).toFixed(2);
+    const chargesPaid = 20; // ₹20 realistic flat charge per trade
+    const netPnl = +(rawPnl - slippagePaid - chargesPaid).toFixed(2);
+
+    return { 
+      ...open, 
+      exitPrice: effectiveExit, 
+      exitDate, 
+      exitReason, 
+      rawPnl,
+      slippagePaid,
+      chargesPaid,
+      pnl: netPnl, 
+      duration: ageMinutes 
+    };
   }
 
   _computeMetrics(trades, capital) {
     if (!trades.length) return { totalTrades: 0, totalPnl: 0 };
     const wins = trades.filter(t => t.pnl > 0);
     const totalPnl = trades.reduce((s, t) => s + t.pnl, 0);
+    const totalRawPnl = trades.reduce((s, t) => s + (t.rawPnl || t.pnl || 0), 0);
+    const totalSlippage = trades.reduce((s, t) => s + (t.slippagePaid || 0), 0);
+    const totalCharges = trades.reduce((s, t) => s + (t.chargesPaid || 0), 0);
     return {
       totalTrades: trades.length,
       winRate: (wins.length / trades.length) * 100,
       totalPnl,
+      totalRawPnl,
+      totalSlippage,
+      totalCharges,
       returnPct: (totalPnl / capital) * 100
     };
   }
@@ -710,11 +735,27 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
     let curDayHigh = -Infinity, curDayLow = Infinity;
     let prevDayHigh = null, prevDayLow = null;
     let lastStTrend = null;
+    // Day-level levels for momentum setups (ORB, prev-day breakout) + intraday VWAP.
+    let orHigh = -Infinity, orLow = Infinity, dayPV = 0, dayVV = 0;
 
     for (let i = 0; i < minuteData.length; i++) {
       const bar = minuteData[i];
       const barDate = bar.date.toISOString().split('T')[0];
       const barDateFull = bar.date.toISOString();
+
+      // Day rollover: previous day's full high/low become PDH/PDL; reset OR + VWAP accumulators.
+      if (curDayDate !== barDate) {
+        if (curDayDate !== null) { prevDayHigh = curDayHigh; prevDayLow = curDayLow; }
+        curDayDate = barDate; curDayHigh = -Infinity; curDayLow = Infinity;
+        orHigh = -Infinity; orLow = Infinity; dayPV = 0; dayVV = 0;
+      }
+      curDayHigh = Math.max(curDayHigh, bar.high);
+      curDayLow = Math.min(curDayLow, bar.low);
+      // 1-min data is IST-frame (09:15 = minute 555); opening range = first 15 min.
+      const minsIST = bar.date.getUTCHours() * 60 + bar.date.getUTCMinutes();
+      if (minsIST >= 555 && minsIST <= 570) { orHigh = Math.max(orHigh, bar.high); orLow = Math.min(orLow, bar.low); }
+      const _v = bar.volume || 1; dayPV += ((bar.high + bar.low + bar.close) / 3) * _v; dayVV += _v;
+      const vwapVal = dayVV > 0 ? dayPV / dayVV : bar.close;
 
       let currentVix = 15;
       if (vixHistory instanceof Map) {
@@ -757,6 +798,22 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
         }
       }
 
+      let regime = null, regimeFeatures = null;
+      if (m5History.length >= 50) {
+        const regimeView = regimeDetector.detect(m5History, currentVix, 1.0);
+        regime = regimeView.regime;
+        regimeFeatures = {
+          adx: regimeView.features?.adx ?? 0,
+          emaSlope: regimeView.features?.emaSlope ?? 0,
+          confidence: regimeView.confidence ?? 0
+        };
+      }
+
+      // Point-in-time m5 tail snapshot for Path B range-reversion. NOTE: view.m5 is a
+      // live getter over the shared aggregator, so by the time the run loop reads it
+      // it returns the FINAL history (look-ahead). Snapshot values here instead.
+      const m5Tail = m5History.slice(-40).map(c => ({ high: c.high, low: c.low, close: c.close }));
+
       const state = {
         bar,
         vwapState,
@@ -771,7 +828,17 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
         stTrend,
         stLowerBand,
         stUpperBand,
-        stFlipped: lastStTrend !== null && stTrend !== null && stTrend !== lastStTrend
+        stFlipped: lastStTrend !== null && stTrend !== null && stTrend !== lastStTrend,
+        regime,
+        regimeFeatures,
+        m5Tail,
+        // Momentum-setup context (Path D): intraday VWAP, opening range, prev-day levels.
+        minsIST,
+        vwapVal,
+        orHigh: Number.isFinite(orHigh) ? orHigh : null,
+        orLow: Number.isFinite(orLow) ? orLow : null,
+        pdh: prevDayHigh,
+        pdl: prevDayLow
       };
       states.push(state);
 
@@ -796,10 +863,9 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
     let dailyTrades = 0;
     let lastDate = null;
     const qAgent = new QLearningAgent();
-    const engineRejections = { warmup: 0, regimeChop: 0, regimeConflict: 0, daily: 0, dte: 0 };
+    const engineRejections = { warmup: 0, regimeChop: 0, regimeConflict: 0, daily: 0, dte: 0, setup: 0 };
     const regimeDetector = new RegimeDetectorV2();
 
-    // Strategy Mock
     const mockMarketData = { data: { niftySpot: 0, indiaVIX: 15, timestamp: '', fiiBias: null, smc: null } };
     const mockOptionsChain = {
       currentExpiry: null,
@@ -811,11 +877,57 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
     const strategy = new this.StrategyClass(mockOptionsChain, mockMarketData, p.customConfig);
     strategy.capital = capital;
     strategy.backtestMode = true;
+    const bypassMode = p.bypassRegimeGate;
+    // simpleMode independent of bypassRegimeGate — allows --simple WFA without killing regime gate
+    const effectiveSimpleMode = p.simpleMode === true || (bypassMode && p.simpleMode !== false);
+    strategy.cfg = { ...(strategy.cfg || {}), simpleMode: effectiveSimpleMode };
 
-    const triggerIndices = p.preComputedStates.triggerIndices || [];
+    const baseTriggerIndices = p.preComputedStates.triggerIndices || [];
+    // Path B/D: ensemble setups (range-fade, trend-continuation, ORB) don't align with
+    // structure LTF triggers, so the loop must also visit their candidate bars — otherwise
+    // trigger-hopping skips every one. Merge the relevant bars into the hop list per flag.
+    let triggerIndices = baseTriggerIndices;
+    if (p.rangeReversion || p.trendContinuation || p.orb) {
+      const extra = [];
+      for (let ix = 0; ix < preComputedStates.length; ix++) {
+        const st = preComputedStates[ix];
+        if (p.rangeReversion && st.regime === 'RANGE') extra.push(ix);
+        else if (p.trendContinuation && (st.regime === 'TRENDING_UP' || st.regime === 'TRENDING_DOWN')) extra.push(ix);
+        else if (p.orb && st.minsIST >= 555 && st.minsIST <= 720) extra.push(ix);
+      }
+      triggerIndices = Array.from(new Set([...baseTriggerIndices, ...extra])).sort((a, b) => a - b);
+    }
     let nextTriggerPtr = 0;
     let lastSimpleSignal = null;
-    const bypassMode = p.bypassRegimeGate;
+
+    // Path D: shared option-trade builder for momentum setups (trend-continuation, ORB).
+    // Mirrors the bypass/range path: ATM/OTM strike, delta-derived premium SL, asymmetric
+    // premium target, small lots + loss cap, and a relaxed breakeven so winners can run.
+    const buildMomTrade = (rec, bar, idx, barDate, expiry, cfg = {}) => {
+      const strikeParams = capital >= 35000 ? { mode: 'ATM', otmOffset: 0 } : { mode: 'OTM', otmOffset: 1 };
+      const sel = mockOptionsChain.selectStrike(rec.optionType, strikeParams);
+      if (!sel || !(sel.price > 0)) return null;
+      const lotSize = mockOptionsChain.currentLotSize || 25;
+      const maxLots = Math.floor(capital / (sel.price * lotSize));
+      if (maxLots <= 0) return null;
+      const lots = Math.max(1, Math.min(cfg.maxLots ?? 3, maxLots));
+      const absDelta = Math.abs(sel.delta) || 0.5;
+      const slPts = Math.abs(bar.close - rec.stopLossIndex);
+      const tgtPts = Math.abs(rec.targetIndex - bar.close);
+      let premiumSL = +(sel.price - slPts * absDelta).toFixed(2);
+      if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(sel.price * 0.6).toFixed(2);
+      const premiumTarget = +(sel.price + tgtPts * absDelta).toFixed(2);
+      return {
+        action: 'BUY', optionType: rec.optionType, symbol: sel.symbol, strike: sel.strike,
+        premium: sel.price, entryPrice: sel.price, orderType: 'MARKET', lotSize, lots, quantity: lots * lotSize,
+        stopLoss: premiumSL, stopLossIndex: rec.stopLossIndex, target: premiumTarget,
+        maxPremiumLossPct: cfg.maxPremiumLossPct ?? 35,
+        breakevenActivationPct: cfg.breakevenActivationPct ?? 12, // let winners run (B3 lever)
+        expiry, highWaterMark: sel.price, timestamp: bar.date.toISOString(),
+        setup: rec.setup, direction: rec.direction, momentum: { reason: rec.reason },
+        _entryIdx: idx, entryDate: barDate
+      };
+    };
 
     for (let i = 0; i < preComputedStates.length; i++) {
       const state = preComputedStates[i];
@@ -902,11 +1014,86 @@ if (dailyTrades < 1) {
           continue;
         }
 
-        // Standard path: regime gate active
+        // Standard path: regime gate active — use pre-computed regime (no lag)
         if (openTrade) continue;
-        const regimeView = regimeDetector.detect(view.m5, vix, 1.0);
+        const regimeView = state.regime
+          ? { regime: state.regime, features: state.regimeFeatures }
+          : { regime: 'RANGE', features: null };
+
+        // Path B — RANGE-regime buy-side fade (regime-routed ensemble).
+        // Opt-in via p.rangeReversion; default off preserves all prior baselines.
+        if (p.rangeReversion && regimeView.regime === 'RANGE') {
+          const rrCfg = p.rangeReversionCfg || {};
+          const rr = evaluateRangeReversion(state.m5Tail || [], bar.close, rrCfg);
+          if (rr) {
+            const strikeParams = capital >= 35000 ? { mode: 'ATM', otmOffset: 0 } : { mode: 'OTM', otmOffset: 1 };
+            const selectedStrike = mockOptionsChain.selectStrike(rr.optionType, strikeParams);
+            if (selectedStrike && selectedStrike.price > 0) {
+              const lotSize = mockOptionsChain.currentLotSize || 25;
+              const maxLots = Math.floor(capital / (selectedStrike.price * lotSize));
+              if (maxLots > 0) {
+                // B2 loss-control: fades are lower-conviction → cap lots small (default 2)
+                // and cap premium loss tighter than the global 20% via rule-0 (default 30%).
+                const lotCap = rrCfg.maxLots ?? 2;
+                const lots = Math.max(1, Math.min(lotCap, maxLots));
+                const absDelta = Math.abs(selectedStrike.delta) || 0.5;
+                const slPts = Math.abs(bar.close - rr.stopLossIndex);
+                const tgtPts = Math.abs(rr.targetIndex - bar.close);
+                let premiumSL = +(selectedStrike.price - slPts * absDelta).toFixed(2);
+                if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.6).toFixed(2);
+                const premiumTarget = +(selectedStrike.price + tgtPts * absDelta).toFixed(2);
+                openTrade = {
+                  action: 'BUY', optionType: rr.optionType,
+                  symbol: selectedStrike.symbol, strike: selectedStrike.strike,
+                  premium: selectedStrike.price, entryPrice: selectedStrike.price,
+                  orderType: 'MARKET', lotSize, lots, quantity: lots * lotSize,
+                  stopLoss: premiumSL, stopLossIndex: rr.stopLossIndex, target: premiumTarget,
+                  maxPremiumLossPct: rrCfg.maxPremiumLossPct ?? 30,
+                  expiry, highWaterMark: selectedStrike.price,
+                  timestamp: bar.date.toISOString(), setup: 'RANGE_REVERSION', direction: rr.direction,
+                  rangeReversion: { rr: rr.rr, rsi: rr.rsi, reason: rr.reason },
+                  _entryIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure
+                };
+                dailyTrades++;
+                continue;
+              }
+            }
+          }
+          // RANGE but no tradable edge → fall through to regimeChop accounting below
+        }
+
+        // Path D — trend-continuation (data-backed edge): VWAP-loss short in downtrends,
+        // prev-day-high break long in uptrends. Opt-in via p.trendContinuation (default off).
+        if (p.trendContinuation && (regimeView.regime === 'TRENDING_UP' || regimeView.regime === 'TRENDING_DOWN')) {
+          const prev = preComputedStates[i - 1] || {};
+          const atrAbs = atrFromTail(state.m5Tail);
+          const tc = evaluateTrendContinuation({
+            regime: regimeView.regime, spot: bar.close, prevClose: prev.bar?.close,
+            vwap: state.vwapVal, prevVwap: prev.vwapVal, pdh: state.pdh, atrAbs
+          }, p.trendContCfg);
+          if (tc) {
+            const t = buildMomTrade(tc, bar, idx, barDate, expiry, p.trendContCfg);
+            if (t) { openTrade = { ...t, _entryView: view, _entryStructure: structure }; dailyTrades++; continue; }
+          }
+        }
+
+        // Path D — ORB baseline (probe showed ~0 edge; kept for head-to-head WFA). Opt-in.
+        if (p.orb) {
+          const prev = preComputedStates[i - 1] || {};
+          const atrAbs = atrFromTail(state.m5Tail);
+          const orb = evaluateORB({
+            spot: bar.close, prevClose: prev.bar?.close,
+            orh: state.orHigh, orl: state.orLow, mins: state.minsIST, atrAbs
+          }, p.orbCfg);
+          if (orb) {
+            const t = buildMomTrade(orb, bar, idx, barDate, expiry, p.orbCfg);
+            if (t) { openTrade = { ...t, _entryView: view, _entryStructure: structure }; dailyTrades++; continue; }
+          }
+        }
+
         const directionalRegimes = new Set(['TRENDING_UP', 'TRENDING_DOWN', 'BREAKOUT']);
-        if (!directionalRegimes.has(regimeView.regime)) { engineRejections.regimeChop++; continue; }
+        const isDirectional = directionalRegimes.has(regimeView.regime);
+        if (!isDirectional) { engineRejections.regimeChop++; continue; }
         const regimeDirection = regimeView.regime === 'TRENDING_UP' ? 'BUY_CALL' : regimeView.regime === 'TRENDING_DOWN' ? 'BUY_PUT' : null;
         const structureDirection = structure?.htf?.bias === 'BULL' ? 'BUY_CALL' : structure?.htf?.bias === 'BEAR' ? 'BUY_PUT' : null;
         const tradeDirection = regimeDirection || structureDirection;
@@ -915,14 +1102,16 @@ if (dailyTrades < 1) {
         const rec = strategy.evaluateIncrementalSync({
           view, vwap: vwapState, smc: smcState, vix, fii, avwap: avwapSnapshot, futBar, confluenceMode: p.confluenceMode, structure, zones
         });
-        if (rec) {
-          const hasRecDirection = rec.direction && rec.direction !== 'NEUTRAL';
-          const hasRegimeDirection = regimeDirection != null;
-          const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== regimeDirection;
-          if (shouldReject) { engineRejections.regimeConflict++; }
-          else if (rec.orderType === 'LIMIT') { pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure }; }
-          else if (hasRecDirection || !hasRegimeDirection) { openTrade = { ...rec, _entryIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure }; dailyTrades++; }
+        if (!rec || rec.setup === null || rec.setup === undefined) {
+          engineRejections.setup++;
+          continue;
         }
+        const hasRecDirection = rec.direction && rec.direction !== 'NEUTRAL';
+        const hasRegimeDirection = regimeDirection != null;
+        const shouldReject = hasRegimeDirection && hasRecDirection && rec.direction !== regimeDirection;
+        if (shouldReject) { engineRejections.regimeConflict++; }
+        else if (rec.orderType === 'LIMIT') { pendingOrder = { ...rec, _signalIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure }; }
+        else if (hasRecDirection || !hasRegimeDirection) { openTrade = { ...rec, _entryIdx: idx, entryDate: barDate, _entryView: view, _entryStructure: structure }; dailyTrades++; }
       }
       }
 

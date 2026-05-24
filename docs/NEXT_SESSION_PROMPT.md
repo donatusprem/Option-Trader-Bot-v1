@@ -1,33 +1,41 @@
 # Next Session Prompt — Copy & Paste This
 
 ```
-I'm continuing work on the NAD Sniper v4.3 Nifty Options Trading Bot — Phase 2 of the Confluence Signal Architecture.
+Continuing work on NAD Sniper v4.3 Nifty Options Trading Bot.
 
 ## Mandatory First Steps
-1. Read @CLAUDE.md for architecture rules and session protocol.
-2. Read @docs/CHANGELOG.md (top entry: 2026-05-03 Session 8) for the Phase 2 brainstorm decisions and spec pointer.
-3. Read @docs/superpowers/specs/2026-05-03-phase2-context-confluence-design.md — the Phase 2 design spec, fully resolved (all 5 open questions locked: strict scope, mode-flag A/B, all 8 AVWAP anchors, pull-diff event mechanism, `context-engine.js` / `confluence-detector.js` naming).
-4. Run `npm test` to verify baseline (50/50 pass after Phase 1 commits 001df1b → 9c29aa6).
+1. Read @CLAUDE.md (architecture rules + session protocol).
+2. Read @docs/CHANGELOG.md (top entries: 2026-05-18 PM + AM).
+3. Run `npm test` — baseline must show 234/234 pass.
+4. Skim @docs/architecture/architecture.json for current module map + ISSUE-001..007 list.
+5. Open @docs/architecture/architecture-map.html if visual review helps.
 
-## Phase 2 in one paragraph
-Build `src/analytics/context-engine.js` (8 AVWAP anchors + composite VP with naked-POC tracking; consumes the per-bar `structure` snapshot via pull-diff; emits a stateful snapshot per bar) and `src/analytics/confluence-detector.js` (pure function: clusters levels within 0.20%, scores by source contributor count + HTF alignment + tri-source bonus, filters score ≥ 2, emits zones with raw `invalidation`). Add `setup-detector.detectFromConfluence(...)` as a sibling to `detect(...)`; wire a `mode: 'legacy'|'confluence'` flag through `directional.evaluateIncremental` → `backtest-v5.js` → WFA worker `--mode`. **No changes to strike selection, premium-SL conversion, position sizing, or R:R targeting** — that's the Phase 2 isolation discipline.
+## State as of 2026-05-18 PM
+- Tests: 234/234 ✓
+- Phase 8 retrain pipeline VERIFIED end-to-end in bypass mode. Snapshot/restore working.
+- Two bugs fixed today:
+  - `scripts/pretrain-q.js` import path (was `../utils/math.js` → now `../src/utils/math.js`)
+  - `scripts/run-wfa.js:309` — IS↔OOS bypass flag parity (OOS=0 mystery solved with 2-line fix)
+- Regime thresholds in `src/analytics/regime-detector-v2.js` TEMPORARILY loosened (HMM emaSlope 0.2→0.005; rules ADX 40→25; BREAKOUT atrRatio 1.5→1.2 bbWidth 5→3). NOT production tuning — just plumbing-verify values.
+- Smoke pipeline result (with --bypass-regime): W1 WFOE 20.95 / W2 WFOE 0.81 / median 20.95. Suspect-high; smoke artifact from 8-combo cherry-pick.
 
-## What Needs To Happen Next (in order)
-1. **Confirm spec.** Read the Phase 2 spec end-to-end. If anything needs adjusting (especially the scoring formula in §5.4, the invalidation fallback chain in §5.5, or the exit criterion in §9), edit the spec first.
-2. **Invoke `superpowers:writing-plans`.** Break the spec into a TDD-ordered implementation plan (the §8 test table is your starting point: 8 tests, ~8 files, 1-2 sessions).
-3. **Execute the plan.** Follow `superpowers:executing-plans` discipline; one failing test → minimal impl → green → commit per task. Use `superpowers:subagent-driven-development` if subagent quota is healthy (Phase 1 hit the quota mid-plan and ran inline — fine if it happens again).
-4. **Smoke WFA both modes** at end of phase. Record PF / max-DD / trade-frequency deltas in CHANGELOG. Exit criterion: confluence mode beats legacy on ≥ 60% of windows on PF AND max-DD with ≥ 0.3 trades/day soft floor.
+## Open issues (ranked)
+- **P0 — ISSUE-001 regime HMM unit-mismatch.** Bypass mode tests ST-flip-only path. Production directional strategy still blocked by regime gate. Real fix = sample 2022-2026 emaSlope distribution, set threshold from quantile, OR drop HMM weight in `detect()` merge, OR replace HMM with calibrated rules.
+- **P1 — ISSUE-002 stale optimized-params.json (2026-05-05).** Predates Phase 6/7/9 shields. Re-tune after ISSUE-001 fix.
+- **P2 — ISSUE-007 hardcoded thresholds.** Migrate ADX/atrRatio/emaSlope/profit-lock magic numbers from .js files into config/*.json so WFA can grid-search them.
 
-## Rules For This Session
-- Run `npm test` before AND after every change.
-- Append to `docs/CHANGELOG.md` at end of session.
-- If extending any interface, grep for ALL consumers and update them (CLAUDE.md mandatory rule #4).
-- Phase 2 strict scope: do **not** modify strike selection, premium-SL conversion, position sizing, R:R targeting, lifecycle, exit rules, regime detector, or `directional.evaluate` (live path). Only `evaluateIncremental` gets the mode flag.
-- Both modes (`legacy` and `confluence`) must remain green in WFA after this phase — `legacy` is the rollback safety net.
+## Recommended next moves
+1. **Fix regime HMM properly** (biggest leverage). Without it, all backtest results are on the wrong strategy (simpleMode/ST-flip). The temp loosening I left is not a fix.
+2. **Full WFA run** (`npm run wfa:ab`) — once regime fixed, A/B baseline vs rich macro on full grid.
+3. **Strategy review** — once full WFA produces credible WFOE, decide: pretrain Q → flip useQLearning, or ship rule-only.
 
-## Deferred (not Phase 2's job)
-- Per-strike OI verification (aeron7) — Phase 3 pre-flight.
-- BiasEngine veto rules — Phase 3.
-- XGBoost meta-filter — Phase 4, gated.
-- Live-mode wiring of confluence path — Phase 2.5 if WFA earns it.
+## Watch for
+- Temporary regime loosening in `regime-detector-v2.js` is NOT meant to ship. Either replace with data-driven thresholds or revert before live use.
+- Bypass-mode results don't represent the live bot. Don't mistake high bypass WFOE for strategy validation.
+- `optimized-params.json` is overwritable when WFOE ≥ 0.6 — current value (0.875 from 2026-05-05) could be silently replaced if you run full pipeline. Snapshot util in `scripts/lib/model-snapshot.js` is the safety net.
+
+## Session protocol reminder
+- Append a CHANGELOG entry at end of session.
+- Update memory if anything surprising surfaces.
+- Run `npm test` before AND after edits.
 ```

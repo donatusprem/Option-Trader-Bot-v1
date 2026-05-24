@@ -1,0 +1,8 @@
+- [ ] Update MacroFeatureBundle usage to compute() (done)
+- [ ] Clean up deprecated Kelly config in config/risk.json
+- [ ] Add src/tests directory with placeholder test
+- [ ] Refactor holiday list to config/holidays.json
+- [ ] Improve error handling with logging in catch blocks
+- [ ] Document LOG_SILENT flag usage in README
+- [ ] Remove TODO from CHANGELOG.md after smcDistPct implementation
+- [ ] Implement per‑trade spot tracking for smcDistPct (optional)

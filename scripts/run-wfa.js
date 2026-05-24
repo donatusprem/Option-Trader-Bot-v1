@@ -16,6 +16,20 @@ const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || 'data_bank/macro/usd_in
 const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || 'data_bank/macro/breadth_daily_history.json';
 const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || 'data_bank/macro/oil_gold_daily_history.json';
 
+// Simple mode: test the live Supertrend-only path (what's actually trading).
+// Tiny grid (15 combos), runs in minutes. Enable with --simple flag.
+const SIMPLE_MODE = process.argv.includes('--simple');
+
+// Path B: opt-in RANGE-regime buy-side fade (must match worker for IS/OOS parity).
+// Default OFF. Enable with WFA_RANGE_REVERSION=1; override cfg via WFA_RANGE_CFG (JSON).
+const WFA_RANGE_REVERSION = process.env.WFA_RANGE_REVERSION === '1';
+const WFA_TREND_CONT = process.env.WFA_TREND_CONT === '1';
+const WFA_ORB = process.env.WFA_ORB === '1';
+const _pc = (v) => { try { return v ? JSON.parse(v) : undefined; } catch { return undefined; } };
+const WFA_RANGE_CFG = _pc(process.env.WFA_RANGE_CFG);
+const WFA_TREND_CFG = _pc(process.env.WFA_TREND_CFG);
+const WFA_ORB_CFG = _pc(process.env.WFA_ORB_CFG);
+
 const log = createLogger('WFA');
 
 // WFA Performance Tracking
@@ -36,18 +50,32 @@ const wfaMetrics = {
 const stateCache = new Map();
 
 const PARAM_GRID = {
-  // Expanded grid per NotebookLM research - removed RSI (too noisy for intraday)
-  smc: { fvgMinSize: [3, 5, 8, 10], swingLength: [1, 2, 3, 5] },
-  vwap: { sdMultipliers: [[0.5, 1.5, 2.5], [1, 2, 3], [1.5, 2.5, 3.5]] },
-  rsi: null, // REMOVED - RSI adds noise to intraday, SMC + VWAP sufficient
-  supertrend: { multiplier: [2, 2.5, 3] },
-  ema: { fast: [7, 9, 13], medium: [21, 26, 34] }
+  // Expanded grid with wider ranges for more exploration
+  smc: { fvgMinSize: [2, 3, 5, 8, 10, 12], swingLength: [1, 2, 3, 4, 5, 6] },
+  vwap: {
+    sdMultipliers: [
+      [0.3, 0.8, 1.3],
+      [0.5, 1, 1.5],
+      [1, 2, 3],
+      [1.5, 2.5, 3.5],
+      [2, 3, 4]
+    ]
+  },
+  rsi: null, // still disabled for intraday
+  supertrend: { multiplier: [1.5, 2, 2.5, 3, 3.5] },
+  ema: { fast: [5, 7, 9, 11, 13, 15], medium: [14, 21, 26, 30, 34, 40] },
 };
+// ---------------- Pruning SMC combos -----------------
+const SMC_FAIL_THRESHOLD = 0.8; // prune if fails in >=80% of windows
+const smcStats = new Map(); // key => { failCount }
+const excludedSMC = new Set(); // keys to exclude from future grids
 
-function generateCombos() {
+function generateCombos(excludeSet = new Set()) {
   const combos = [];
   for (const fvg of PARAM_GRID.smc.fvgMinSize) {
     for (const sw of PARAM_GRID.smc.swingLength) {
+      const smcKey = `${fvg}-${sw}`;
+      if (excludeSet.has(smcKey)) continue; // prune failing SMC combos
       for (const sd of PARAM_GRID.vwap.sdMultipliers) {
         // RSI removed - iterate only over supertrend/EMA
         for (const stM of PARAM_GRID.supertrend.multiplier) {
@@ -73,18 +101,51 @@ function generateCombos() {
   return combos;
 }
 
+// VWAP hold grid: holdBars × targetSD × emaSlope = 3×3×2 = 18 combos.
+// Strategy: price holds above/below VWAP for N bars + EMA slope = trend entry.
+// Stop at VWAP (invalidation). Target at ±N*SD band.
+const VWAP_PARAM_GRID = {
+  holdBars:  [2, 3, 5],       // consecutive 5m bars on same VWAP side
+  targetSD:  [0.75, 1.0, 1.5], // target band distance in SD units
+  emaSlope:  [true, false],    // EMA21 slope filter on/off
+};
+
+function generateSimpleCombos() {
+  const combos = [];
+  for (const hb of VWAP_PARAM_GRID.holdBars) {
+    for (const sd of VWAP_PARAM_GRID.targetSD) {
+      for (const es of VWAP_PARAM_GRID.emaSlope) {
+        combos.push({
+          smc: { fvgMinSize: 3, swingLength: 1, atrPeriod: 14 },
+          vwap: { enabled: true, sdMultipliers: [0.5, 1.5, 2.5] },
+          rsi: null,
+          supertrend: { period: 10, multiplier: 2 },
+          ema: { fast: 7, medium: 21, slow: 50 },
+          macd: { fast: 12, slow: 26, signal: 9 },
+          bollinger: null,
+          atr: { period: 14 },
+          adx: { period: 14, threshold: 18 },
+          // VWAP hold signal config — consumed by evaluateVWAPSignal via p.vwapCfg
+          vwapCfg: { holdBars: hb, targetSD: sd, emaSlope: es },
+        });
+      }
+    }
+  }
+  return combos;
+}
+
 const addMonths = (dateStr, n) => {
   const d = new Date(dateStr);
   d.setUTCMonth(d.getUTCMonth() + n);
   return d.toISOString().split('T')[0];
 };
 
-async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, confluenceMode = false, bypassRegimeGate = false) {
+async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, confluenceMode = false, bypassRegimeGate = false, simpleMode = false) {
   return new Promise((resolve, reject) => {
     const worker = new Worker(workerScript, {
       env: { ...process.env, WORKER_ID: String(workerId) }
     });
-    worker.postMessage({ type: 'RUN_CHUNK', workerId, chunk, fromDate, toDate, confluenceMode, bypassRegimeGate });
+    worker.postMessage({ type: 'RUN_CHUNK', workerId, chunk, fromDate, toDate, confluenceMode, bypassRegimeGate, simpleMode });
     worker.on('message', (msg) => {
       if (msg.type === 'CHUNK_RESULT') {
         worker.terminate();
@@ -103,21 +164,22 @@ async function runWorkerTask(workerScript, chunk, fromDate, toDate, workerId, co
   });
 }
 
-async function runGridParallel(combos, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false) {
+async function runGridParallel(combos, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false, simpleMode = false) {
   // Each worker loads the full 5m bank (~36MB JSON) and keeps an indicator
   // cache hot. Past 4 workers on a 17GB box the system thrashes swap and
   // throughput collapses; 4 strikes the right balance.
-  const cap = Number(process.env.WFA_WORKERS) || 4;
+  // Simple mode: tiny grid (15 combos), no parallelism benefit — cap at 1 worker.
+  const cap = simpleMode ? 1 : (Number(process.env.WFA_WORKERS) || 4);
   const numWorkers = Math.min(os.cpus().length - 1, cap);
   const chunkSize = Math.ceil(combos.length / numWorkers);
   const tasks = [];
-  
+
   const workerScript = path.resolve('scripts/wfa-worker.js');
-  
+
   for (let i = 0; i < numWorkers; i++) {
     const chunk = combos.slice(i * chunkSize, (i + 1) * chunkSize);
     if (chunk.length === 0) continue;
-    tasks.push(runWorkerTask(workerScript, chunk, fromDate, toDate, i, confluenceMode, bypassRegimeGate));
+    tasks.push(runWorkerTask(workerScript, chunk, fromDate, toDate, i, confluenceMode, bypassRegimeGate, simpleMode));
   }
   
   const resultsArrays = await Promise.all(tasks);
@@ -183,17 +245,24 @@ async function main() {
   
   wfaMetrics.startTime = Date.now();
 
-  let combos = generateCombos();
+  if (SIMPLE_MODE) {
+    log.info('MODE: --simple (Supertrend-only, live-path aligned)');
+  }
+  let combos = SIMPLE_MODE ? generateSimpleCombos() : generateCombos(excludedSMC);
   if (Number.isFinite(COMBO_LIMIT) && COMBO_LIMIT < combos.length) {
     combos = combos.slice(0, COMBO_LIMIT);
     log.warn(`WFA_LIMIT_COMBOS=${COMBO_LIMIT} → using first ${combos.length} of full grid (smoke mode)`);
   } else {
-    log.info(`Generated ${combos.length} parameter combos, running full grid search.`);
+    log.info(`Generated ${combos.length} parameter combos${SIMPLE_MODE ? ' (simple grid)' : ''}, running full grid search.`);
   }
 
-  let trainStart = '2022-01-01';
-  const latestDate = '2026-04-01';
-  const trainMonths = 6;
+  let trainStart = (() => {
+  const now = new Date();
+  const twoYearsAgo = new Date(now.getFullYear() - 2, now.getMonth(), now.getDate());
+  return twoYearsAgo.toISOString().split('T')[0];
+})();
+const latestDate = new Date().toISOString().split('T')[0];
+const trainMonths = 6; // keep same
   const testMonths = 2;
 
   const windows = [];        // gated windows used for WFOE
@@ -218,9 +287,9 @@ async function main() {
     
     const confluenceMode = process.argv.includes('--mode=confluence');
     const bypassRegimeGate = process.argv.includes('--bypass-regime');
-    console.log(`Running ${combos.length} combos | Mode: ${confluenceMode ? 'confluence' : 'legacy'} | Bypass Regime: ${bypassRegimeGate}`);
-    
-    const isResults = await runGridParallel(combos, trainStart, trainEnd, confluenceMode, bypassRegimeGate);
+    console.log(`Running ${combos.length} combos | Mode: ${confluenceMode ? 'confluence' : SIMPLE_MODE ? 'simple' : 'legacy'} | Bypass Regime: ${bypassRegimeGate} | SimpleMode: ${SIMPLE_MODE}`);
+
+    const isResults = await runGridParallel(combos, trainStart, trainEnd, confluenceMode, bypassRegimeGate, SIMPLE_MODE);
     
     const windowTime = Date.now() - windowStartTime;
     wfaMetrics.windowTimings.push({ window: distribution.length + 1, timeMs: windowTime });
@@ -306,6 +375,11 @@ async function main() {
     const customConfig = JSON.parse(JSON.stringify(strategyConfig.directional));
     customConfig.indicators = { ...customConfig.indicators, ...bestIS.params };
 
+    // Simple mode: skip precomputation — per-combo params applied in _runStandard.
+    const oosPrecomputed = SIMPLE_MODE
+      ? null
+      : await engine.precomputeState({ fromDate: trainEnd, toDate: testEnd });
+
     const oosResult = await engine.run({
       fromDate: trainEnd,
       toDate: testEnd,
@@ -314,7 +388,18 @@ async function main() {
       weeklyExpiry: 'Thursday',
       customConfig,
       confluenceMode: process.argv.includes('--mode=confluence'),
-      useQLearning: false, // Phase 4.5: gated until pretrain produces a current-shape Q-table (#HIGH-1)
+      bypassRegimeGate,
+      simpleMode: SIMPLE_MODE || bypassRegimeGate,
+      usePrecomputed: !SIMPLE_MODE,
+      preComputedStates: SIMPLE_MODE ? undefined : oosPrecomputed,
+      vwapCfg: bestIS.params.vwapCfg,        // carry VWAP params into OOS run
+      useQLearning: false,
+      rangeReversion: WFA_RANGE_REVERSION,
+      rangeReversionCfg: WFA_RANGE_CFG,
+      trendContinuation: WFA_TREND_CONT,
+      trendContCfg: WFA_TREND_CFG,
+      orb: WFA_ORB,
+      orbCfg: WFA_ORB_CFG,
     });
     // V5 doesn't compute profitFactor in _computeMetrics — derive from trades.
     if (oosResult.metrics.profitFactor == null) {
@@ -339,6 +424,44 @@ async function main() {
       bestParams: bestIS.params,
     });
 
+    // ---- Pruning SMC stats for this window ----
+    const passedSMCKeys = new Set();
+    for (const r of isResults) {
+      if (r.score > 0) {
+        const key = `${r.params.smc.fvgMinSize}-${r.params.smc.swingLength}`;
+        passedSMCKeys.add(key);
+      }
+    }
+    for (const fvg of PARAM_GRID.smc.fvgMinSize) {
+      for (const sw of PARAM_GRID.smc.swingLength) {
+        const key = `${fvg}-${sw}`;
+        const stats = smcStats.get(key) || { failCount: 0 };
+        if (!passedSMCKeys.has(key)) {
+          stats.failCount += 1;
+        }
+        smcStats.set(key, stats);
+      }
+    }
+    // Determine which SMC combos exceed failure threshold
+    const totalWindowsSoFar = wfaMetrics.windowsProcessed; // includes current window
+    excludedSMC.clear();
+    for (const [key, stats] of smcStats.entries()) {
+      if (stats.failCount / totalWindowsSoFar >= SMC_FAIL_THRESHOLD) {
+        excludedSMC.add(key);
+      }
+    }
+    if (excludedSMC.size > 0) {
+      log.info('Pruned SMC combos based on failure rate', { excludedSMC: Array.from(excludedSMC) });
+    }
+
+    // Recompute combos for next window based on updated excludedSMC
+    combos = SIMPLE_MODE ? generateSimpleCombos() : generateCombos(excludedSMC);
+    if (Number.isFinite(COMBO_LIMIT) && COMBO_LIMIT < combos.length) {
+      combos = combos.slice(0, COMBO_LIMIT);
+      log.warn(`WFA_LIMIT_COMBOS=${COMBO_LIMIT} → using first ${combos.length} combos after pruning`);
+    } else {
+      log.info(`Running ${combos.length} combos after pruning`);
+    }    
     bestParamsOverall = bestIS.params;
     trainStart = addMonths(trainStart, testMonths);
   }

@@ -12,6 +12,7 @@ import { createLogger } from '../utils/logger.js';
 import TechnicalIndicators from './indicators.js';
 import path from 'path';
 import fs from 'fs';
+import { loadRegimeConfig } from '../config/regimeConfig.js';
 
 const log = createLogger('RegimeDetectorV2');
 
@@ -66,6 +67,7 @@ export class RegimeDetectorV2 {
     this.featureBuffer = [];
     this.maxBufferSize = 100;
     
+    this.cfg = loadRegimeConfig();
     this.initializeHMM();
     this.loadModels();
   }
@@ -84,10 +86,10 @@ export class RegimeDetectorV2 {
         [0.25, 0.25, 0.50]   // From RANGE
       ],
       emissionParams: {
-        UP_TREND: { minADX: 20, minSlope: 0.2 },
-        DOWN_TREND: { minADX: 20, maxSlope: -0.2 },
-        RANGE: { maxADX: 20 }
-      }
+          UP_TREND: { minADX: this.cfg.minADX, minSlope: this.cfg.emaSlopeUp },
+          DOWN_TREND: { minADX: this.cfg.minADX, maxSlope: this.cfg.emaSlopeDown },
+          RANGE: { maxADX: this.cfg.maxADX }
+        }
     };
     
     this.transitionMatrix = this.hmmModel.transitionMatrix;
@@ -201,9 +203,9 @@ export class RegimeDetectorV2 {
       
       let upScore = 0.3, downScore = 0.3, rangeScore = 0.4;
       
-      if (adx > 25 && emaSlope > 0.2) upScore += 0.4;
-      if (adx > 25 && emaSlope < -0.2) downScore += 0.4;
-      if (adx < 20 || bbWidth < 3) rangeScore += 0.4;
+      if (adx > this.cfg.adxTrend && emaSlope > this.cfg.emaSlopeTrend) upScore += 0.4;
+        if (adx > this.cfg.adxTrend && emaSlope < this.cfg.emaSlopeDown) downScore += 0.4;
+        if (adx < this.cfg.maxADX || bbWidth < this.cfg.bbWidthRange) rangeScore += 0.4;
       
       newProbs[0] *= upScore;
       newProbs[1] *= downScore;
@@ -243,26 +245,26 @@ export class RegimeDetectorV2 {
     
     const analysis = {
       ...features,
-      isTrending: adx > 25,
-      isVolatile: vix > 22 || volatility20 > 25,
-      isRange: bbWidth < 4 && adx < 20,
-      isBreakout: atrRatio > 1.5 && bbWidth > 5
+      isTrending: adx > this.cfg.adxTrend,
+        isVolatile: vix > this.cfg.vixVolatile || volatility20 > 25,
+        isRange: bbWidth < this.cfg.bbWidthRange && adx < this.cfg.maxADX,
+        isBreakout: atrRatio > this.cfg.atrRatioBreakout && bbWidth > this.cfg.bbWidthRange - 1
     };
 
     let regime, confidence;
 
-    if (analysis.isVolatile && vix > 28) {
-      regime = 'VOLATILE';
-      confidence = Math.min(95, 60 + (vix - 22));
-    } else if (analysis.isBreakout) {
+    if (analysis.isVolatile && vix > this.cfg.vixExtreme) {
+        regime = 'VOLATILE';
+        confidence = Math.min(95, 60 + (vix - this.cfg.vixVolatile));
+      } else if (analysis.isBreakout) {
       regime = 'BREAKOUT';
       confidence = Math.min(80, 50 + atrRatio * 20);
-    } else if (adx > 40 && emaSlope > 0.01) {
-      regime = 'TRENDING_UP';
-      confidence = Math.min(90, 40 + adx * 0.4 + Math.min(emaSlope * 300, 20));
-    } else if (adx > 40 && emaSlope < -0.01) {
-      regime = 'TRENDING_DOWN';
-      confidence = Math.min(90, 40 + adx * 0.4 + Math.min(Math.abs(emaSlope) * 300, 20));
+    } else if (adx > this.cfg.adxTrend && emaSlope > this.cfg.emaSlopeTrend) {
+        regime = 'TRENDING_UP';
+        confidence = Math.min(90, 40 + adx * 0.4 + Math.min(emaSlope * 300, 20));
+      } else if (adx > this.cfg.adxTrend && emaSlope < this.cfg.emaSlopeDown) {
+        regime = 'TRENDING_DOWN';
+        confidence = Math.min(90, 40 + adx * 0.4 + Math.min(Math.abs(emaSlope) * 300, 20));
     } else if (analysis.isRange) {
       regime = 'RANGE';
       confidence = Math.min(85, 55 + (20 - adx) + (4 - bbWidth) * 10);

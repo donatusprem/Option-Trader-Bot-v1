@@ -16,3 +16,4 @@ tests/backtest-data.json
 data_bank/historical/
 data_bank/q_table_worker_*.json
 
+config/regime-config.json

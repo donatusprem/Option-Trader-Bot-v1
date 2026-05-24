@@ -1,0 +1,642 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="UTF-8">
+<title>NAD Sniper — Architecture Map</title>
+<script src="https://cdn.tailwindcss.com"></script>
+<style>
+  :root{
+    --bg:#0a0e1a; --bg2:#111827; --panel:#161e2e; --line:#1f2937; --txt:#e5e7eb; --dim:#9ca3af;
+    --core:#3b82f6; --strat:#8b5cf6; --analy:#06b6d4; --exec:#10b981; --risk:#f59e0b; --ds:#ec4899;
+    --dash:#a855f7; --scripts:#64748b; --warn:#ef4444; --warn2:#f97316; --ok:#22c55e;
+  }
+  html,body{background:var(--bg);color:var(--txt);font-family:ui-sans-serif,system-ui,-apple-system,Segoe UI,Roboto,sans-serif;}
+  .map-shell{background:radial-gradient(circle at 20% 0%,#1e293b 0%,#0a0e1a 60%);min-height:100vh;}
+  .grid-bg{background-image:linear-gradient(rgba(148,163,184,0.04) 1px,transparent 1px),linear-gradient(90deg,rgba(148,163,184,0.04) 1px,transparent 1px);background-size:40px 40px;}
+  .node{transition:transform .2s ease,box-shadow .2s ease,border-color .2s ease;cursor:pointer;}
+  .node:hover{transform:translateY(-2px);box-shadow:0 8px 30px rgba(0,0,0,0.5);}
+  .node.selected{outline:2px solid #fff;outline-offset:2px;}
+  .badge{font-size:10px;letter-spacing:.06em;text-transform:uppercase;padding:2px 6px;border-radius:4px;}
+  .pulse{animation:pulse 2s infinite;}
+  @keyframes pulse{0%,100%{opacity:.6}50%{opacity:1}}
+  .flow-line{stroke-dasharray:6 6;animation:dash 1.2s linear infinite;}
+  @keyframes dash{to{stroke-dashoffset:-24}}
+  .scrollbar::-webkit-scrollbar{width:6px;height:6px}
+  .scrollbar::-webkit-scrollbar-thumb{background:#374151;border-radius:3px}
+  .legend-dot{display:inline-block;width:10px;height:10px;border-radius:50%;margin-right:6px;vertical-align:middle}
+  details>summary{cursor:pointer;list-style:none}
+  details>summary::-webkit-details-marker{display:none}
+  details>summary::before{content:"▸ ";color:#64748b;transition:transform .2s}
+  details[open]>summary::before{content:"▾ ";color:#a78bfa}
+  .pan-canvas{transform-origin:0 0;transition:transform .15s ease-out}
+  kbd{background:#1f2937;border:1px solid #374151;padding:1px 6px;border-radius:4px;font-size:11px;color:#cbd5e1}
+</style>
+</head>
+<body class="map-shell">
+
+<header class="border-b border-slate-800 bg-slate-950/60 backdrop-blur sticky top-0 z-50">
+  <div class="max-w-[1600px] mx-auto px-6 py-4 flex items-center justify-between">
+    <div>
+      <h1 class="text-2xl font-bold tracking-tight">NAD Sniper <span class="text-slate-500 font-normal">— Nifty Options Trading Bot</span></h1>
+      <p class="text-xs text-slate-400 mt-1">v4.3 · 58 src files · 14,937 LOC · 234/234 tests · Node ESM · No DB · Single-process</p>
+    </div>
+    <div class="flex items-center gap-3 text-xs text-slate-400">
+      <span>Pan: drag · Zoom: <kbd>+</kbd> / <kbd>-</kbd> / wheel</span>
+      <button id="resetView" class="px-3 py-1.5 rounded bg-slate-800 hover:bg-slate-700 transition">Reset View</button>
+    </div>
+  </div>
+</header>
+
+<div class="max-w-[1600px] mx-auto px-6 py-6 grid grid-cols-12 gap-6">
+
+  <!-- LEFT: legend + filters -->
+  <aside class="col-span-3 space-y-4">
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-3">Modules</h3>
+      <ul class="space-y-2 text-sm">
+        <li><span class="legend-dot" style="background:var(--core)"></span> Core (broker + market)</li>
+        <li><span class="legend-dot" style="background:var(--strat)"></span> Strategies</li>
+        <li><span class="legend-dot" style="background:var(--analy)"></span> Analytics</li>
+        <li><span class="legend-dot" style="background:var(--exec)"></span> Execution</li>
+        <li><span class="legend-dot" style="background:var(--risk)"></span> Risk</li>
+        <li><span class="legend-dot" style="background:var(--ds)"></span> Data Sources</li>
+        <li><span class="legend-dot" style="background:var(--dash)"></span> Dashboard</li>
+        <li><span class="legend-dot" style="background:var(--scripts)"></span> Scripts / Ops</li>
+      </ul>
+    </div>
+
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-3">Architecture Issues</h3>
+      <ul class="space-y-2 text-xs">
+        <li><span class="badge bg-red-600/30 text-red-300">P0</span> Regime HMM threshold bug</li>
+        <li><span class="badge bg-orange-600/30 text-orange-300">P1</span> optimized-params stale</li>
+        <li><span class="badge bg-amber-600/30 text-amber-300">P2</span> OOS=0 mystery</li>
+        <li><span class="badge bg-amber-600/30 text-amber-300">P2</span> Hardcoded thresholds</li>
+        <li><span class="badge bg-slate-600/30 text-slate-300">P3</span> Two-engine drift</li>
+        <li><span class="badge bg-slate-600/30 text-slate-300">P3</span> Q-Learning dormant</li>
+        <li><span class="badge bg-slate-600/30 text-slate-300">P3</span> Unused deps</li>
+      </ul>
+    </div>
+
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4 text-xs">
+      <h3 class="text-xs uppercase tracking-wider text-slate-400 mb-3">External Services</h3>
+      <ul class="space-y-1.5">
+        <li>🏦 <b>Zerodha Kite</b> <span class="text-slate-500">REST + WS</span></li>
+        <li>📊 GIFT Nifty <span class="text-slate-500">scraped</span></li>
+        <li>📰 FII / DII feeds</li>
+        <li>💱 USD/INR, Oil, Gold</li>
+        <li>📈 NSE breadth</li>
+      </ul>
+    </div>
+  </aside>
+
+  <!-- MIDDLE: canvas -->
+  <main class="col-span-6">
+    <div class="relative bg-slate-900/40 border border-slate-800 rounded-lg overflow-hidden grid-bg" style="height:900px" id="canvasWrap">
+      <div class="pan-canvas absolute inset-0" id="canvas">
+        <svg id="flowSvg" class="absolute inset-0 w-full h-full pointer-events-none" viewBox="0 0 1100 1300" preserveAspectRatio="xMidYMid meet">
+          <defs>
+            <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,0 L10,5 L0,10 Z" fill="#64748b"/>
+            </marker>
+            <marker id="arrowWarn" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+              <path d="M0,0 L10,5 L0,10 Z" fill="#ef4444"/>
+            </marker>
+          </defs>
+          <!-- flows drawn below; node positions match HTML coords inside canvas -->
+          <g id="flowLayer"></g>
+        </svg>
+
+        <!-- nodes positioned absolutely -->
+        <!-- Row 1: External -->
+        <div class="node absolute" style="left:40px;top:30px;width:200px" data-id="kite" data-cat="core">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--core)">
+            <div class="flex items-center justify-between"><span class="badge text-white" style="background:var(--core)">EXT</span><span class="text-xs text-slate-500">P0</span></div>
+            <div class="mt-1 font-semibold">Zerodha Kite</div>
+            <div class="text-[10px] text-slate-400">REST + WebSocket</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:280px;top:30px;width:190px" data-id="macro" data-cat="ds">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--ds)">
+            <span class="badge text-white" style="background:var(--ds)">FEEDS</span>
+            <div class="mt-1 font-semibold text-sm">Macro Sources</div>
+            <div class="text-[10px] text-slate-400">GIFT · FII · USD/INR · Oil · Gold · Breadth</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:500px;top:30px;width:200px" data-id="auth" data-cat="core">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--core)">
+            <span class="badge text-white" style="background:var(--core)">AUTH</span>
+            <div class="mt-1 font-semibold text-sm">Auto-Login</div>
+            <div class="text-[10px] text-slate-400">Puppeteer + TOTP</div>
+          </div>
+        </div>
+
+        <!-- Row 2: Core -->
+        <div class="node absolute" style="left:40px;top:140px;width:200px" data-id="ticker" data-cat="core">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--core)">
+            <span class="badge text-white" style="background:var(--core)">WS</span>
+            <div class="mt-1 font-semibold text-sm">TickerManager</div>
+            <div class="text-[10px] text-slate-400">core/kite-ticker.js</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:280px;top:140px;width:190px" data-id="datasrc" data-cat="ds">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--ds)">
+            <span class="badge text-white" style="background:var(--ds)">DS</span>
+            <div class="mt-1 font-semibold text-sm">Data Sources</div>
+            <div class="text-[10px] text-slate-400">src/data-sources/*</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:510px;top:140px;width:200px" data-id="chain" data-cat="core">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--core)">
+            <span class="badge text-white" style="background:var(--core)">OPT</span>
+            <div class="mt-1 font-semibold text-sm">OptionsChain</div>
+            <div class="text-[10px] text-slate-400">strike select · delta · IV</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:750px;top:140px;width:200px" data-id="heartbeat" data-cat="core">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--core)">
+            <span class="badge text-white" style="background:var(--core)">MON</span>
+            <div class="mt-1 font-semibold text-sm">Kite Heartbeat</div>
+            <div class="text-[10px] text-slate-400">ticker liveness watchdog</div>
+          </div>
+        </div>
+
+        <!-- Row 3: Market Data -->
+        <div class="node absolute" style="left:280px;top:250px;width:430px" data-id="market" data-cat="core">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--core)">
+            <div class="flex items-center justify-between"><span class="badge text-white" style="background:var(--core)">HUB</span><span class="text-[10px] text-slate-500">EventEmitter</span></div>
+            <div class="mt-1 font-semibold">MarketDataEngine</div>
+            <div class="text-[10px] text-slate-400">spot · VIX · candles · chain — single source of in-memory state</div>
+          </div>
+        </div>
+
+        <!-- Row 4: Analytics fan -->
+        <div class="node absolute" style="left:40px;top:360px;width:200px" data-id="premkt" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">ANALY</span>
+            <div class="mt-1 font-semibold text-sm">PreMarket</div>
+            <div class="text-[10px] text-slate-400">FII + GIFT seed + S/R</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:260px;top:360px;width:200px" data-id="regime" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3 ring-2 ring-red-500/40" style="border-color:var(--warn)">
+            <div class="flex items-center justify-between"><span class="badge text-white pulse" style="background:var(--warn)">P0</span><span class="text-[10px] text-red-300">suspect</span></div>
+            <div class="mt-1 font-semibold text-sm">RegimeDetectorV2</div>
+            <div class="text-[10px] text-slate-400">HMM + rules · ⚠ emaSlope unit bug</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:480px;top:360px;width:200px" data-id="structure" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">ANALY</span>
+            <div class="mt-1 font-semibold text-sm">StructureDetector</div>
+            <div class="text-[10px] text-slate-400">HTF · MTF · LTF SMC</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:360px;width:250px" data-id="featbundle" data-cat="ds">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--ds)">
+            <span class="badge text-white" style="background:var(--ds)">DS</span>
+            <div class="mt-1 font-semibold text-sm">MacroFeatureBundle</div>
+            <div class="text-[10px] text-slate-400">composite score · live + backtest</div>
+          </div>
+        </div>
+
+        <!-- Row 5: Indicators row -->
+        <div class="node absolute" style="left:40px;top:470px;width:200px" data-id="vwap" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">IND</span>
+            <div class="mt-1 font-semibold text-sm">VWAP / AVWAP</div>
+            <div class="text-[10px] text-slate-400">slope ring · side gate</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:260px;top:470px;width:200px" data-id="smc" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">IND</span>
+            <div class="mt-1 font-semibold text-sm">SMC Engine</div>
+            <div class="text-[10px] text-slate-400">FVG · OB · swings</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:480px;top:470px;width:200px" data-id="setup" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">SETUP</span>
+            <div class="mt-1 font-semibold text-sm">SetupDetector</div>
+            <div class="text-[10px] text-slate-400">composite · AVWAP · zones · scoring</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:470px;width:250px" data-id="vp" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">IND</span>
+            <div class="mt-1 font-semibold text-sm">Volume Profile</div>
+            <div class="text-[10px] text-slate-400">POC · VAL/VAH · extreme zone</div>
+          </div>
+        </div>
+
+        <!-- Row 6: Strategy -->
+        <div class="node absolute" style="left:260px;top:580px;width:420px" data-id="directional" data-cat="strat">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--strat)">
+            <div class="flex items-center justify-between"><span class="badge text-white" style="background:var(--strat)">STRAT</span><span class="text-[10px] text-slate-500">primary</span></div>
+            <div class="mt-1 font-semibold">DirectionalStrategy</div>
+            <div class="text-[10px] text-slate-400">15m HTF → 5m MTF → 1m LTF · macro hard-reject · streak/proximity sizing</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:580px;width:250px" data-id="probmeta" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">ML</span>
+            <div class="mt-1 font-semibold text-sm">Probability + MetaFilter</div>
+            <div class="text-[10px] text-slate-400">stage-2 filter · ml-cart</div>
+          </div>
+        </div>
+
+        <!-- Row 7: Risk + Lifecycle -->
+        <div class="node absolute" style="left:40px;top:690px;width:200px" data-id="risk" data-cat="risk">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--risk)">
+            <span class="badge text-white" style="background:var(--risk)">RISK</span>
+            <div class="mt-1 font-semibold text-sm">RiskManager</div>
+            <div class="text-[10px] text-slate-400">breakers · VIX halt · 1% rule</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:260px;top:690px;width:200px" data-id="lifecycle" data-cat="exec">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--exec)">
+            <span class="badge text-white" style="background:var(--exec)">EXEC</span>
+            <div class="mt-1 font-semibold text-sm">LifecycleManager</div>
+            <div class="text-[10px] text-slate-400">FSM · PENDING→OPEN→TRAIL→CLOSED</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:480px;top:690px;width:200px" data-id="exitrules" data-cat="exec">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--exec)">
+            <span class="badge text-white" style="background:var(--exec)">SSOT</span>
+            <div class="mt-1 font-semibold text-sm">exit-rules.js</div>
+            <div class="text-[10px] text-slate-400">5 exits + BE + profit-lock + partial</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:690px;width:250px" data-id="qlearn" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3 opacity-70" style="border-color:var(--analy);border-style:dashed">
+            <div class="flex items-center justify-between"><span class="badge bg-slate-600 text-white">RL</span><span class="text-[10px] text-amber-400">DISABLED</span></div>
+            <div class="mt-1 font-semibold text-sm">Q-Learning Agent</div>
+            <div class="text-[10px] text-slate-400">13-field state · awaits pretrain</div>
+          </div>
+        </div>
+
+        <!-- Row 8: Persistence -->
+        <div class="node absolute" style="left:40px;top:800px;width:200px" data-id="tradelogger" data-cat="exec">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--exec)">
+            <span class="badge text-white" style="background:var(--exec)">LOG</span>
+            <div class="mt-1 font-semibold text-sm">TradeLogger</div>
+            <div class="text-[10px] text-slate-400">JSONL journals</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:260px;top:800px;width:420px" data-id="fs" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">FS</span>
+            <div class="mt-1 font-semibold text-sm">Filesystem Persistence (no DB)</div>
+            <div class="text-[10px] text-slate-400">data/optimized-params · data_bank/q_table · data_bank/historical · macro · trades</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:800px;width:250px" data-id="paper" data-cat="exec">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--exec)">
+            <span class="badge text-white" style="background:var(--exec)">PAPER</span>
+            <div class="mt-1 font-semibold text-sm">PaperPositionMonitor</div>
+            <div class="text-[10px] text-slate-400">simulated LTP polling</div>
+          </div>
+        </div>
+
+        <!-- Row 9: Dashboard -->
+        <div class="node absolute" style="left:40px;top:910px;width:420px" data-id="dashboard" data-cat="dash">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--dash)">
+            <span class="badge text-white" style="background:var(--dash)">UI</span>
+            <div class="mt-1 font-semibold text-sm">Dashboard Server</div>
+            <div class="text-[10px] text-slate-400">Express :3000 · 11 REST · WSS :3001 · 20+ event types</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:480px;top:910px;width:470px" data-id="dashapp" data-cat="dash">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--dash)">
+            <span class="badge text-white" style="background:var(--dash)">REACT</span>
+            <div class="mt-1 font-semibold text-sm">dashboard/index.html</div>
+            <div class="text-[10px] text-slate-400">single-file React 18 + Babel · NO app.js (deleted on purpose)</div>
+          </div>
+        </div>
+
+        <!-- Row 10: Scripts / WFA / Pipeline -->
+        <div class="node absolute" style="left:40px;top:1020px;width:200px" data-id="wfa" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">WFA</span>
+            <div class="mt-1 font-semibold text-sm">run-wfa.js</div>
+            <div class="text-[10px] text-slate-400">walk-forward · workers</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:260px;top:1020px;width:200px" data-id="bt5" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">BT5</span>
+            <div class="mt-1 font-semibold text-sm">BacktestEngineV5</div>
+            <div class="text-[10px] text-slate-400">precompute · trigger-hop · macro replay</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:480px;top:1020px;width:200px" data-id="bt" data-cat="analy">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--analy)">
+            <span class="badge text-white" style="background:var(--analy)">BT</span>
+            <div class="mt-1 font-semibold text-sm">BacktestEngine (legacy)</div>
+            <div class="text-[10px] text-slate-400">dashboard /api/backtest</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:1020px;width:250px" data-id="pipeline" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">PIPE</span>
+            <div class="mt-1 font-semibold text-sm">run-pipeline.js (Phase 8)</div>
+            <div class="text-[10px] text-slate-400">snapshot → WFA → guard → pretrain → flip</div>
+          </div>
+        </div>
+
+        <!-- Row 11: Pretrain / Models -->
+        <div class="node absolute" style="left:40px;top:1130px;width:200px" data-id="pretrain" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">RL</span>
+            <div class="mt-1 font-semibold text-sm">pretrain-q.js</div>
+            <div class="text-[10px] text-slate-400">harvest → build Q-table</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:260px;top:1130px;width:200px" data-id="snapshot" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">SAFE</span>
+            <div class="mt-1 font-semibold text-sm">model-snapshot.js</div>
+            <div class="text-[10px] text-slate-400">backup + auto-rollback</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:480px;top:1130px;width:200px" data-id="config" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">CFG</span>
+            <div class="mt-1 font-semibold text-sm">config/*.json</div>
+            <div class="text-[10px] text-slate-400">default · strategies · risk</div>
+          </div>
+        </div>
+        <div class="node absolute" style="left:700px;top:1130px;width:250px" data-id="tests" data-cat="scripts">
+          <div class="bg-slate-900 border-2 rounded-lg p-3" style="border-color:var(--scripts)">
+            <span class="badge text-white" style="background:var(--scripts)">TEST</span>
+            <div class="mt-1 font-semibold text-sm">tests/*.test.js</div>
+            <div class="text-[10px] text-slate-400">node --test · 29 files · 234 ✓</div>
+          </div>
+        </div>
+
+      </div>
+    </div>
+  </main>
+
+  <!-- RIGHT: detail panel -->
+  <aside class="col-span-3">
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4 sticky top-24" id="detail">
+      <div class="text-xs uppercase tracking-wider text-slate-400">Click a node</div>
+      <h2 class="text-lg font-semibold mt-1" id="detailTitle">Select a component</h2>
+      <p class="text-sm text-slate-300 mt-2" id="detailBody">
+        Hover and click any block in the map to see what it does, what it imports, what reads it, and any issues attached.
+      </p>
+      <div class="mt-4 pt-4 border-t border-slate-800 space-y-2 text-xs text-slate-400" id="detailMeta"></div>
+    </div>
+  </aside>
+</div>
+
+<!-- Section: Data Flows -->
+<section class="max-w-[1600px] mx-auto px-6 py-8">
+  <h2 class="text-lg font-semibold mb-4">Data Flows</h2>
+  <div class="grid grid-cols-3 gap-4 text-sm">
+    <details class="bg-slate-900/60 border border-slate-800 rounded-lg p-4" open>
+      <summary class="font-semibold text-cyan-300">Live tick → trade execution</summary>
+      <ol class="mt-3 space-y-1.5 text-slate-300 list-decimal list-inside text-xs leading-relaxed">
+        <li>Kite WS → TickerManager → MarketDataEngine</li>
+        <li>Eval loop (10s) reads market state</li>
+        <li>MacroFeatureBundle.compute() → fii.compositeScore</li>
+        <li>DirectionalStrategy → Structure → SetupDetector</li>
+        <li>AVWAP slope, composite hard-reject, zone confluence</li>
+        <li>ProbabilityEngine + MetaFilter stage-2</li>
+        <li>RiskManager.validate() — circuit breakers</li>
+        <li>LifecycleManager FSM → exit-rules per tick</li>
+        <li>TradeLogger JSONL + dashboard WS broadcast</li>
+      </ol>
+    </details>
+
+    <details class="bg-slate-900/60 border border-slate-800 rounded-lg p-4" open>
+      <summary class="font-semibold text-purple-300">Backtest / WFA</summary>
+      <ol class="mt-3 space-y-1.5 text-slate-300 list-decimal list-inside text-xs leading-relaxed">
+        <li>run-wfa.js loads 5m + 1m + macro JSONs</li>
+        <li>Splits IS/OOS by walk-forward; worker_threads chunk</li>
+        <li>BacktestEngineV5.precomputeState() → state[] cache</li>
+        <li>_runWithPrecomputed iterates with trigger-hopping</li>
+        <li>Standard path runs regimeDetector.detect() <span class="text-red-400">(P0 — kills 100%)</span></li>
+        <li>Bypass path: ST-flip-only with <code>--bypass-regime</code></li>
+        <li>PF/PnL/WR → IS+OOS → WFOE</li>
+        <li>Gate WFOE ≥ 0.6 → overwrite optimized-params.json</li>
+      </ol>
+    </details>
+
+    <details class="bg-slate-900/60 border border-slate-800 rounded-lg p-4" open>
+      <summary class="font-semibold text-amber-300">Retrain pipeline (Phase 8)</summary>
+      <ol class="mt-3 space-y-1.5 text-slate-300 list-decimal list-inside text-xs leading-relaxed">
+        <li>parsePipelineArgs() → flags + env</li>
+        <li>snapshot params + Q-table (atomic)</li>
+        <li>spawn run-wfa.js with rich/smoke flags</li>
+        <li>verify optimized-params rewritten (WFOE gate)</li>
+        <li>spawn pretrain-q.js — harvest trades, build Q</li>
+        <li>(optional --auto-flip) patch useQLearning=true</li>
+        <li>any failure → restoreSnapshot (auto-rollback)</li>
+      </ol>
+    </details>
+  </div>
+</section>
+
+<!-- Section: ADRs -->
+<section class="max-w-[1600px] mx-auto px-6 py-8">
+  <h2 class="text-lg font-semibold mb-4">Architectural Decisions</h2>
+  <div class="grid grid-cols-2 gap-4 text-sm">
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-001 · ESM only, no bundler</div>
+      <p class="text-slate-300 text-xs mt-2">Dashboard is single-file React + Babel via CDN. Faster iteration, zero build step. Cost: bundler-only optimizations off the table.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-002 · Filesystem persistence</div>
+      <p class="text-slate-300 text-xs mt-2">JSON + JSONL for params, Q-table, trades. Easy snapshot/diff. No SQL. Phase 8 snapshot module wraps concurrency safety.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-003 · exit-rules.js SSOT</div>
+      <p class="text-slate-300 text-xs mt-2">All exits and shields live here. Q-Learning is annotator only. Prevents live-vs-backtest exit drift.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-004 · Two backtest engines</div>
+      <p class="text-slate-300 text-xs mt-2">Legacy backtest.js for dashboard UI; v5 for WFA with precompute + macro replay. Drift risk documented in CHANGELOG.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-005 · Q-Learning shadow</div>
+      <p class="text-slate-300 text-xs mt-2">Disabled by default; STATE_KEY_FIELDS guard discards stale tables. Re-enable only after WFA-validated pretrain.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-006 · Rich macro opt-in</div>
+      <p class="text-slate-300 text-xs mt-2">WFA_MACRO_RICH=1 enables synthetic-GIFT + USD/INR + breadth replay. Preserves fii-only baseline for A/B comparison.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-007 · WFA trigger-hopping</div>
+      <p class="text-slate-300 text-xs mt-2">Precompute trigger indices; idle-bar skip when flat. Big speedup. Failure mode: silent zero trades on trigger bug — debug via --bypass-regime.</p>
+    </div>
+    <div class="bg-slate-900/60 border border-slate-800 rounded-lg p-4">
+      <div class="text-xs text-cyan-400 font-semibold">ADR-008 · UTC storage, IST logic</div>
+      <p class="text-slate-300 text-xs mt-2">Bars stored UTC, aggregator uses openMinutes=225 (09:15 IST). getUTCHours mandatory — past bugs noted in 2026-05-12 PM2 changelog.</p>
+    </div>
+  </div>
+</section>
+
+<!-- Section: Issues -->
+<section class="max-w-[1600px] mx-auto px-6 py-8 pb-16">
+  <h2 class="text-lg font-semibold mb-4">Architectural Issues</h2>
+  <table class="w-full text-sm border border-slate-800 rounded-lg overflow-hidden">
+    <thead class="bg-slate-900/80 text-xs uppercase tracking-wider text-slate-400">
+      <tr><th class="p-3 text-left">Sev</th><th class="p-3 text-left">Issue</th><th class="p-3 text-left">Location</th><th class="p-3 text-left">Fix Direction</th></tr>
+    </thead>
+    <tbody class="text-slate-300 text-xs">
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-red-600/40 text-red-300">P0</span></td><td class="p-3 font-medium">Regime HMM emaSlope unit mismatch — kills 100% of WFA setups</td><td class="p-3 font-mono">regime-detector-v2.js:204</td><td class="p-3">Rescale threshold to feature magnitude (~0.005), OR drop HMM weight in detect() merge</td></tr>
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-orange-600/40 text-orange-300">P1</span></td><td class="p-3 font-medium">optimized-params stale (2026-05-05, pre-Phase 6/7/9)</td><td class="p-3 font-mono">data/optimized-params.json</td><td class="p-3">Full WFA after ISSUE-001; gate WFOE≥0.6</td></tr>
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-amber-600/40 text-amber-300">P2</span></td><td class="p-3 font-medium">OOS=0 in bypass smoke — IS makes trades, OOS dry</td><td class="p-3 font-mono">backtest-v5.js _runWithPrecomputed</td><td class="p-3">Single-window dump; verify trigger indices span OOS</td></tr>
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-amber-600/40 text-amber-300">P2</span></td><td class="p-3 font-medium">Hardcoded thresholds across regime/setup/strategy</td><td class="p-3 font-mono">regime-detector-v2.js · setup-detector.js · directional.js</td><td class="p-3">Migrate to config/*.json; expose via constructor opts</td></tr>
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-slate-600/40 text-slate-300">P3</span></td><td class="p-3 font-medium">Two backtest engines drift risk</td><td class="p-3 font-mono">backtest.js + backtest-v5.js</td><td class="p-3">Collapse to single engine, parameterize precompute</td></tr>
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-slate-600/40 text-slate-300">P3</span></td><td class="p-3 font-medium">Q-Learning dormant — risk of bit-rot</td><td class="p-3 font-mono">q-learning-agent.js · lifecycle-manager.js</td><td class="p-3">Either complete pretrain + flip, or formally retire</td></tr>
+      <tr class="border-t border-slate-800"><td class="p-3"><span class="badge bg-slate-600/40 text-slate-300">P3</span></td><td class="p-3 font-medium">Unused deps (pinecone, mcp-sdk)</td><td class="p-3 font-mono">package.json</td><td class="p-3">Audit; remove or wire</td></tr>
+    </tbody>
+  </table>
+</section>
+
+<script>
+// Node detail data — keyed by data-id
+const DATA = {
+  kite:{title:"Zerodha Kite (External)",body:"Broker API — REST + WebSocket. P0 dependency. All live execution flows through this.",meta:["criticality: P0","integration: kiteconnect@^5.3","auth: TOTP via Puppeteer (auto-login.js)"]},
+  macro:{title:"Macro Sources (External)",body:"GIFT Nifty, FII/DII, USD/INR, Oil, Gold, NSE breadth. Scraped or HTTP; daily + intraday cadences.",meta:["modules: src/data-sources/*","rich macro: WFA_MACRO_RICH=1","historical JSONs: data_bank/macro/"]},
+  auth:{title:"Kite Auto-Login",body:"Puppeteer-driven daily session refresh with TOTP. Token cached at data/.kite-token (per-day).",meta:["file: src/auth/auto-login.js","deps: puppeteer · totp-generator"]},
+  ticker:{title:"TickerManager",body:"Kite WebSocket ticker manager — converts binary frames to typed ticks; emits on MarketDataEngine.",meta:["file: src/core/kite-ticker.js","heartbeat watchdog: monitoring/kite-heartbeat.js"]},
+  datasrc:{title:"Data Sources",body:"7 adapter modules wrapping http-client.js for resilient fetch. feature-bundle.js mirrors the WFA BacktestFeatureBundle so live and backtest share composite logic.",meta:["files: constituents · fii-composite · gift-nifty · http-client · oil-gold · usd-inr · feature-bundle"]},
+  chain:{title:"OptionsChainBuilder",body:"Builds full chain per refresh tick; selects strike by mode (ATM/OTM/ITM offset) and computes premium/delta.",meta:["file: src/core/options-chain.js","refresh: 5s (default.json)"]},
+  heartbeat:{title:"Kite Heartbeat",body:"Watchdog ensures ticker stays alive; raises alert/log on prolonged silence.",meta:["file: src/monitoring/kite-heartbeat.js"]},
+  market:{title:"MarketDataEngine",body:"Event-emitting hub for spot, VIX, candles, chain. All strategies read this; never read core/ directly.",meta:["file: src/core/market-data.js","pattern: EventEmitter"]},
+  premkt:{title:"PreMarketEngine",body:"Runs before market open. Seeds FII snapshot, GIFT prev-close, daily S/R levels, expiry context.",meta:["file: src/analytics/pre-market.js","Phase 5 seeded prevClose via daily Kite history"]},
+  regime:{title:"⚠ RegimeDetectorV2 (P0 SUSPECT)",body:"HMM + rules combined classifier. P0 bug: HMM tests emaSlope>0.2 but feature magnitude is 0.001-0.01 — HMM permanently outputs RANGE. Drowns rule-based loosening via detect() merge. Kills 100% of WFA setups (7528 regimeChop on smoke 2026-05-18).",meta:["file: src/analytics/regime-detector-v2.js","issue: ISSUE-001","temp fix in code: HMM 0.2→0.005, rules ADX 40→25"]},
+  structure:{title:"StructureDetector",body:"Multi-timeframe SMC structure — HTF bias (15m), MTF zones (5m FVG/OB), LTF triggers (1m engulf/pin/micro-BoS).",meta:["file: src/analytics/structure-detector.js"]},
+  featbundle:{title:"MacroFeatureBundle",body:"Composes fii + GIFT + USD/INR + breadth into compositeScore. Hard-reject band ≥0.5 against direction; align bonus ≥0.2. Live + backtest share thresholds.",meta:["live: src/data-sources/feature-bundle.js","backtest: src/analytics/backtest-feature-bundle.js","Phase 7 rich-mode opt-in"]},
+  vwap:{title:"VWAP / AVWAP",body:"Session VWAP with SD bands. AVWAP engine adds rolling slope ring (Phase 4) — slope gate rejects setups opposing trend by ≥1bp/bar.",meta:["files: src/indicators/vwap.js · avwap.js"]},
+  smc:{title:"SMC Engines",body:"Smart Money Concepts: FVG, order blocks, swing detection. Two versions: full + incremental for backtest perf.",meta:["files: src/indicators/smc.js · smc-incremental.js"]},
+  setup:{title:"SetupDetector",body:"The convergence point. Combines structure + AVWAP slope/side + composite hard-reject + zone confluence into a scored setup with diagnostics. Rejection bucketing for WFA.",meta:["file: src/analytics/setup-detector.js","exports rejectionCounts {COMPOSITE, AVWAP, STRUCTURE, …}"]},
+  vp:{title:"VolumeProfile",body:"POC, VAL, VAH per session/day. Phase 9.1 added EXTREME zone gate — fade trades near profile extremes.",meta:["file: src/analytics/volume-profile.js"]},
+  directional:{title:"DirectionalStrategy (PRIMARY)",body:"15m HTF → 5m MTF → 1m LTF SMC pipeline. Macro composite gate, AVWAP side+slope, slippage buffer (Phase 6), streak/proximity sizing, breakeven + profit-lock shields. Q-Learning DISABLED.",meta:["file: src/strategies/directional.js","exports: _fiiCompositeFromFii · _riskStateMultipliers"]},
+  probmeta:{title:"Probability + MetaFilter",body:"Stage-2 filtering. ProbabilityEngine derives calibrated probability from composite/fii/struct. MetaFilter is ml-cart decision tree gating low-prob setups.",meta:["files: probability-engine.js · proba-features.js · meta-filter.js"]},
+  risk:{title:"RiskManager",body:"Circuit breakers (daily/weekly/monthly loss caps), VIX halt, concurrent position cap, cooldown after consecutive losses, 1%-of-capital rule.",meta:["file: src/risk/risk-manager.js","config: risk.json"]},
+  lifecycle:{title:"TradeLifecycleManager",body:"Order FSM: PENDING → OPEN → TRAILING → CLOSED. Calls exit-rules per tick. Wraps Q-Learning act() behind useQLearning flag.",meta:["file: src/execution/lifecycle-manager.js","states: TradeState enum"]},
+  exitrules:{title:"exit-rules.js (SSOT)",body:"Single source of truth for 5 exit conditions + breakeven shield + profit-lock shield + partial exit + recalcLevelsFromFill (slippage buffer).",meta:["file: src/execution/exit-rules.js","exports: evaluateExit · recalcLevelsFromFill · applyBreakevenShield · applyProfitLockShield · applyPartialExit"]},
+  qlearn:{title:"Q-Learning Agent (DORMANT)",body:"13-field state key, Q-value table on disk. STATE_KEY_FIELDS guard discards stale (10-field) tables on load. Gated behind config.system.useQLearning (currently false).",meta:["file: src/analytics/q-learning-agent.js","disabled until: WFA-validated pretrain"]},
+  tradelogger:{title:"TradeLogger",body:"JSONL append-only journal per day at data/trades/*.jsonl. Read by TradeAnalyzer and dashboard.",meta:["file: src/execution/trade-logger.js"]},
+  fs:{title:"Filesystem Persistence",body:"No database. JSON + JSONL only. Snapshots in data/snapshots/. data_bank/ holds historical OHLC + macro + model files. q_table_worker_*.json shards from parallel pretrain.",meta:["root: data/ + data_bank/","snapshot util: scripts/lib/model-snapshot.js"]},
+  paper:{title:"PaperPositionMonitor",body:"Simulated LTP polling for paper-mode trades. Mirrors lifecycle-manager exit logic against synthetic ticks.",meta:["file: src/execution/paper-position-monitor.js"]},
+  dashboard:{title:"Dashboard Server",body:"Express HTTP on :3000 (11 REST endpoints) + WebSocket on :3001 (20+ event types). Mode toggle, trade injection/liquidation, candles, backtest trigger.",meta:["file: src/dashboard-server.js","exports: startDashboard(system)"]},
+  dashapp:{title:"Dashboard Frontend",body:"Single self-contained React 18 + Babel standalone HTML. Sub-components (Ribbon, Pipeline, PnlHero, ControlsDrawer) accept live props with ?? fallback to synthetic. WS race fix via window.__ws + readyState check in App useEffect.",meta:["file: dashboard/index.html","NEVER recreate dashboard/app.js (deleted intentionally)"]},
+  wfa:{title:"run-wfa.js",body:"Walk-Forward Analysis driver. Parallel via worker_threads. CLI: --bypass-regime, --confluence. Env: WFA_MACRO_RICH=1, WFA_LIMIT_COMBOS, WFA_LIMIT_WINDOWS.",meta:["file: scripts/run-wfa.js","worker: scripts/wfa-worker.js","aggregator: src/analytics/wfa/aggregator.js"]},
+  bt5:{title:"BacktestEngineV5",body:"WFA-grade engine. precomputeState() builds per-bar state cache; _runWithPrecomputed uses trigger-hopping. Macro replay via opts.featureBundle. Per-bar fii composite injection. 936 LOC.",meta:["file: src/analytics/backtest-v5.js","ADR-004, ADR-007"]},
+  bt:{title:"BacktestEngine (legacy)",body:"Lighter engine used by dashboard /api/backtest. Same exit-rules.js SSOT. Drift risk vs v5 — tracked.",meta:["file: src/analytics/backtest.js","ISSUE-004"]},
+  pipeline:{title:"run-pipeline.js (Phase 8)",body:"End-to-end retrain orchestrator. 5 steps: snapshot → WFA → guard → pretrain → optional flag-flip. Auto-rollback on any failure (model-snapshot.js).",meta:["file: scripts/run-pipeline.js","npm scripts: pipeline · pipeline:rich · pipeline:smoke"]},
+  pretrain:{title:"pretrain-q.js",body:"Harvests trades from a full historical backtest using validated params; feeds them into QLearningAgent to seed Q-values. Aborts cleanly if zero trades.",meta:["file: scripts/pretrain-q.js","fixed 2026-05-18: import path bug"]},
+  snapshot:{title:"model-snapshot.js",body:"Atomic backup of data/optimized-params.json + data_bank/q_table.json. snapshot({label}) + restoreSnapshot(ts). Pipeline rollback safety net.",meta:["file: scripts/lib/model-snapshot.js","Phase 8 WS1"]},
+  config:{title:"config/*.json",body:"default.json (instrument, hours, sizing, profit-lock, useQLearning), strategies.json (entry rules, ADX, gates, meta-filter), risk.json (breakers, position limits, VIX halt).",meta:["3 files","ISSUE-007: not all thresholds are here yet"]},
+  tests:{title:"tests/",body:"Node built-in --test runner. 29 test files: indicators, AVWAP slope, regime, structure, setup, exit-rules, lifecycle, backtest engines, WFA macro replay, Q-Learning gating, sizing/slippage.",meta:["command: npm test","status: 234/234 ✓"]}
+};
+
+// Flow edges: list of [fromId, toId, kind?] — kind: 'normal' | 'warn'
+const FLOWS = [
+  ["kite","ticker"],["ticker","market"],["auth","kite"],
+  ["macro","datasrc"],["datasrc","featbundle"],["featbundle","directional"],
+  ["heartbeat","ticker"],
+  ["market","chain"],["chain","directional"],
+  ["market","premkt"],["premkt","directional"],
+  ["market","regime","warn"],["regime","directional","warn"],
+  ["market","structure"],["structure","directional"],
+  ["vwap","setup"],["smc","setup"],["vp","setup"],["setup","directional"],
+  ["directional","probmeta"],["probmeta","risk"],
+  ["risk","lifecycle"],["lifecycle","exitrules"],["lifecycle","qlearn"],
+  ["lifecycle","tradelogger"],["tradelogger","fs"],
+  ["lifecycle","paper"],
+  ["market","dashboard"],["dashboard","dashapp"],
+  ["wfa","bt5"],["bt5","fs"],["bt","dashboard"],
+  ["pipeline","snapshot"],["pipeline","wfa"],["pipeline","pretrain"],
+  ["pretrain","fs"],["snapshot","fs"],
+  ["config","directional"],["config","risk"],["config","lifecycle"]
+];
+
+// Render flow lines after layout
+function drawFlows(){
+  const wrap = document.getElementById('canvas');
+  const svg = document.getElementById('flowSvg');
+  const layer = document.getElementById('flowLayer');
+  layer.innerHTML = '';
+  const wrapRect = wrap.getBoundingClientRect();
+  const W = 1100, H = 1300;
+  function center(id){
+    const el = wrap.querySelector(`[data-id="${id}"]`);
+    if(!el) return null;
+    const r = el.getBoundingClientRect();
+    return {
+      x: (r.left - wrapRect.left + r.width/2) / wrapRect.width * W,
+      y: (r.top - wrapRect.top + r.height/2) / wrapRect.height * H
+    };
+  }
+  FLOWS.forEach(([a,b,kind]) => {
+    const A = center(a), B = center(b);
+    if(!A||!B) return;
+    const mx = (A.x+B.x)/2, my = (A.y+B.y)/2;
+    const dx = B.x-A.x, dy = B.y-A.y;
+    const ctrl = `${A.x},${A.y} ${mx},${A.y} ${mx},${B.y} ${B.x},${B.y}`;
+    const path = document.createElementNS("http://www.w3.org/2000/svg","path");
+    const d = `M ${A.x} ${A.y} C ${A.x+dx*0.25} ${A.y}, ${B.x-dx*0.25} ${B.y}, ${B.x} ${B.y}`;
+    path.setAttribute("d",d);
+    path.setAttribute("fill","none");
+    path.setAttribute("stroke", kind==='warn' ? "#ef4444" : "#475569");
+    path.setAttribute("stroke-width", kind==='warn' ? "2" : "1.2");
+    path.setAttribute("opacity", kind==='warn' ? "0.85" : "0.45");
+    path.classList.add("flow-line");
+    path.setAttribute("marker-end", kind==='warn' ? "url(#arrowWarn)" : "url(#arrow)");
+    layer.appendChild(path);
+  });
+}
+
+// Interaction: detail panel
+document.querySelectorAll('.node').forEach(el => {
+  el.addEventListener('click', (e) => {
+    document.querySelectorAll('.node.selected').forEach(n => n.classList.remove('selected'));
+    el.classList.add('selected');
+    const id = el.dataset.id;
+    const d = DATA[id];
+    if(!d) return;
+    document.getElementById('detailTitle').textContent = d.title;
+    document.getElementById('detailBody').textContent = d.body;
+    const meta = document.getElementById('detailMeta');
+    meta.innerHTML = d.meta.map(m => `<div class="font-mono text-[11px] text-slate-400">${m}</div>`).join('');
+  });
+});
+
+// Pan + zoom
+(function(){
+  const wrap = document.getElementById('canvasWrap');
+  const canvas = document.getElementById('canvas');
+  let scale = 1, tx = 0, ty = 0, dragging = false, sx, sy;
+  function apply(){ canvas.style.transform = `translate(${tx}px,${ty}px) scale(${scale})`; }
+  wrap.addEventListener('mousedown',(e) => { if(e.target.closest('.node')) return; dragging = true; sx = e.clientX - tx; sy = e.clientY - ty; wrap.style.cursor='grabbing'; });
+  window.addEventListener('mouseup',() => { dragging = false; wrap.style.cursor=''; });
+  window.addEventListener('mousemove',(e) => { if(!dragging) return; tx = e.clientX - sx; ty = e.clientY - sy; apply(); });
+  wrap.addEventListener('wheel',(e) => {
+    if(!e.ctrlKey && !e.metaKey && Math.abs(e.deltaY) < 50) return;
+    e.preventDefault();
+    const k = e.deltaY < 0 ? 1.1 : 0.9;
+    scale = Math.max(0.4, Math.min(2.4, scale * k));
+    apply();
+  }, {passive:false});
+  document.addEventListener('keydown',(e) => {
+    if(e.key === '+' || e.key === '=') { scale = Math.min(2.4, scale*1.1); apply(); }
+    if(e.key === '-' || e.key === '_') { scale = Math.max(0.4, scale*0.9); apply(); }
+  });
+  document.getElementById('resetView').addEventListener('click',() => { scale = 1; tx = 0; ty = 0; apply(); });
+})();
+
+// Initial draw + on resize
+window.addEventListener('load', () => { setTimeout(drawFlows, 50); });
+window.addEventListener('resize', () => { setTimeout(drawFlows, 50); });
+</script>
+
+</body>
+</html>

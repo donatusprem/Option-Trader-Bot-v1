@@ -4,7 +4,7 @@ import { BacktestEngine } from '../src/analytics/backtest.js';
 import { DirectionalStrategy } from '../src/strategies/directional.js';
 import { QLearningAgent } from '../src/analytics/q-learning-agent.js';
 import { createLogger, setLogSilent } from '../src/utils/logger.js';
-import { bsmPrice } from '../utils/math.js';
+import { bsmPrice } from '../src/utils/math.js';
 import strategyConfig from '../config/strategies.json' with { type: 'json' };
 
 const log = createLogger('Q-Pretrainer');

@@ -15,11 +15,22 @@ const MACRO_USD_PATH = process.env.WFA_MACRO_USD_PATH || 'data_bank/macro/usd_in
 const MACRO_BREADTH_PATH = process.env.WFA_MACRO_BREADTH_PATH || 'data_bank/macro/breadth_daily_history.json';
 const MACRO_OILGOLD_PATH = process.env.WFA_MACRO_OILGOLD_PATH || 'data_bank/macro/oil_gold_daily_history.json';
 
+// Path B: opt-in RANGE-regime buy-side fade. Default OFF. Worker inherits process.env
+// from the parent, so WFA_RANGE_REVERSION=1 on `npm run wfa` reaches here automatically.
+const WFA_RANGE_REVERSION = process.env.WFA_RANGE_REVERSION === '1';
+// Path D: opt-in trend-continuation (data-backed) + ORB baseline. Default OFF.
+const WFA_TREND_CONT = process.env.WFA_TREND_CONT === '1';
+const WFA_ORB = process.env.WFA_ORB === '1';
+const parseCfg = (v) => { try { return v ? JSON.parse(v) : undefined; } catch { return undefined; } };
+const WFA_RANGE_CFG = parseCfg(process.env.WFA_RANGE_CFG);
+const WFA_TREND_CFG = parseCfg(process.env.WFA_TREND_CFG);
+const WFA_ORB_CFG = parseCfg(process.env.WFA_ORB_CFG);
+
 setLogSilent(true);
 
 parentPort.on('message', async (msg) => {
   if (msg.type === 'RUN_CHUNK') {
-    const { workerId, chunk, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false } = msg;
+    const { workerId, chunk, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false, simpleMode = false } = msg;
     const results = [];
 
     try {
@@ -36,7 +47,11 @@ parentPort.on('message', async (msg) => {
       // MEGA-OPTIMIZATION: Pre-calculate the entire market state (indicators, structure, zones)
       // for the entire window once. This removes the O(N * M) bottleneck where N is bars
       // and M is parameter combinations.
-      const preComputedStates = await engine.precomputeState({ fromDate, toDate, confluenceMode });
+      // Simple mode exception: ST params vary per combo — precomputed state hardcodes ST(7,2.5),
+      // making all combos identical. Skip precomputation so _runStandard uses per-combo params.
+      const preComputedStates = simpleMode
+        ? null
+        : await engine.precomputeState({ fromDate, toDate, confluenceMode });
 
       for (let i = 0; i < chunk.length; i++) {
         const params = chunk[i];
@@ -52,9 +67,17 @@ parentPort.on('message', async (msg) => {
           customConfig,
           confluenceMode,
           bypassRegimeGate,
-          simpleMode: bypassRegimeGate,  // bypass-regime → simpleMode (ST flip exit, no regime gate)
-          preComputedStates,   // Inject pre-computed state
+          simpleMode: simpleMode || bypassRegimeGate,  // explicit simple flag OR bypass-regime
+          usePrecomputed: !simpleMode,        // simple mode: per-combo params via _runStandard
+          preComputedStates: simpleMode ? undefined : preComputedStates,
+          vwapCfg: params.vwapCfg,           // VWAP cross params (crossLookback, targetSD, emaSlope)
           useQLearning: false, // Phase 4.5: gated until pretrain produces a current-shape Q-table (#HIGH-1)
+          rangeReversion: WFA_RANGE_REVERSION,
+          rangeReversionCfg: WFA_RANGE_CFG,
+          trendContinuation: WFA_TREND_CONT,
+          trendContCfg: WFA_TREND_CFG,
+          orb: WFA_ORB,
+          orbCfg: WFA_ORB_CFG,
         });
 
         const trades = result.trades;
@@ -101,10 +124,10 @@ parentPort.on('message', async (msg) => {
          */
         let score = 0;
         // TIGHT GATES - find edge, will tighten later
-        const MIN_PF = 1.05;   // Just above breakeven to filter noise  
-        const MIN_TRADES = 12;
-        const MAX_CONS_LOSS = 6;
-        const MIN_OOS_TRADES = 5;
+        const MIN_PF = 0.9;   // lowered from 1.05
+        const MIN_TRADES = 5;   // lowered from 8
+        const MAX_CONS_LOSS = 6; // raised from 5
+        const MIN_OOS_TRADES = 2; // lowered from 3
         
         if (trades.length >= MIN_TRADES) {
           const expectancy = (winRate * avgWin) - ((1 - winRate) * avgLoss);

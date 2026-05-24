@@ -40,6 +40,7 @@ import { TechnicalIndicators as Indicators } from '../analytics/indicators.js';
 import { ContextEngine } from '../analytics/context-engine.js';
 import MetaFilter from '../analytics/meta-filter.js';
 import { ProbabilityEngine } from '../analytics/probability-engine.js';
+import { evaluateTrendContinuation, atrFromTail } from '../analytics/momentum-setups.js';
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
 import riskConfig from '../../config/risk.json' with { type: 'json' };
 import defaultConfig from '../../config/default.json' with { type: 'json' };
@@ -121,11 +122,12 @@ export class DirectionalStrategy {
    * SIMPLE STRATEGY: Supertrend-only trend following
    * 
    * Rule: Hold CE when ST=UP, PE when ST=DOWN. Exit on trend flip.
-   * Parameters: Supertrend(7, 2.5) on 5-minute candles
+   * Parameters: cfg.indicators.supertrend {period, multiplier} on 5-minute candles
+   *             (fallback 7, 2.5 when config absent). Wired from optimized-params.json.
    * 
    * This replaces complex SMC with simple trend following.
    */
-  _generateSimpleSignal(view, referenceTs) {
+  _generateSimpleSignal(view, referenceTs, vix = null) {
     const m5 = view.m5;
     if (!m5 || m5.length < 60) {
       return null;
@@ -135,7 +137,11 @@ export class DirectionalStrategy {
     const lows = m5.map(c => c.low);
     const closes = m5.map(c => c.close);
 
-    const st = Indicators.Supertrend(highs, lows, closes, 7, 2.5);
+    // Step 2 — regime-adaptive Supertrend: pick (period, multiplier) by condition.
+    const regimeKey = this._classifySimpleRegime(view, vix);
+    const { period: stPeriod, multiplier: stMult } = this._selectSupertrendParams(regimeKey);
+    const stTag = `ST(${stPeriod},${stMult})/${regimeKey}`;
+    const st = Indicators.Supertrend(highs, lows, closes, stPeriod, stMult);
     if (!st) return null;
 
     const currentTrend = st.trend;
@@ -147,10 +153,24 @@ export class DirectionalStrategy {
       return {
         direction: this._lastSimpleSignal.direction,
         trend: currentTrend,
+        regime: regimeKey,
         score: 3,
-        reason: `Simple ST(7,2.5) flip to ${currentTrend}`,
+        reason: `Simple ${stTag} flip to ${currentTrend}`,
         setup: 'SUPERTREND_ONLY',
         stopLoss: currentTrend === 'UP' ? st.lowerBand : st.upperBand,
+      };
+    }
+
+    // Step 3: arm on already-established trend. If we started flat into an existing
+    // trend (booted mid-trend, no intraday flip witnessed yet), seed _lastSimpleSignal
+    // from the current ST state so the pullback re-entry below can fire. This captures
+    // days already trending at the open instead of sitting out until the next flip.
+    // Pullback-gated (not immediate) → enters on a dip to the band, never chases.
+    if (!this._lastSimpleSignal && (currentTrend === 'UP' || currentTrend === 'DOWN')) {
+      this._lastSimpleSignal = {
+        direction: currentTrend === 'UP' ? 'BUY_CALL' : 'BUY_PUT',
+        trend: currentTrend,
+        seeded: true,
       };
     }
 
@@ -164,8 +184,9 @@ export class DirectionalStrategy {
         return {
           direction: prev.direction,
           trend: currentTrend,
+          regime: regimeKey,
           score: 3,
-          reason: `Simple ST pullback re-entry ${currentTrend}`,
+          reason: `Simple ${stTag} pullback re-entry ${currentTrend}`,
           setup: 'SUPERTREND_ONLY',
           stopLoss: currentTrend === 'UP' ? st.lowerBand : st.upperBand,
         };
@@ -182,8 +203,11 @@ export class DirectionalStrategy {
     const view = buildTimeframeView(candles);
     if (view.m5.length < 60) return null;
 
-    const simple = this._generateSimpleSignal(view, referenceTs);
+    const simple = this._generateSimpleSignal(view, referenceTs, vix);
     if (!simple) return null;
+
+    // Step 4 — adaptive VIX-scaled structural stop (mutates simple.stopLoss)
+    const adaptive = this._applyAdaptiveExits(simple, view, spot, vix);
 
     const optionType = simple.direction === 'BUY_CALL' ? 'CE' : 'PE';
 
@@ -251,9 +275,12 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
 
       stopLoss: premiumSL,
       stopLossIndex: simple.stopLoss,
+      stopBasis: simple.stopBasis,
       target: premiumTarget,
       trailingStop: this.cfg.exitRules.trailingStopPct,
       trailingActivationPct: this.cfg.exitRules.trailingActivationPct,
+      maxPremiumLossPct: adaptive.maxPremiumLossPct,
+      breakevenActivationPct: adaptive.breakevenActivationPct,
 
       iv: selectedStrike.iv,
       delta: selectedStrike.delta,
@@ -273,21 +300,300 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       dte: expiry ? getDTE(expiry, referenceTs).toFixed(1) : null,
       timestamp: new Date(referenceTs || Date.now()).toISOString(),
     };
+  }
 
-    this.lastSignal = {
-      direction: simple.direction,
-      score: 3,
-      reason: simple.reason,
+  async _evaluateTrendContinuation(candles, spot, vix, referenceTs, regime = null) {
+    const view = buildTimeframeView(candles);
+    if (view.m5.length < 20) return null;
+
+    // 1. Get current market regime
+    const pcr = regime?.pcr || this.optionsChain.getPCR?.() || 1.0;
+    const regimeView = regime?.regime
+      ? regime
+      : this._regimeDetectorFallback.detect(candles, vix, pcr);
+    
+    // We only trade in TRENDING_UP and TRENDING_DOWN regimes
+    const isDown = /DOWN/.test(regimeView.regime);
+    const isUp = /UP/.test(regimeView.regime);
+    if (!isDown && !isUp) {
+      this.lastSignal = {
+        direction: 'NEUTRAL',
+        score: 0,
+        reason: `regime gate: ${regimeView.regime} (trend-continuation ignores non-trending)`,
+        regime: regimeView.regime,
+      };
+      return null;
+    }
+
+    // 2. Prepare context inputs for evaluateTrendContinuation
+    const vwapState = VWAPEngine.calculate(candles);
+    const prevVwapState = VWAPEngine.calculate(candles.slice(0, -1));
+    
+    const preMarketCtx = this.preMarket.build({
+      candles5m: view.m5,
+      spot,
+      vix,
+      pcr,
+      maxPain: regime?.maxPain || this.optionsChain.getMaxPain?.() || 0,
+      fiiBias: regime?.fiiBias || null,
+      futuresData: null,
+      referenceTs,
+    });
+    
+    const prevClose = candles[candles.length - 2]?.close;
+    const atrAbs = atrFromTail(candles);
+
+    // 3. Call evaluator
+    const tcOpts = this.cfg.trendContinuation || {};
+    const tcResult = evaluateTrendContinuation({
+      regime: regimeView.regime,
+      spot,
+      prevClose,
+      vwap: vwapState?.vwap,
+      prevVwap: prevVwapState?.vwap,
+      pdh: preMarketCtx?.pdh,
+      atrAbs
+    }, tcOpts);
+
+    if (!tcResult) return null;
+
+    // 4. Position parameters
+    const optionType = tcResult.optionType; // 'CE' or 'PE'
+    const expiry = this.optionsChain.currentExpiry;
+    let isExpiryDay = false;
+    if (expiry) {
+      const dte = getDTE(expiry, referenceTs);
+      isExpiryDay = dte < 1;
+    }
+
+    // Force Delta >= 0.50 (ATM/ITM strike selection)
+    const strikeParams = {
+      mode: 'ITM',
+      preferredDelta: 0.6,
+      minDelta: 0.45,
+      maxDelta: 0.85
     };
-
-    log.info(`🎯 SIMPLE TRADE:`, {
-      dir: simple.direction,
-      symbol: trade.symbol,
-      premium: `₹${trade.premium}`,
-      lots,
+    
+    let selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection,
+      ...strikeParams,
     });
 
-    return trade;
+    if (!selectedStrike) {
+      log.info(`No strike selected for ${optionType}`);
+      return null;
+    }
+
+    // 5. Sizing & SL/Target Translation
+    const stopLossIndex = tcResult.stopLossIndex;
+    const targetIndex = tcResult.targetIndex;
+
+    const sizing = this._calculatePositionSize(selectedStrike.price, stopLossIndex, spot, selectedStrike.delta, {});
+    if (!sizing || sizing.lots <= 0) {
+      log.info(`No affordable lot size`);
+      return null;
+    }
+
+    const lots = sizing.lots;
+    const lotSize = this.optionsChain.currentLotSize || this.lotSize;
+
+    // Translate spot SL/TGT to premium via delta
+    const slIndexPts = Math.abs(spot - stopLossIndex);
+    const tgtIndexPts = Math.abs(spot - targetIndex);
+    const absDelta = Math.abs(selectedStrike.delta);
+    
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    let premiumTarget = +(selectedStrike.price + tgtIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumTarget) || premiumTarget < 1) premiumTarget = +(selectedStrike.price * 2.0).toFixed(2);
+
+    // Save state
+    this.lastSignal = {
+      direction: tcResult.direction,
+      score: 8, // A+ setup conviction
+      reason: tcResult.reason,
+      regime: regimeView.regime,
+    };
+
+    log.info(`🎯 TREND_CONT TRADE:`, {
+      dir: tcResult.direction,
+      symbol: selectedStrike.symbol,
+      premium: `₹${selectedStrike.price}`,
+      lots,
+      reason: tcResult.reason,
+    });
+
+    return {
+      action: 'BUY',
+      direction: tcResult.direction,
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize,
+      lots,
+      quantity: lots * lotSize,
+      totalCost: selectedStrike.price * lots * lotSize,
+
+      stopLoss: premiumSL,
+      stopLossIndex,
+      stopBasis: 'structural',
+      target: premiumTarget,
+      trailingStop: this.cfg.exitRules?.trailingStopPct ?? 15,
+      trailingActivationPct: this.cfg.exitRules?.trailingActivationPct ?? 25,
+      maxPremiumLossPct: this.cfg.exitRules?.maxPremiumLossPct ?? 40,
+      breakevenActivationPct: this.cfg.exitRules?.breakevenActivationPct ?? 999,
+
+      iv: selectedStrike.iv,
+      delta: selectedStrike.delta,
+
+      signal: {
+        direction: tcResult.direction,
+        score: 8,
+        confidence: 85,
+        confirmations: 2,
+        setup: tcResult.setup,
+        reason: tcResult.reason,
+      },
+
+      spot,
+      vix,
+      expiry: expiry || null,
+      dte: expiry ? getDTE(expiry, referenceTs).toFixed(1) : null,
+      timestamp: new Date(referenceTs || Date.now()).toISOString(),
+    };
+  }
+
+  _evaluateTrendContinuationIncremental(view, spot, vix, referenceTs, vwapState, smcState, avwap, futBar, fii) {
+    const candles = view.m1;
+    if (view.m5.length < 20) return null;
+
+    // 1. Get current market regime
+    const pcr = fii?.ratio || 1.0;
+    const regimeView = this._regimeDetectorFallback.detect(view.m5, vix, pcr);
+    
+    // We only trade in TRENDING_UP and TRENDING_DOWN regimes
+    const isDown = /DOWN/.test(regimeView.regime);
+    const isUp = /UP/.test(regimeView.regime);
+    if (!isDown && !isUp) {
+      return null;
+    }
+
+    // 2. Prepare context inputs
+    const prevVwapState = VWAPEngine.calculate(candles.slice(0, -1));
+    
+    const preMarketCtx = this.preMarket.build({
+      candles5m: view.m5,
+      spot,
+      vix,
+      pcr,
+      maxPain: 0,
+      fiiBias: fii || null,
+      futuresData: null,
+      referenceTs,
+    });
+    
+    const prevClose = candles[candles.length - 2]?.close;
+    const atrAbs = atrFromTail(candles);
+
+    // 3. Call evaluator
+    const tcOpts = this.cfg.trendContinuation || {};
+    const tcResult = evaluateTrendContinuation({
+      regime: regimeView.regime,
+      spot,
+      prevClose,
+      vwap: vwapState?.vwap,
+      prevVwap: prevVwapState?.vwap,
+      pdh: preMarketCtx?.pdh,
+      atrAbs
+    }, tcOpts);
+
+    if (!tcResult) return null;
+
+    // 4. Position parameters
+    const optionType = tcResult.optionType; // 'CE' or 'PE'
+    const expiry = this.optionsChain.currentExpiry;
+    const refDate = typeof referenceTs === 'string' ? new Date(referenceTs) : referenceTs;
+    const isExpiryDay = expiry && (new Date(expiry) - refDate) / 864e5 < 1;
+
+    // Force Delta >= 0.50 (ATM/ITM strike selection)
+    const strikeParams = {
+      mode: 'ITM',
+      preferredDelta: 0.6,
+      minDelta: 0.45,
+      maxDelta: 0.85
+    };
+    
+    let selectedStrike = this.optionsChain.selectStrike(optionType, {
+      ...this.cfg.strikeSelection,
+      ...strikeParams,
+    });
+
+    if (!selectedStrike) return null;
+
+    // 5. Sizing & SL/Target Translation
+    const stopLossIndex = tcResult.stopLossIndex;
+    const targetIndex = tcResult.targetIndex;
+
+    const sizing = this._calculatePositionSize(selectedStrike.price, stopLossIndex, spot, selectedStrike.delta, {});
+    if (!sizing || sizing.lots <= 0) return null;
+
+    const lots = sizing.lots;
+    const lotSize = this.optionsChain.currentLotSize || this.lotSize;
+
+    // Translate spot SL/TGT to premium via delta
+    const slIndexPts = Math.abs(spot - stopLossIndex);
+    const tgtIndexPts = Math.abs(spot - targetIndex);
+    const absDelta = Math.abs(selectedStrike.delta);
+    
+    let premiumSL = +(selectedStrike.price - slIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumSL) || premiumSL < 1) premiumSL = +(selectedStrike.price * 0.5).toFixed(2);
+
+    let premiumTarget = +(selectedStrike.price + tgtIndexPts * absDelta).toFixed(2);
+    if (!Number.isFinite(premiumTarget) || premiumTarget < 1) premiumTarget = +(selectedStrike.price * 2.0).toFixed(2);
+
+    return {
+      action: 'BUY',
+      direction: tcResult.direction,
+      optionType,
+      symbol: selectedStrike.symbol,
+      strike: selectedStrike.strike,
+      premium: selectedStrike.price,
+      entryPrice: selectedStrike.price,
+      orderType: 'MARKET',
+      lotSize,
+      lots,
+      quantity: lots * lotSize,
+      totalCost: selectedStrike.price * lots * lotSize,
+
+      stopLoss: premiumSL,
+      stopLossIndex,
+      stopBasis: 'structural',
+      target: premiumTarget,
+      trailingStop: this.cfg.exitRules?.trailingStopPct ?? 15,
+      trailingActivationPct: this.cfg.exitRules?.trailingActivationPct ?? 25,
+      maxPremiumLossPct: this.cfg.exitRules?.maxPremiumLossPct ?? 40,
+      breakevenActivationPct: this.cfg.exitRules?.breakevenActivationPct ?? 999,
+
+      iv: selectedStrike.iv,
+      delta: selectedStrike.delta,
+
+      signal: {
+        direction: tcResult.direction,
+        score: 8,
+        setup: tcResult.setup,
+        reason: tcResult.reason,
+      },
+
+      spot,
+      vix,
+      expiry: expiry || null,
+      dte: expiry ? ((new Date(expiry) - refDate) / 864e5).toFixed(1) : null,
+      timestamp: refDate.toISOString ? refDate.toISOString() : new Date(refDate).toISOString(),
+    };
   }
 
   /**
@@ -297,8 +603,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     const m5 = view.m5;
     if (!m5 || m5.length < 60) return null;
 
-    const simple = this._generateSimpleSignal(view, referenceTs);
+    const simple = this._generateSimpleSignal(view, referenceTs, vix);
     if (!simple) return null;
+
+    // Step 4 — adaptive VIX-scaled structural stop (mutates simple.stopLoss)
+    const adaptive = this._applyAdaptiveExits(simple, view, spot, vix);
 
     const optionType = simple.direction === 'BUY_CALL' ? 'CE' : 'PE';
     const expiry = this.optionsChain.currentExpiry;
@@ -340,7 +649,10 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       quantity: lots * lotSize,
       stopLoss: premiumSL,
       stopLossIndex: simple.stopLoss,
+      stopBasis: simple.stopBasis,
       target: premiumTarget,
+      maxPremiumLossPct: adaptive.maxPremiumLossPct,
+      breakevenActivationPct: adaptive.breakevenActivationPct,
       iv: selectedStrike.iv,
       delta: selectedStrike.delta,
       signal: {
@@ -364,8 +676,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     const m5 = view.m5;
     if (!m5 || m5.length < 60) return null;
 
-    const simple = this._generateSimpleSignal(view, referenceTs);
+    const simple = this._generateSimpleSignal(view, referenceTs, vix);
     if (!simple) return null;
+
+    // Step 4 — adaptive VIX-scaled structural stop (mutates simple.stopLoss)
+    const adaptive = this._applyAdaptiveExits(simple, view, spot, vix);
 
     const optionType = simple.direction === 'BUY_CALL' ? 'CE' : 'PE';
     const expiry = this.optionsChain.currentExpiry;
@@ -408,7 +723,10 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       quantity: lots * lotSize,
       stopLoss: premiumSL,
       stopLossIndex: simple.stopLoss,
+      stopBasis: simple.stopBasis,
       target: premiumTarget,
+      maxPremiumLossPct: adaptive.maxPremiumLossPct,
+      breakevenActivationPct: adaptive.breakevenActivationPct,
       iv: selectedStrike.iv,
       delta: selectedStrike.delta,
       signal: {
@@ -481,6 +799,137 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     // Simple moving average of last 'period' TR values
     const recentTR = trValues.slice(-period);
     return recentTR.reduce((a, b) => a + b, 0) / period;
+  }
+
+  /**
+   * Step 4 — VIX-band multiplier for the structural-stop buffer.
+   * Calm tape → tight stop; stressed tape → wider stop. Buffer = ATR × k.
+   */
+  _vixBandMult(vix) {
+    const v = Number(vix);
+    if (!Number.isFinite(v)) return 1.5;
+    if (v < 12) return 1.0;   // calm
+    if (v < 18) return 1.5;   // normal
+    if (v < 25) return 2.0;   // elevated
+    return 2.5;               // high vol
+  }
+
+  /**
+   * Step 4 — VIX-scaled hard premium-loss cap (rule 0 backstop, %).
+   * Higher VIX → option premium swings more → give the trade more room.
+   */
+  _vixPremiumCapPct(vix) {
+    const v = Number(vix);
+    if (!Number.isFinite(v)) return 30;
+    if (v < 12) return 25;
+    if (v < 18) return 30;
+    if (v < 25) return 40;
+    return 50;
+  }
+
+  /**
+   * Step 4 — Adaptive, VIX-scaled structural stop anchored to SMC liquidity.
+   * CE: nearest swing LOW below spot − buffer; PE: nearest swing HIGH above spot + buffer.
+   * buffer = ATR(m5) × VIX-band k. Falls back to the ST band when no swing is found
+   * or the swing is absurdly far (capped at 2.5% of spot).
+   * Mutates `simple.stopLoss` in place and returns exit knobs for the trade object.
+   */
+  _applyAdaptiveExits(simple, view, spot, vix) {
+    const m5 = view?.m5 || [];
+    const dir = simple.direction;
+    const fallback = simple.stopLoss; // Supertrend band
+    const atr = this._calculateATR(m5, 14) || (spot * 0.002);
+    const k = this._vixBandMult(vix);
+    const buffer = atr * k;
+
+    let level = null;
+    try {
+      this.smcEngine.update(m5);
+      const sw = this.smcEngine.swings || {};
+      if (dir === 'BUY_CALL') {
+        const lows = (sw.lows || []).map(s => s && s.price).filter(p => Number.isFinite(p) && p < spot);
+        if (lows.length) level = Math.max(...lows); // closest swing low below spot
+      } else {
+        const highs = (sw.highs || []).map(s => s && s.price).filter(p => Number.isFinite(p) && p > spot);
+        if (highs.length) level = Math.min(...highs); // closest swing high above spot
+      }
+    } catch { level = null; }
+
+    let stop = level != null
+      ? (dir === 'BUY_CALL' ? level - buffer : level + buffer)
+      : fallback;
+
+    // Bound: cap structural distance at 2.5% of spot; sanity-fallback to ST band.
+    const maxDist = spot * 0.025;
+    if (dir === 'BUY_CALL') {
+      if (spot - stop > maxDist) stop = spot - maxDist;
+      if (!(stop < spot) || !Number.isFinite(stop)) stop = fallback;
+    } else {
+      if (stop - spot > maxDist) stop = spot + maxDist;
+      if (!(stop > spot) || !Number.isFinite(stop)) stop = fallback;
+    }
+
+    simple.stopLoss = +Number(stop).toFixed(2);
+    simple.stopBasis = level != null ? 'SMC_LIQUIDITY' : 'ST_BAND';
+    simple.atr = +Number(atr).toFixed(2);
+    simple.vixBandK = k;
+
+    return {
+      maxPremiumLossPct: this._vixPremiumCapPct(vix),
+      breakevenActivationPct: 12, // soften the +5% hair-trigger; let winners breathe
+    };
+  }
+
+  /**
+   * Step 2 — lightweight, deterministic regime classifier for simple mode.
+   * Decouples ST selection from the heavy HMM detector (no per-bar HMM cost).
+   *  - VOLATILE: VIX ≥ 20 (or ATR% ≥ 0.25 when VIX absent) → widen ST, fewer whipsaws.
+   *  - TREND:    Kaufman efficiency ratio ≥ 0.35 over last 20 m5 closes → directional.
+   *  - QUIET:    VIX < 12 (or ATR% < 0.10) and not trending → more sensitive ST.
+   *  - CHOP:     everything else → widen ST to avoid false flips.
+   */
+  _classifySimpleRegime(view, vix) {
+    const m5 = view?.m5 || [];
+    const closes = m5.map(c => c.close);
+    const price = closes[closes.length - 1] || 0;
+    const atr = this._calculateATR(m5, 14) || 0;
+    const atrPct = price ? (atr / price) * 100 : 0;
+
+    const N = Math.min(20, closes.length);
+    let er = 0;
+    if (N >= 5) {
+      const seg = closes.slice(-N);
+      const net = Math.abs(seg[seg.length - 1] - seg[0]);
+      let path = 0;
+      for (let i = 1; i < seg.length; i++) path += Math.abs(seg[i] - seg[i - 1]);
+      er = path > 0 ? net / path : 0;
+    }
+
+    // NOTE: Number(null) === 0 (finite), so guard explicitly for absent VIX.
+    const hasVix = vix != null && Number.isFinite(Number(vix));
+    const v = hasVix ? Number(vix) : NaN;
+    const highVol = hasVix ? v >= 20 : atrPct >= 0.25;
+    const lowVol = hasVix ? v < 12 : atrPct < 0.10;
+
+    if (highVol) return 'VOLATILE';
+    if (er >= 0.35) return 'TREND';
+    if (lowVol) return 'QUIET';
+    return 'CHOP';
+  }
+
+  /**
+   * Step 2 — pick Supertrend (period, multiplier) for the classified regime.
+   * TREND inherits the WFA-tuned base (cfg.indicators.supertrend); other regimes
+   * use cfg.regimeSupertrend overrides. Falls back to base when map is disabled.
+   */
+  _selectSupertrendParams(regimeKey) {
+    const base = this.cfg?.indicators?.supertrend || {};
+    const map = this.cfg?.regimeSupertrend;
+    let chosen = base;
+    if (map?.enabled && regimeKey !== 'TREND' && map[regimeKey]) chosen = map[regimeKey];
+    const period = Number(chosen.period) || Number(base.period) || 7;
+    const multiplier = Number(chosen.multiplier) || Number(base.multiplier) || 2.5;
+    return { period, multiplier };
   }
 
   /**
@@ -622,6 +1071,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     // Skip all SMC/complexity, just use ST(7,2.5) for direction
     if (this.cfg.simpleMode) {
       return this._evaluateSimple(candles, spot, vix, referenceTs);
+    }
+
+    // TREND-CONTINUATION MODE (Path D)
+    if (this.cfg.trendContinuationMode) {
+      return this._evaluateTrendContinuation(candles, spot, vix, referenceTs, regime);
     }
 
     // ─── RUN LTF (1m) INDICATORS ─────────────────────────────────────────
@@ -1101,6 +1555,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       return this._evaluateSimpleIncrementalSync(view, spot, vix, referenceTs);
     }
 
+    // TREND-CONTINUATION MODE
+    if (this.cfg.trendContinuationMode) {
+      return this._evaluateTrendContinuationIncremental(view, spot, vix, referenceTs, vwap, smc, avwap, futBar, fii);
+    }
+
     const structure = preComputedStructure || this.structureDetector.analyzeMultiTF(view);
     
     let setup;
@@ -1113,7 +1572,9 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       setup = this.setupDetector.detect({ view, structure, preMarket: { fii_sentiment: fii?.sentiment, fiiComposite: _fiiCompositeFromFii(fii) }, vwap, smc, avwap });
     }
 
-    if (!setup || !setup.setup) return null;
+    if (!setup || !setup.setup) {
+      return null;
+    }
 
     const optionType = setup.direction === 'BUY_CALL' ? 'CE' : 'PE';
     const expiry = this.optionsChain.currentExpiry;
@@ -1124,10 +1585,14 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       ...this.cfg.strikeSelection, ...strikeParams,
     });
 
-    if (!selectedStrike) return null;
+    if (!selectedStrike) {
+      return null;
+    }
 
     const sizing = this._calculatePositionSize(selectedStrike.price, setup.stopLoss, spot, selectedStrike.delta, this._currentSizingOptions);
-    if (!sizing || sizing.lots <= 0) return null;
+    if (!sizing || sizing.lots <= 0) {
+      return null;
+    }
 
     const slIndexPts = Math.abs(spot - setup.stopLoss);
     const absDelta = Math.abs(selectedStrike.delta);
@@ -1160,6 +1625,11 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     // SIMPLE MODE: Supertrend-only trend following
     if (this.cfg.simpleMode) {
       return this._evaluateSimpleIncremental(view, spot, vix, referenceTs);
+    }
+
+    // TREND-CONTINUATION MODE
+    if (this.cfg.trendContinuationMode) {
+      return this._evaluateTrendContinuationIncremental(view, spot, vix, referenceTs, vwap, smc, avwap, futBar, fii);
     }
 
     const structure = preComputedStructure || this.structureDetector.analyzeMultiTF(view);

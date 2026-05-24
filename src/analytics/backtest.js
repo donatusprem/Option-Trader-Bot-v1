@@ -154,7 +154,7 @@ export class BacktestEngine {
         dailyTrades = 0; dailyDirection = null; lastDate = barDate; 
         mockOptionsChain.currentExpiry = getNextWeeklyExpiry(barDt);
       }
-      if (dailyTrades >= 1) continue;
+      if (dailyTrades >= (p.maxTradesPerDay ?? 1)) continue;
       const tMin = barDt.getHours() * 60 + barDt.getMinutes();
       if (interval !== 'day' && (tMin < 9 * 60 + 30 || tMin >= 15 * 60 + 15)) continue;
 
