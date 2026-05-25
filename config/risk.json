@@ -1,6 +1,6 @@
 {
-  "kelly": {
-    "mode": "deprecated-use-1pct-risk",
+  "_archived_kelly": {
+    "_note": "Archived 2026-05-25. Kelly sizing was superseded by fixed-percent risk (riskPerTrade below). The Kelly math (fractionalKelly, riskConstrainedKelly) still lives in src/utils/math.js and is used for EOD reporting only — kellyMultiplier per-regime comes from regime-detector-v2.js. Do NOT remove this block without updating that comment.",
     "fractionMultiplier": 0.5,
     "alpha": 0.30,
     "beta": 0.05,

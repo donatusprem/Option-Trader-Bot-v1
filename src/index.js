@@ -8,7 +8,7 @@
  */
 
 import 'dotenv/config';
-import { createLogger } from './utils/logger.js';
+import { createLogger, setLogSilent } from './utils/logger.js';
 import { isMarketOpen, nowIST, formatDate, formatDateTime, getNextWeeklyExpiry } from './utils/date-utils.js';
 import KiteClient from './core/kite-client.js';
 import MarketDataEngine from './core/market-data.js';
@@ -38,6 +38,13 @@ import riskConfig from '../config/risk.json' with { type: 'json' };
 import strategyConfig from '../config/strategies.json' with { type: 'json' };
 
 const log = createLogger('Main');
+
+// ─── Silent Mode ─────────────────────────────────────────────────────────────
+// Suppress console output when LOG_SILENT=1 env var is set,
+// or when the --silent CLI flag is passed (e.g. during WFA batch runs).
+if (process.env.LOG_SILENT === '1' || process.argv.includes('--silent')) {
+  setLogSilent(true);
+}
 
 class TradingSystem {
   constructor() {

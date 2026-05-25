@@ -2,6 +2,12 @@
  * Date & time utilities for Indian market hours, expiry calculations.
  */
 
+import { readFileSync } from 'fs';
+import { fileURLToPath } from 'url';
+import path from 'path';
+
+const __dirname = path.dirname(fileURLToPath(import.meta.url));
+
 const IST_OFFSET = 5.5 * 60 * 60 * 1000; // +5:30 in ms
 export const DAY_MAP = { 'Monday': 1, 'Tuesday': 2, 'Wednesday': 3, 'Thursday': 4, 'Friday': 5 };
 
@@ -153,17 +159,39 @@ export function getNiftyExpiryPrefix(expiryDate, targetDayOfWeek = 2) {
   }
 }
 
-/** Public holidays — extend as needed (YYYY-MM-DD format) */
-const HOLIDAYS_2026 = new Set([
-  '2026-01-26', '2026-02-26', '2026-03-14', '2026-03-26',
-  '2026-03-31', '2026-04-03', '2026-04-14', '2026-05-01',
-  '2026-06-17', '2026-07-07', '2026-08-15', '2026-08-26',
-  '2026-10-02', '2026-10-15', '2026-10-21', '2026-10-22',
-  '2026-11-04', '2026-11-10', '2026-12-25'
-]);
+/**
+ * Public holidays loaded from config/holidays.json at startup.
+ * Falls back to a static 2026 set if the file is unavailable.
+ * To add a new year, edit config/holidays.json — no code change required.
+ */
+function _loadHolidays() {
+  try {
+    const raw = readFileSync(
+      path.resolve(__dirname, '../../config/holidays.json'),
+      'utf-8'
+    );
+    const data = JSON.parse(raw);
+    const all = [];
+    for (const year of Object.keys(data)) {
+      if (Array.isArray(data[year])) all.push(...data[year]);
+    }
+    return new Set(all);
+  } catch (_) {
+    // Static fallback — keeps the system functional if the file is missing
+    return new Set([
+      '2026-01-26', '2026-02-26', '2026-03-14', '2026-03-26',
+      '2026-03-31', '2026-04-03', '2026-04-14', '2026-05-01',
+      '2026-06-17', '2026-07-07', '2026-08-15', '2026-08-26',
+      '2026-10-02', '2026-10-15', '2026-10-21', '2026-10-22',
+      '2026-11-04', '2026-11-10', '2026-12-25'
+    ]);
+  }
+}
+
+const HOLIDAYS = _loadHolidays();
 
 export function isHoliday(date) {
-  return HOLIDAYS_2026.has(formatDate(date));
+  return HOLIDAYS.has(formatDate(date));
 }
 
 export function isTradingDay(date) {

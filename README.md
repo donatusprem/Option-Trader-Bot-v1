@@ -80,3 +80,16 @@ To ensure the bot doesn't become obsolete when market conditions change, the fol
 - [ ] **Step 4:** Implement the "Kill Switch" and Risk Management logic.
 - [ ] **Step 5:** Deploy to Paper Trading for 1 month.
 - [ ] **Step 6:** Live deployment with small "micro-lot" positions.
+
+---
+
+## 8. CLI Flags & Environment Variables
+
+| Variable / Flag | Where | Effect |
+| :--- | :--- | :--- |
+| `LOG_SILENT=1` | env var | Suppresses **all** console log output. File transports (error.log, combined.log, trades.log) are also silenced. Useful during WFA batch runs to avoid terminal spam. |
+| `--silent` | CLI arg to `node src/index.js` | Same effect as `LOG_SILENT=1`. Example: `node src/index.js --silent` |
+| `TRADING_MODE=live` | env var | Switches the bot from paper simulation to live order execution. Requires `LIVE_TRADING_ACK` to also be set. |
+| `PAPER_CAPITAL=<amount>` | env var | Override the starting capital for paper trading (default: ₹12,000). Example: `PAPER_CAPITAL=50000`. |
+| `LIVE_TRADING_ACK=I_UNDERSTAND_OPTIONS_RISK` | env var | Security acknowledgement required before live trades are executed. Must be set explicitly. |
+| `WEBHOOK_URL=<url>` | env var | If set, the bot will POST trade events (open/close) as JSON to this URL (e.g. Telegram bot webhook). |

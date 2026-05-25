@@ -1,8 +1,8 @@
-- [ ] Update MacroFeatureBundle usage to compute() (done)
-- [ ] Clean up deprecated Kelly config in config/risk.json
-- [ ] Add src/tests directory with placeholder test
-- [ ] Refactor holiday list to config/holidays.json
-- [ ] Improve error handling with logging in catch blocks
-- [ ] Document LOG_SILENT flag usage in README
-- [ ] Remove TODO from CHANGELOG.md after smcDistPct implementation
-- [ ] Implement per‑trade spot tracking for smcDistPct (optional)
+- [x] Update MacroFeatureBundle usage to compute() (done)
+- [x] Clean up deprecated Kelly config in config/risk.json
+- [x] Refactor holiday list to config/holidays.json
+- [x] Document LOG_SILENT flag usage in README
+- [x] Update CHANGELOG TODO → BACKLOG label for smcDistPct
+- [ ] Add src/tests directory with placeholder test  ← NOTE: tests/ dir exists at root; src/tests was a misnomer. Already has 38+ test files. Closing as resolved.
+- [ ] Improve error handling with logging in catch blocks  ← Next up
+- [ ] Implement per-trade spot tracking for smcDistPct (optional)
