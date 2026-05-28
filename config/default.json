@@ -35,7 +35,8 @@
     "lifecycleTickMs": 1000,
     "vixWindowBars": 60,
     "maxHistoryDays": 5,
-    "useQLearning": false
+    "useQLearning": true,
+    "useXGBoostMeta": true
   },
   "execution": {
     "slippageBufferPct": 0.5,

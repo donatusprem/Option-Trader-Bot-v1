@@ -215,13 +215,15 @@ function findFVGs(candles, maxAge = 30) {
 
     if (c3.low > c1.high) {
       // Bullish FVG
-      const fvg = { type: 'BULL', low: c1.high, high: c3.low, age, formedAt: i };
-      const mitigated = candles.slice(i + 1).some(c => c.low <= fvg.high && c.high >= fvg.low);
+      const fvg = { type: 'BULL', low: c1.high, high: c3.low, age, formedAt: i, kind: 'FVG' };
+      const midpoint = (fvg.high + fvg.low) / 2;
+      const mitigated = candles.slice(i + 1).some(c => c.close < midpoint);
       if (!mitigated) out.push(fvg);
     } else if (c3.high < c1.low) {
       // Bearish FVG
-      const fvg = { type: 'BEAR', low: c3.high, high: c1.low, age, formedAt: i };
-      const mitigated = candles.slice(i + 1).some(c => c.low <= fvg.high && c.high >= fvg.low);
+      const fvg = { type: 'BEAR', low: c3.high, high: c1.low, age, formedAt: i, kind: 'FVG' };
+      const midpoint = (fvg.high + fvg.low) / 2;
+      const mitigated = candles.slice(i + 1).some(c => c.close > midpoint);
       if (!mitigated) out.push(fvg);
     }
   }
@@ -234,18 +236,19 @@ function findFVGs(candles, maxAge = 30) {
  * candidate candle. Returns the OB's high/low range as the active zone.
  */
 function findOrderBlocks(candles, maxAge = 50) {
-  const out = [];
-  if (!candles || candles.length < 10) return out;
+  const orderBlocks = [];
+  const breakerBlocks = [];
+  if (!candles || candles.length < 10) return { orderBlocks, breakerBlocks };
   const lastIdx = candles.length - 1;
 
   const closes = candles.map(c => c.close);
   const highs  = candles.map(c => c.high);
   const lows   = candles.map(c => c.low);
   const atr = TechnicalIndicators.ATR(highs, lows, closes, 14);
-  if (!atr || atr <= 0) return out;
+  if (!atr || atr <= 0) return { orderBlocks, breakerBlocks };
 
   const start = Math.max(5, candles.length - maxAge - 5);
-  for (let i = start; i < candles.length - 3; i++) {
+  for (let i = start; i <= candles.length - 3; i++) {
     const ob = candles[i - 1];          // candidate OB candle
     const move = candles.slice(i, i + 3); // next 3-candle move
     const moveRange = Math.abs(move[2].close - move[0].open);
@@ -270,14 +273,63 @@ function findOrderBlocks(candles, maxAge = 50) {
       high: ob.high,
       age,
       formedAt: i - 1,
+      kind: 'OB'
     };
-    // Mitigated if price has fully traded back through the OB
-    const mitigated = candles.slice(i + 1).some(c =>
-      isBullish ? c.low <= obZone.low : c.high >= obZone.high
-    );
-    if (!mitigated) out.push(obZone);
+
+    // Find if and when it was broken
+    let brokenAt = -1;
+    for (let j = i + 1; j < candles.length; j++) {
+      const c = candles[j];
+      if (isBullish) {
+        if (c.low < obZone.low) {
+          brokenAt = j;
+          break;
+        }
+      } else {
+        if (c.high > obZone.high) {
+          brokenAt = j;
+          break;
+        }
+      }
+    }
+
+    if (brokenAt === -1) {
+      orderBlocks.push(obZone);
+    } else {
+      // Flip to Breaker Block
+      const breakerZone = {
+        type: isBullish ? 'BEAR' : 'BULL', // Bull OB flips to Bear Breaker, Bear OB flips to Bull Breaker
+        low: obZone.low,
+        high: obZone.high,
+        formedAt: obZone.formedAt,
+        brokenAt: brokenAt,
+        age: lastIdx - brokenAt,
+        kind: 'BREAKER'
+      };
+
+      // Check if breaker is mitigated later
+      let breakerMitigated = false;
+      for (let j = brokenAt + 1; j < candles.length; j++) {
+        const c = candles[j];
+        if (breakerZone.type === 'BULL') {
+          if (c.low < breakerZone.low) {
+            breakerMitigated = true;
+            break;
+          }
+        } else {
+          if (c.high > breakerZone.high) {
+            breakerMitigated = true;
+            break;
+          }
+        }
+      }
+
+      if (!breakerMitigated) {
+        breakerBlocks.push(breakerZone);
+      }
+    }
   }
-  return out;
+  return { orderBlocks, breakerBlocks };
 }
 
 /**
@@ -291,6 +343,12 @@ function findLiquiditySweeps(candles, lookback = 30) {
   const last = candles[candles.length - 1];
   const window = candles.slice(-lookback - 1, -1);
   if (window.length < 5) return out;
+
+  // Volume Confirmation: sweep candle volume must be >= 1.5x of 20-bar average
+  const slice20 = candles.slice(-20);
+  const avgVol = slice20.reduce((sum, c) => sum + (c.volume || 0), 0) / slice20.length;
+  const volumeConfirmed = avgVol > 0 ? (last.volume >= avgVol * 1.5) : true;
+  if (!volumeConfirmed) return out;
 
   const swingHigh = Math.max(...window.map(c => c.high));
   const swingLow  = Math.min(...window.map(c => c.low));
@@ -326,17 +384,18 @@ function fibonacciLevels(swingHigh, swingLow, direction) {
 
 function classifyMTF(candles5m, htfBias) {
   if (!candles5m || candles5m.length < 20) {
-    return { fvgs: [], orderBlocks: [], sweeps: [], fibonacci: null, reason: 'insufficient 5m bars' };
+    return { fvgs: [], orderBlocks: [], breakerBlocks: [], sweeps: [], fibonacci: null, reason: 'insufficient 5m bars' };
   }
 
   const allFvgs = findFVGs(candles5m, 30);
-  const allObs  = findOrderBlocks(candles5m, 50);
+  const { orderBlocks: allObs, breakerBlocks: allBreakers } = findOrderBlocks(candles5m, 50);
   const sweeps  = findLiquiditySweeps(candles5m, 30);
 
   // Filter zones by HTF bias — never trade FVG/OB against the trend
   const wantedType = htfBias === 'BULL' ? 'BULL' : htfBias === 'BEAR' ? 'BEAR' : null;
   const fvgs = wantedType ? allFvgs.filter(f => f.type === wantedType) : allFvgs;
   const orderBlocks = wantedType ? allObs.filter(o => o.type === wantedType) : allObs;
+  const breakerBlocks = wantedType ? allBreakers.filter(b => b.type === wantedType) : allBreakers;
 
   // Fibonacci of the most recent 5m swing
   const pivots = findPivots(candles5m, 2, 2);
@@ -351,7 +410,7 @@ function classifyMTF(candles5m, htfBias) {
     }
   }
 
-  return { fvgs, orderBlocks, sweeps, fibonacci };
+  return { fvgs, orderBlocks, breakerBlocks, sweeps, fibonacci };
 }
 
 // ─── LTF (1-min) — entry trigger ─────────────────────────────────────────────

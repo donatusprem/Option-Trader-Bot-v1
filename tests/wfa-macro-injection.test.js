@@ -53,3 +53,37 @@ test('Phase 3: missing compositeScore packs to null (no-op for setup-detector)',
   assert.equal(_fiiCompositeFromFii(null), null);
   assert.equal(_fiiCompositeFromFii({ compositeScore: 'not-a-number' }), null);
 });
+
+test('Phase 7.0: static precomputeState correctly tracks rollover and injects fii.compositeScore', async () => {
+  const stubBundle = {
+    compute: ({ fii, barDate, dayOpen, prevDayClose }) => {
+      if (barDate === '2024-05-24') return { fiiComposite: { score: 0.12 } };
+      if (barDate === '2024-05-27') return { fiiComposite: { score: 0.34 } };
+      return { fiiComposite: { score: 0.56 } };
+    }
+  };
+
+  const minuteData = [
+    { date: new Date('2024-05-24T09:15:00Z'), open: 22000, high: 22050, low: 21990, close: 22010, volume: 1000 },
+    { date: new Date('2024-05-24T09:16:00Z'), open: 22010, high: 22020, low: 22000, close: 22005, volume: 1000 },
+    { date: new Date('2024-05-27T09:15:00Z'), open: 22100, high: 22150, low: 22090, close: 22120, volume: 1000 },
+  ];
+
+  const vixHistory = {};
+  const fiiHistory = {};
+  const dailyData = [];
+
+  const states = await BacktestEngineV5.precomputeState(
+    minuteData,
+    vixHistory,
+    fiiHistory,
+    dailyData,
+    { featureBundle: stubBundle }
+  );
+
+  assert.equal(states.length, 3);
+  assert.equal(states[0].fii.compositeScore, 0.12);
+  assert.equal(states[1].fii.compositeScore, 0.12);
+  assert.equal(states[2].fii.compositeScore, 0.34);
+});
+

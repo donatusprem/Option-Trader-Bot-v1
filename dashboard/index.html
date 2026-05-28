@@ -733,7 +733,48 @@ function App() {
   const [liveHealth, setLiveHealth] = useState(null);
   const [liveStrategyConfig, setLiveStrategyConfig] = useState(null);
   const [liveMacro, setLiveMacro] = useState(null);
+  const [realCandles, setRealCandles] = useState(null);
   const [toast, setToast] = useState(null);
+
+  // Dynamic candle fetching for live sector
+  useEffect(() => {
+    if (!wsConnected || sectorId !== 'nifty') {
+      setRealCandles(null);
+      return;
+    }
+    const intervalMap = {
+      '1m': 'minute',
+      '5m': '5minute',
+      '15m': '15minute',
+      '75m': '75minute',
+      'D': 'day'
+    };
+    const interval = intervalMap[tf] || '5minute';
+    fetch(`/api/candles?interval=${interval}`)
+      .then(res => res.json())
+      .then(data => {
+        if (Array.isArray(data)) {
+          const formatted = data.map(c => ({
+            o: c.open,
+            h: c.high,
+            l: c.low,
+            c: c.close,
+            v: c.volume,
+            t: new Date(c.time * 1000).toTimeString().slice(0, 5)
+          }));
+          setRealCandles(formatted);
+        }
+      })
+      .catch(err => console.error('Failed to fetch candles', err));
+  }, [sectorId, tf, wsConnected]);
+
+  // Clear mock data upon live server connection
+  useEffect(() => {
+    if (wsConnected) {
+      setPositionsBySector(prev => ({ ...prev, nifty: [] }));
+      setTradesBySector(prev => ({ ...prev, nifty: [] }));
+    }
+  }, [wsConnected]);
 
   useEffect(() => {
     document.documentElement.setAttribute('data-density', tweaks.density);
@@ -865,8 +906,9 @@ function App() {
           if (data.mode) setMode(data.mode);
           if (data.market?.niftySpot) setSpot(data.market.niftySpot);
           if (data.market?.indiaVIX) setVix(data.market.indiaVIX);
-          if (data.openTrades?.length) setPositionsBySector(prev => ({ ...prev, nifty: data.openTrades.map(normPos) }));
-          if (data.todayTrades?.length) setTradesBySector(prev => ({ ...prev, nifty: data.todayTrades.map(normTrade) }));
+          // Directly set open positions and today's trades to clear mock items
+          if (data.openTrades) setPositionsBySector(prev => ({ ...prev, nifty: data.openTrades.map(normPos) }));
+          if (data.todayTrades) setTradesBySector(prev => ({ ...prev, nifty: data.todayTrades.map(normTrade) }));
           if (data.signal) setLiveSignal(data.signal);
           if (data.regime) setLiveRegime(data.regime);
           if (data.risk) setLiveRisk(data.risk);
@@ -895,9 +937,44 @@ function App() {
           break;
         case 'mode-change': if (data?.mode) setMode(data.mode); break;
         case 'log': setLogs(prev => [data, ...prev].slice(0,500)); break;
-        case 'candle-update': setLiveCandle(data); break;
+        case 'candle-update':
+          setLiveCandle(data);
+          setRealCandles(prev => {
+            if (!prev || !prev.length) return prev;
+            const updated = [...prev];
+            const last = updated[updated.length - 1];
+            last.c = data.close || data.c || last.c;
+            last.h = Math.max(last.h, data.high || data.h || last.h);
+            last.l = Math.min(last.l, data.low || data.l || last.l);
+            return updated;
+          });
+          break;
         case 'candle-closed':
-          setLiveCandles(prev => { const updated = [...(prev || []), data]; return updated.slice(-60); });
+          // Re-fetch from clean server-side resampler
+          const closedIntervalMap = {
+            '1m': 'minute',
+            '5m': '5minute',
+            '15m': '15minute',
+            '75m': '75minute',
+            'D': 'day'
+          };
+          const closedInterval = closedIntervalMap[tf] || '5minute';
+          fetch(`/api/candles?interval=${closedInterval}`)
+            .then(res => res.json())
+            .then(d => {
+              if (Array.isArray(d)) {
+                const formatted = d.map(c => ({
+                  o: c.open,
+                  h: c.high,
+                  l: c.low,
+                  c: c.close,
+                  v: c.volume,
+                  t: new Date(c.time * 1000).toTimeString().slice(0, 5)
+                }));
+                setRealCandles(formatted);
+              }
+            })
+            .catch(err => console.error(err));
           break;
         case 'analysis': setLiveAnalysis(data); break;
         case 'macro-update': setLiveMacro(data); break;
@@ -1057,11 +1134,11 @@ function App() {
                 <div className="panel-head">
                   <div className="panel-title"><span className="num">01</span>{sector.name} · Live</div>
                   <div className="panel-actions" style={{gap:10}}>
-                    <span className="muted mono" style={{fontSize:10}}>SMC OVERLAYS</span>
+                    <span className="muted mono" style={{fontSize:10}}>{realCandles ? 'LIVE METRICS' : 'SMC OVERLAYS'}</span>
                     <div className="seg">{['1m','5m','15m','75m','D'].map(t => <button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div>
                   </div>
                 </div>
-                <SmcChart candles={market.candles5m} overlays={market.overlays} spot={spot} timeframe={tf}/>
+                <SmcChart candles={realCandles || (tf === '1m' ? market.candles1m : tf === '15m' ? market.candles15m : market.candles5m)} overlays={realCandles ? { zones: [], levels: [], triggers: [] } : market.overlays} spot={spot} timeframe={tf}/>
               </section>
               <section className="panel chain-panel" style={{flex:0.95,minHeight:280}}>
                 <div className="panel-head">
@@ -1227,7 +1304,7 @@ function Ribbon({ spot, chain, sector, showPCR, showPreMarket, liveRegime, liveS
       {showPCR&&(<><div className="ribbon-cell"><span className="ribbon-label">PCR</span><span className="ribbon-value">{pcr}</span><span className="muted mono" style={{fontSize:10}}>· {pcrBias}</span></div>
       <div className="ribbon-cell"><span className="ribbon-label">Max Pain</span><span className="ribbon-value">{maxPainStrike}</span><span className="muted mono" style={{fontSize:10}}>· {maxPainStrike ? ((spot-maxPainStrike)/spot*100).toFixed(2) : '—'}%</span></div></>)}
       <div className="ribbon-cell"><span className="ribbon-label">Regime</span><span className="regime-strip"><span className={`regime-tag ${regimeCls}`}>{regimeLabel}</span><span className="regime-bar"><div style={{width:`${regimePct}%`}}/></span><span className="ribbon-value">{regimePct}%</span></span></div>
-      <div className="ribbon-cell"><span className="ribbon-label">HTF Bias</span><span className={`ribbon-value ${htfBias==='BULL'?'up':htfBias==='BEAR'?'down':'muted'}`}>{htfBias}</span><span className="muted mono" style={{fontSize:10}}>15m · {liveSignal?.structure?.bos ? 'BoS confirmed' : `BoS @ ${(sector.base+sector.vol*0.8).toFixed(0)}`}</span></div>
+      <div className="ribbon-cell"><span className="ribbon-label">HTF Bias</span><span className={`ribbon-value ${htfBias==='BULL'?'up':htfBias==='BEAR'?'down':'muted'}`}>{htfBias}</span><span className="muted mono" style={{fontSize:10}}>{liveSignal?.setup === 'VWAP_CROSS' ? 'VWAP Crossover Strategy' : `15m · ${liveSignal?.structure?.bos ? 'BoS confirmed' : `BoS @ ${(sector.base+sector.vol*0.8).toFixed(0)}`}`}</span></div>
       {showPreMarket&&(<div className="ribbon-cell"><span className="ribbon-label">Pre-Market</span><span className="ribbon-value">PDH <b className="up">{pdh.toFixed?.(0) ?? pdh}</b></span><span className="ribbon-value muted">PDL <b>{pdl.toFixed?.(0) ?? pdl}</b></span><span className="ribbon-value muted">ORH <b>{orh.toFixed?.(0) ?? orh}</b> · ORL <b>{orl.toFixed?.(0) ?? orl}</b></span></div>)}
       <div className="ribbon-cell flex" style={{justifyContent:'flex-end'}}>
         <div className="event-clock">
@@ -1282,7 +1359,7 @@ function MacroRibbon({ macro }) {
 }
 
 function PnlHero({ positions, openPnl, cumPnl, wr, botStatus, sector, liveRisk, trades }) {
-  const dayTotal=openPnl+cumPnl, direction=dayTotal>=0?'up':'down', sign=dayTotal>=0?'+':'−';
+  const dayTotal = cumPnl, direction = dayTotal >= 0 ? 'up' : 'down', sign = dayTotal >= 0 ? '+' : '−';
   const fmt=v=>Math.abs(v).toLocaleString('en-IN',{maximumFractionDigits:0});
   const statusMap={running:{cls:'running',label:'Running'},cooldown:{cls:'cooldown',label:'Cooldown · 3-loss streak'},halted:{cls:'halted',label:'Halted · DDL hit'}};
   const s=statusMap[botStatus]||statusMap.running;
@@ -1377,50 +1454,96 @@ function Pipeline({ candles15m, candles5m, candles1m, spot, sector, liveSignal, 
   // Live signal carries setup.htf/mtf/ltf gate truth — use it when present
   const live = liveSignal?.setup;
   const liveDir = liveSignal?.direction || liveSignal?.setup?.direction;
-  const isBear = live ? liveDir === 'PUT' : sector.bias==='BEAR';
-  const isNone = live ? !liveDir || liveDir === 'NEUTRAL' : sector.bias==='NONE';
-  const liveRangeRegime = liveRegime?.regime === 'RANGEBOUND';
-  const isRange = live ? liveRangeRegime : sector.regime==='RANGE';
-  const dirLbl = live ? (liveDir==='PUT'?'BEAR':liveDir==='CALL'?'BULL':'NONE') : sector.bias;
 
-  const htfStatus = live
-    ? (liveSignal?.structure?.bos || live.htf?.bos ? 'pass' : isNone ? 'fail' : 'wait')
-    : (isNone ? 'fail' : 'pass');
-  const mtfStatus = live
-    ? (live.mtf?.zonesAvailable && live.mtf?.hitZoneType ? 'pass' : isRange ? 'wait' : 'wait')
-    : (isNone ? 'wait' : isRange ? 'wait' : 'pass');
-  const ltfStatus = live
-    ? (live.ltf?.trigger?.type || liveSignal?.setupType ? 'pass' : 'wait')
-    : (isNone || isRange ? 'wait' : 'pass');
+  const isVwapCross = liveSignal?.setup === 'VWAP_CROSS';
 
-  // C7: Gate details — use live signal data when present, fall back to synthetic
-  const htfDetails = live?.htf
-    ? [['Swing High', live.htf.swingHigh ? `${live.htf.swingHigh}` : `${(spot+sector.vol*2.8).toFixed(0)}`],
-       ['BoS', live.htf.bos ? `${live.htf.bosLevel||''} · confirmed` : 'pending'],
-       ['ATR(14)', live.htf.atr ? `${live.htf.atr.toFixed?.(1)||live.htf.atr}` : `${(sector.vol*1.7).toFixed(1)}`],
-       ['Structure', liveSignal?.structure?.trend || (isBear?'Bearish':'Bullish')]]
-    : [['Swing High',`${(spot+sector.vol*2.8).toFixed(0)}`],['BoS',`${(spot-sector.vol).toFixed(0)} · aligned`],['Next opposing',`PDH ${(spot+sector.vol*2.8).toFixed(0)}`],['ATR(14)',`${(sector.vol*1.7).toFixed(1)}`]];
-  const mtfZoneType = live?.mtf?.hitZoneType || (isBear?'Bearish OB':'Bullish OB');
-  const mtfDetails = live?.mtf
-    ? [['Zone type', mtfZoneType],
-       ['Range', live.mtf.zoneRange || `${(spot-sector.vol*0.6).toFixed(0)} – ${(spot-sector.vol*0.2).toFixed(0)}`],
-       ['Touch', live.mtf.touchCount ? `${live.mtf.touchCount}${live.mtf.touchCount===1?'st':live.mtf.touchCount===2?'nd':'th'}` : '1st'],
-       ['Confluence', live.mtf.confluence || 'OB + 5m FVG']]
-    : [['Zone type',isBear?'Bearish OB':'Bullish OB'],['Range',`${(spot-sector.vol*0.6).toFixed(0)} – ${(spot-sector.vol*0.2).toFixed(0)}`],['Touch','1st'],['Confluence','OB + 5m FVG']];
-  const triggerType = live?.ltf?.trigger?.type || liveSignal?.setupType;
-  const ltfDetails = live?.ltf
-    ? [['Trigger', triggerType || (isBear?'1m Pin':'1m Engulf')],
-       ['Body / ATR', live.ltf.trigger?.bodyAtr ? `${live.ltf.trigger.bodyAtr.toFixed?.(2)||live.ltf.trigger.bodyAtr}×` : '1.42×'],
-       ['Volume', live.ltf.trigger?.volumeRatio ? `${live.ltf.trigger.volumeRatio.toFixed?.(1)||live.ltf.trigger.volumeRatio}× avg` : '2.1× avg'],
-       ['Wick rejection', live.ltf.trigger?.wickPct ? `${(live.ltf.trigger.wickPct*100).toFixed?.(0)||live.ltf.trigger.wickPct}%` : 'Lower 38%']]
-    : [['Trigger',isBear?'1m Pin':'1m Engulf'],['Body / ATR','1.42×'],['Volume','2.1× avg'],['Wick rejection','Lower 38%']];
+  let gates = [];
+  let allPass = false;
+  let isBear = false;
 
-  const gates=[
-    { num:'01', tf:'15m HTF', kind:'htf', title:'Higher-TF Bias', status:htfStatus, mini:candles15m.slice(-18), primary:isNone?'NONE · range-bound':`${dirLbl} · Break of Structure ${htfStatus==='pass'?'confirmed':'pending'}`, details:htfDetails },
-    { num:'02', tf:'5m MTF', kind:'mtf', title:'Institutional Zone', status:mtfStatus, mini:candles5m.slice(-18), primary:isRange?'No zone at price · waiting':`${mtfZoneType} tap · 5m order block`, details:mtfDetails },
-    { num:'03', tf:'1m LTF', kind:'ltf', title:'Entry Trigger', status:ltfStatus, mini:candles1m.slice(-18), primary:(isNone||isRange)?'Awaiting trigger candle':`${triggerType || (isBear?'Pin bar reject':'Engulfing candle')} · aligned ${dirLbl.toLowerCase()}`, details:ltfDetails },
-  ];
-  const allPass=gates.every(g=>g.status==='pass');
+  if (isVwapCross) {
+    isBear = liveSignal?.direction === 'BUY_PUT';
+    const isTrending = liveRegime?.regime === 'TRENDING_UP' || liveRegime?.regime === 'TRENDING_DOWN';
+    const isRange = liveRegime?.regime === 'RANGE';
+    const htfStatus = isTrending ? 'pass' : (isRange ? 'fail' : 'wait');
+    
+    const isInsufficient = liveSignal?.reason?.includes?.('insufficient');
+    const mtfStatus = isInsufficient ? 'fail' : (liveSignal?.direction && liveSignal?.direction !== 'NEUTRAL' ? 'pass' : 'wait');
+    const ltfStatus = isInsufficient ? 'fail' : (liveSignal?.direction && liveSignal?.direction !== 'NEUTRAL' ? 'pass' : 'wait');
+
+    const emaSlopeDesc = liveRegime?.regime === 'TRENDING_UP' ? 'Bullish' : (liveRegime?.regime === 'TRENDING_DOWN' ? 'Bearish' : 'Neutral');
+
+    const htfDetails = [
+      ['Regime', liveRegime?.regime || 'detecting...'],
+      ['PCR', liveRegime?.pcr ? liveRegime.pcr.toFixed(2) : '—'],
+      ['Confidence', liveRegime?.confidence ? `${liveRegime.confidence.toFixed(1)}%` : '—']
+    ];
+
+    const mtfDetails = [
+      ['Spot Price', spot ? `₹${spot.toFixed(2)}` : '—'],
+      ['Max SD limit', '2.5'],
+      ['PCR Band', liveRegime?.pcrBand || 'NEUTRAL']
+    ];
+
+    const ltfDetails = [
+      ['EMA(21) Slope', emaSlopeDesc],
+      ['Cross Lookback', '2 bars'],
+      ['Trigger State', liveSignal?.reason || 'waiting']
+    ];
+
+    gates = [
+      { num:'01', tf:'15m HTF', kind:'htf', title:'Regime Alignment', status:htfStatus, mini:candles15m.slice(-18), primary: isRange ? 'Regime is RANGE (Breakout/Momentum gated out)' : (isTrending ? `Regime is ${liveRegime.regime} · Momentum allowed` : 'Waiting for regime detection'), details:htfDetails },
+      { num:'02', tf:'5m MTF', kind:'mtf', title:'VWAP Bands Guard', status:mtfStatus, mini:candles5m.slice(-18), primary: isInsufficient ? `Error: ${liveSignal.reason}` : (liveSignal?.direction !== 'NEUTRAL' ? 'VWAP bands and distance verified' : 'Monitoring VWAP bands and distance'), details:mtfDetails },
+      { num:'03', tf:'1m LTF', kind:'ltf', title:'Crossover Trigger', status:ltfStatus, mini:candles1m.slice(-18), primary: liveSignal?.direction !== 'NEUTRAL' ? `Crossover Triggered: ${liveSignal.reason}` : 'Awaiting fresh VWAP cross + EMA slope alignment', details:ltfDetails },
+    ];
+    allPass = gates.every(g=>g.status==='pass');
+  } else {
+    isBear = live ? liveDir === 'PUT' : sector.bias==='BEAR';
+    const isNone = live ? !liveDir || liveDir === 'NEUTRAL' : sector.bias==='NONE';
+    const liveRangeRegime = liveRegime?.regime === 'RANGEBOUND';
+    const isRange = live ? liveRangeRegime : sector.regime==='RANGE';
+    const dirLbl = live ? (liveDir==='PUT'?'BEAR':liveDir==='CALL'?'BULL':'NONE') : sector.bias;
+
+    const htfStatus = live
+      ? (liveSignal?.structure?.bos || live.htf?.bos ? 'pass' : isNone ? 'fail' : 'wait')
+      : (isNone ? 'fail' : 'pass');
+    const mtfStatus = live
+      ? (live.mtf?.zonesAvailable && live.mtf?.hitZoneType ? 'pass' : isRange ? 'wait' : 'wait')
+      : (isNone ? 'wait' : isRange ? 'wait' : 'pass');
+    const ltfStatus = live
+      ? (live.ltf?.trigger?.type || liveSignal?.setupType ? 'pass' : 'wait')
+      : (isNone || isRange ? 'wait' : 'pass');
+
+    // C7: Gate details — use live signal data when present, fall back to synthetic
+    const htfDetails = live?.htf
+      ? [['Swing High', live.htf.swingHigh ? `${live.htf.swingHigh}` : `${(spot+sector.vol*2.8).toFixed(0)}`],
+         ['BoS', live.htf.bos ? `${live.htf.bosLevel||''} · confirmed` : 'pending'],
+         ['ATR(14)', live.htf.atr ? `${live.htf.atr.toFixed?.(1)||live.htf.atr}` : `${(sector.vol*1.7).toFixed(1)}`],
+         ['Structure', liveSignal?.structure?.trend || (isBear?'Bearish':'Bullish')]]
+      : [['Swing High',`${(spot+sector.vol*2.8).toFixed(0)}`],['BoS',`${(spot-sector.vol).toFixed(0)} · aligned`],['Next opposing',`PDH ${(spot+sector.vol*2.8).toFixed(0)}`],['ATR(14)',`${(sector.vol*1.7).toFixed(1)}`]];
+    const mtfZoneType = live?.mtf?.hitZoneType || (isBear?'Bearish OB':'Bullish OB');
+    const mtfDetails = live?.mtf
+      ? [['Zone type', mtfZoneType],
+         ['Range', live.mtf.zoneRange || `${(spot-sector.vol*0.6).toFixed(0)} – ${(spot-sector.vol*0.2).toFixed(0)}`],
+         ['Touch', live.mtf.touchCount ? `${live.mtf.touchCount}${live.mtf.touchCount===1?'st':live.mtf.touchCount===2?'nd':'th'}` : '1st'],
+         ['Confluence', live.mtf.confluence || 'OB + 5m FVG']]
+      : [['Zone type',isBear?'Bearish OB':'Bullish OB'],['Range',`${(spot-sector.vol*0.6).toFixed(0)} – ${(spot-sector.vol*0.2).toFixed(0)}`],['Touch','1st'],['Confluence','OB + 5m FVG']];
+    const triggerType = live?.ltf?.trigger?.type || liveSignal?.setupType;
+    const ltfDetails = live?.ltf
+      ? [['Trigger', triggerType || (isBear?'1m Pin':'1m Engulf')],
+         ['Body / ATR', live.ltf.trigger?.bodyAtr ? `${live.ltf.trigger.bodyAtr.toFixed?.(2)||live.ltf.trigger.bodyAtr}×` : '1.42×'],
+         ['Volume', live.ltf.trigger?.volumeRatio ? `${live.ltf.trigger.volumeRatio.toFixed?.(1)||live.ltf.trigger.volumeRatio}× avg` : '2.1× avg'],
+         ['Wick rejection', live.ltf.trigger?.wickPct ? `${(live.ltf.trigger.wickPct*100).toFixed?.(0)||live.ltf.trigger.wickPct}%` : 'Lower 38%']]
+      : [['Trigger',isBear?'1m Pin':'1m Engulf'],['Body / ATR','1.42×'],['Volume','2.1× avg'],['Wick rejection','Lower 38%']];
+
+    gates=[
+      { num:'01', tf:'15m HTF', kind:'htf', title:'Higher-TF Bias', status:htfStatus, mini:candles15m.slice(-18), primary:isNone?'NONE · range-bound':`${dirLbl} · Break of Structure ${htfStatus==='pass'?'confirmed':'pending'}`, details:htfDetails },
+      { num:'02', tf:'5m MTF', kind:'mtf', title:'Institutional Zone', status:mtfStatus, mini:candles5m.slice(-18), primary:isRange?'No zone at price · waiting':`${mtfZoneType} tap · 5m order block`, details:mtfDetails },
+      { num:'03', tf:'1m LTF', kind:'ltf', title:'Entry Trigger', status:ltfStatus, mini:candles1m.slice(-18), primary:(isNone||isRange)?'Awaiting trigger candle':`${triggerType || (isBear?'Pin bar reject':'Engulfing candle')} · aligned ${dirLbl.toLowerCase()}`, details:ltfDetails },
+    ];
+    allPass=gates.every(g=>g.status==='pass');
+  }
+
   // C8: SL/TGT/R:R from live signal when available
   const slPrice = liveSignal?.stopLoss ?? (spot-sector.vol*0.9);
   const tgtLabel = liveSignal?.target ? `₹${liveSignal.target}` : '+80%';

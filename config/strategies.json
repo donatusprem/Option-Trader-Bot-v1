@@ -1,13 +1,21 @@
 {
+  "incrementalLearning": true,
   "directional": {
     "enabled": true,
     "simpleMode": false,
-    "trendContinuationMode": true,
+    "trendContinuationMode": false,
+    "vwapCrossMode": true,
+    "vwapCfg": {
+      "crossLookback": 2,
+      "targetSD": 1,
+      "stopBuffer": 0.25,
+      "emaSlope": true
+    },
     "trendContinuation": {
       "atrMult": 1.5,
-      "rrTarget": 2.0
+      "rrTarget": 2
     },
-    "description": "Trend-Continuation Strategy — naked call/put buying with VWAP/PDH continuation edges",
+    "description": "VWAP Crossover Strategy — naked call/put buying on a literal cross of session VWAP (SMC + trend-continuation retired). vwapCfg to be replaced by WFA winner.",
     "entryRules": {
       "minSignalScore": 6,
       "requiredConfirmations": 2,
@@ -82,7 +90,11 @@
       },
       "vwap": {
         "enabled": true,
-        "sdMultipliers": [1, 2, 3]
+        "sdMultipliers": [
+          1,
+          2,
+          3
+        ]
       },
       "smc": {
         "swingLength": 3,
@@ -101,9 +113,18 @@
     "regimeSupertrend": {
       "enabled": true,
       "note": "Step 2 — dynamic ST by market condition. TREND uses indicators.supertrend (WFA-tuned base); others override. Classify: VIX>=20 VOLATILE, efficiencyRatio>=0.35 TREND, VIX<12 QUIET, else CHOP.",
-      "CHOP": { "period": 10, "multiplier": 3 },
-      "VOLATILE": { "period": 14, "multiplier": 3 },
-      "QUIET": { "period": 7, "multiplier": 2 }
+      "CHOP": {
+        "period": 10,
+        "multiplier": 3
+      },
+      "VOLATILE": {
+        "period": 14,
+        "multiplier": 3
+      },
+      "QUIET": {
+        "period": 7,
+        "multiplier": 2
+      }
     }
   },
   "verticalSpread": {

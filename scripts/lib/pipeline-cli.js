@@ -13,6 +13,7 @@ const FLAG_DEFAULTS = {
   skipPretrain: false,
   confluence: false,
   bypassRegime: false,
+  useQ: false,        // WFA_USE_Q_LEARNING=1
   usdPath: null,
   breadthPath: null,
   oilGoldPath: null,
@@ -21,7 +22,7 @@ const FLAG_DEFAULTS = {
 /**
  * Parse CLI argv (process.argv.slice(2)) into a flag object.
  * Recognised: --rich, --no-macro, --smoke, --auto-flip, --skip-pretrain,
- *             --confluence, --bypass-regime,
+ *             --confluence, --bypass-regime, --use-q,
  *             --usd=<path>, --breadth=<path>, --oilgold=<path>.
  * Unknown flags are ignored (forward-compat).
  */
@@ -35,6 +36,7 @@ export function parsePipelineArgs(argv) {
     else if (arg === '--skip-pretrain') out.skipPretrain = true;
     else if (arg === '--confluence') out.confluence = true;
     else if (arg === '--bypass-regime') out.bypassRegime = true;
+    else if (arg === '--use-q') out.useQ = true;
     else if (arg.startsWith('--usd=')) out.usdPath = arg.slice('--usd='.length);
     else if (arg.startsWith('--breadth=')) out.breadthPath = arg.slice('--breadth='.length);
     else if (arg.startsWith('--oilgold=')) out.oilGoldPath = arg.slice('--oilgold='.length);
@@ -55,6 +57,7 @@ export function buildPipelineEnv(flags) {
   if (flags.usdPath) env.WFA_MACRO_USD_PATH = flags.usdPath;
   if (flags.breadthPath) env.WFA_MACRO_BREADTH_PATH = flags.breadthPath;
   if (flags.oilGoldPath) env.WFA_MACRO_OILGOLD_PATH = flags.oilGoldPath;
+  if (flags.useQ) env.WFA_USE_Q_LEARNING = '1';
   if (flags.smoke) {
     env.WFA_LIMIT_COMBOS = env.WFA_LIMIT_COMBOS || '8';
     env.WFA_LIMIT_WINDOWS = env.WFA_LIMIT_WINDOWS || '2';
@@ -69,6 +72,7 @@ export function buildWfaArgs(flags) {
   const args = [];
   if (flags.confluence) args.push('--mode=confluence');
   if (flags.bypassRegime) args.push('--bypass-regime');
+  if (flags.useQ) args.push('--use-q');
   return args;
 }
 
@@ -80,6 +84,7 @@ export function describePipeline(flags) {
   if (flags.confluence) parts.push('strat=confluence');
   if (flags.bypassRegime) parts.push('bypass-regime');
   if (flags.skipPretrain) parts.push('skip-pretrain');
+  if (flags.useQ) parts.push('use-q');
   if (flags.autoFlip) parts.push('auto-flip-q');
   return parts.join(' | ');
 }

@@ -34,6 +34,9 @@ export class TradeLifecycleManager {
     this.tradeAnalyzer = tradeAnalyzer;
     this.broadcast = broadcast;
     this.qAgent = new QLearningAgent();
+    // Strictly disable exploration in live/paper execution mode to prevent random exits on real capital
+    this.qAgent.eps = 0; 
+    
     // Phase 4.5: Q-Learning gated by config (#HIGH-1). Default OFF.
     // Saved Q-table is stale (10-field keys vs current 13-field _stateKey)
     // and untrained agent + eps=0.05 randomly EXIT'd live trades. Re-enable

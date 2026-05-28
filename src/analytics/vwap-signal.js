@@ -131,3 +131,107 @@ export function premiumLevels(entryPremium, spotEntry, stopLevel, targetLevel, d
   const premiumTarget = +(entryPremium + tgtPts * absDelta).toFixed(2);
   return { premiumSL, premiumTarget };
 }
+
+/* ─────────────────────────────────────────────────────────────────────────
+ * VWAP CROSSOVER (literal cross) — added 2026-05-25
+ *
+ * Entry on a FRESH cross of session VWAP:
+ *   prev close on one side, current close on the other → enter that direction.
+ *   - cross ABOVE VWAP  → BUY_CALL
+ *   - cross BELOW VWAP  → BUY_PUT
+ *   - optional crossLookback: require the N bars before the cross to all sit on
+ *     the opposite side (filters fakeouts / chop whipsaw).
+ *   - optional EMA slope filter aligns the cross with momentum.
+ *   - stop at VWAP ∓ stopBuffer*SD (price returning across = thesis broken).
+ *   - target at VWAP ± targetSD*SD.
+ *
+ * NOTE: the 11y signal-edge probe found naive VWAP crosses are weak in chop
+ * (PF ~0.55). The crossLookback + EMA-slope gates exist to lift that; WFA
+ * decides whether any combo clears WFOE ≥ 0.6.
+ * ──────────────────────────────────────────────────────────────────────── */
+export const CROSS_DEFAULTS = {
+  crossLookback: 1,     // bars before the cross that must be on the opposite side (1 = just the prev bar)
+  targetSD: 1.0,        // target at VWAP ± N*SD
+  stopBuffer: 0.25,     // stop at VWAP ∓ N*SD
+  maxSD: 2.5,           // skip if already > N*SD from VWAP (stale cross)
+  minSD: 8,             // session maturity gate (≈30 min in)
+  emaSlope: true,       // require EMA slope in trade direction
+  emaSlowPeriod: 21,    // EMA period for slope filter
+  minRR: 0.5,           // minimum reward:risk
+};
+
+/**
+ * Evaluate whether the current bar is a fresh VWAP crossover entry.
+ *
+ * @param {Array}  m5Bars    5-min bars [{high,low,close,volume}] — recent history
+ * @param {Object} vwapState VWAPEngine.update() output {vwap, sd, bands}
+ * @param {Object} opts      Optional overrides (see CROSS_DEFAULTS)
+ * @returns {{direction, stopLevel, targetLevel, slPts, tgtPts, rr, setup}|null}
+ */
+export function evaluateVWAPCross(m5Bars, vwapState, opts = {}) {
+  const cfg = { ...CROSS_DEFAULTS, ...opts };
+
+  if (!vwapState?.vwap || !(vwapState.sd >= 0)) return null;
+  const { vwap, sd } = vwapState;
+
+  // 1. Session maturity — VWAP/SD meaningless in the first ~30 min.
+  if (sd < cfg.minSD) return null;
+
+  const lookback = Math.max(1, cfg.crossLookback | 0);
+
+  // 2. Need enough bars for EMA + lookback confirmation.
+  const needed = cfg.emaSlowPeriod + lookback + 1;
+  if (m5Bars.length < needed) return null;
+
+  const closes = m5Bars.map(b => b.close);
+  const n = closes.length;
+  const curr = closes[n - 1];
+  const prev = closes[n - 2];
+
+  // 3. Fresh cross on THIS bar (prev one side, curr the other).
+  const aboveNow = curr > vwap;
+  const abovePrev = prev > vwap;
+  const crossedUp = aboveNow && !abovePrev;
+  const crossedDown = !aboveNow && abovePrev;
+  if (!crossedUp && !crossedDown) return null;
+
+  // 4. Lookback confirmation — the bars before the cross all on the opposite side.
+  if (lookback > 1) {
+    const prior = closes.slice(n - 1 - lookback, n - 1);
+    const ok = crossedUp ? prior.every(c => c <= vwap) : prior.every(c => c >= vwap);
+    if (!ok) return null;
+  }
+
+  const direction = crossedUp ? 'BUY_CALL' : 'BUY_PUT';
+
+  // 5. Stale-cross guard.
+  const distFromVWAP = Math.abs(curr - vwap);
+  if (sd > 0 && distFromVWAP > cfg.maxSD * sd) return null;
+
+  // 6. EMA slope filter.
+  if (cfg.emaSlope) {
+    const emas = computeEMA(closes, cfg.emaSlowPeriod);
+    const emaNow = emas[emas.length - 1];
+    const emaPrev = emas[emas.length - 5]; // slope over ~25 min
+    const slopeUp = emaNow > emaPrev;
+    if (direction === 'BUY_CALL' && !slopeUp) return null;
+    if (direction === 'BUY_PUT' && slopeUp) return null;
+  }
+
+  // 7. Levels — stop just past VWAP, target a band away.
+  const stopLevel = crossedUp
+    ? vwap - cfg.stopBuffer * sd
+    : vwap + cfg.stopBuffer * sd;
+  const targetLevel = crossedUp
+    ? vwap + cfg.targetSD * sd
+    : vwap - cfg.targetSD * sd;
+
+  // 8. R:R gate.
+  const slPts = Math.abs(curr - stopLevel);
+  const tgtPts = Math.abs(targetLevel - curr);
+  if (slPts <= 0) return null;
+  const rr = tgtPts / slPts;
+  if (rr < cfg.minRR) return null;
+
+  return { direction, stopLevel, targetLevel, slPts, tgtPts, rr, setup: 'VWAP_CROSS' };
+}

@@ -11,6 +11,7 @@ export class SMCEngineIncremental {
     this.swings = { highs: [], lows: [] };
     this.fvgs = { bullish: [], bearish: [] };
     this.orderBlocks = { bullish: [], bearish: [] };
+    this.breakerBlocks = { bullish: [], bearish: [] };
     this.trend = 'NEUTRAL';
     this.lastBOS = null;
     this.lastCHoCH = null;
@@ -106,6 +107,15 @@ export class SMCEngineIncremental {
     }
   }
 
+  _getVolAverage(candles, length = 20) {
+    if (candles.length < length) return 0;
+    let sum = 0;
+    for (let i = candles.length - 1; i >= candles.length - length; i--) {
+      sum += candles[i].volume || 0;
+    }
+    return sum / length;
+  }
+
   _detectFVGs() {
     if (this.candles.length < 3) return;
     const i = this.candles.length - 1;
@@ -116,27 +126,81 @@ export class SMCEngineIncremental {
     // Bullish FVG
     if (c3.low > c1.high && (c3.low - c1.high) >= this.fvgMinSize) {
       this.fvgs.bullish.push({ top: c3.low, bottom: c1.high, time: c2.date, mitigated: false });
-      // Create Bullish OB from the down candle before the FVG
-      if (c1.close < c1.open) {
-        this.orderBlocks.bullish.push({ top: c1.high, bottom: c1.low, time: c1.date, mitigated: false });
+      
+      // Create Bullish OB by searching backwards up to 10 candles before the FVG (c2 is the gap candle)
+      const fvgIndex = this.candles.length - 2;
+      for (let j = fvgIndex - 1; j >= Math.max(0, fvgIndex - 10); j--) {
+        const c = this.candles[j];
+        if (c.close < c.open) { // Down candle
+          this.orderBlocks.bullish.push({ top: c.high, bottom: c.low, time: c.date, mitigated: false });
+          break;
+        }
       }
     }
 
     // Bearish FVG
     if (c3.high < c1.low && (c1.low - c3.high) >= this.fvgMinSize) {
       this.fvgs.bearish.push({ top: c1.low, bottom: c3.high, time: c2.date, mitigated: false });
-      // Create Bearish OB from the up candle before the FVG
-      if (c1.close > c1.open) {
-        this.orderBlocks.bearish.push({ top: c1.high, bottom: c1.low, time: c1.date, mitigated: false });
+      
+      // Create Bearish OB by searching backwards up to 10 candles before the FVG
+      const fvgIndex = this.candles.length - 2;
+      for (let j = fvgIndex - 1; j >= Math.max(0, fvgIndex - 10); j--) {
+        const c = this.candles[j];
+        if (c.close > c.open) { // Up candle
+          this.orderBlocks.bearish.push({ top: c.high, bottom: c.low, time: c.date, mitigated: false });
+          break;
+        }
       }
     }
 
-    // Check mitigation by current candle
-    [...this.fvgs.bullish, ...this.orderBlocks.bullish].forEach(z => {
-      if (!z.mitigated && c3.low <= z.bottom) z.mitigated = true;
+    // 1. Check FVG mitigation using Consequent Encroachment (50% midpoint close-past)
+    this.fvgs.bullish.forEach(f => {
+      if (!f.mitigated) {
+        const midpoint = (f.top + f.bottom) / 2;
+        if (c3.close < midpoint) f.mitigated = true;
+      }
     });
-    [...this.fvgs.bearish, ...this.orderBlocks.bearish].forEach(z => {
-      if (!z.mitigated && c3.high >= z.top) z.mitigated = true;
+    this.fvgs.bearish.forEach(f => {
+      if (!f.mitigated) {
+        const midpoint = (f.top + f.bottom) / 2;
+        if (c3.close > midpoint) f.mitigated = true;
+      }
+    });
+
+    // 2. Check OB mitigation and Breaker Block conversion
+    this.orderBlocks.bullish.forEach(ob => {
+      if (!ob.mitigated && c3.low < ob.bottom) {
+        ob.mitigated = true;
+        // Flip to Bearish Breaker Block
+        this.breakerBlocks.bearish.push({
+          top: ob.top,
+          bottom: ob.bottom,
+          time: ob.time,
+          brokenAt: c3.date,
+          mitigated: false
+        });
+      }
+    });
+    this.orderBlocks.bearish.forEach(ob => {
+      if (!ob.mitigated && c3.high > ob.top) {
+        ob.mitigated = true;
+        // Flip to Bullish Breaker Block
+        this.breakerBlocks.bullish.push({
+          top: ob.top,
+          bottom: ob.bottom,
+          time: ob.time,
+          brokenAt: c3.date,
+          mitigated: false
+        });
+      }
+    });
+
+    // 3. Check Breaker Block mitigation (fully traded back through in opposite direction, gating same-candle breakout)
+    this.breakerBlocks.bullish.forEach(b => {
+      if (!b.mitigated && c3.date !== b.brokenAt && c3.low < b.bottom) b.mitigated = true;
+    });
+    this.breakerBlocks.bearish.forEach(b => {
+      if (!b.mitigated && c3.date !== b.brokenAt && c3.high > b.top) b.mitigated = true;
     });
 
     // Cleanup history
@@ -145,12 +209,18 @@ export class SMCEngineIncremental {
   }
 
   _detectSweeps() {
-    if (this.candles.length < 1) return;
+    this.sweeps = []; // Reset sweeps at the very start to avoid phantom sweeps persisting on low volume
+    if (this.candles.length < 20) return;
     const lastCandle = this.candles[this.candles.length - 1];
+    
+    // Volume Confirmation: sweep candle volume must be >= 1.5x of 20-bar average
+    const avgVol = this._getVolAverage(this.candles, 20);
+    const volumeConfirmed = avgVol > 0 ? (lastCandle.volume >= avgVol * 1.5) : true;
+    if (!volumeConfirmed) return;
+
     const recentHighs = this.swings.highs.slice(-5);
     const recentLows = this.swings.lows.slice(-5);
 
-    this.sweeps = [];
     for (const low of recentLows) {
       if (lastCandle.low < low.price && lastCandle.close > low.price) {
         this.sweeps.push({ type: 'BULL', sweptLevel: low.price, time: lastCandle.date });
@@ -176,6 +246,10 @@ export class SMCEngineIncremental {
       orderBlocks: {
         bullish: this.orderBlocks.bullish.filter(ob => !ob.mitigated),
         bearish: this.orderBlocks.bearish.filter(ob => !ob.mitigated)
+      },
+      breakerBlocks: {
+        bullish: this.breakerBlocks.bullish.filter(b => !b.mitigated),
+        bearish: this.breakerBlocks.bearish.filter(b => !b.mitigated)
       }
     };
   }

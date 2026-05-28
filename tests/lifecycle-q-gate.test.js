@@ -38,11 +38,11 @@ function makeStubs({ useQLearningOverride } = {}) {
   return { lm, getActCalls: () => actCalls, getLearnCalls: () => learnCalls };
 }
 
-test('lifecycle constructor reads useQLearning from config (default false)', () => {
-  // Default config.system.useQLearning is false (Phase 4.5).
+test('lifecycle constructor reads useQLearning from config (default true)', () => {
+  // Default config.system.useQLearning is true (Phase 4.5) after flag flip.
   const { lm } = makeStubs();
   assert.equal(typeof lm.useQLearning, 'boolean');
-  assert.equal(lm.useQLearning, false, 'default must be OFF until pretrain');
+  assert.equal(lm.useQLearning, true, 'default must be ON after pretrain');
 });
 
 test('useQLearning=false: _handleOpen does NOT call qAgent.act', async () => {

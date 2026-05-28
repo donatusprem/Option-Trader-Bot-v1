@@ -6,18 +6,21 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
+import cors from 'cors';
 import { createLogger, logEvents } from './utils/logger.js';
-import { BacktestEngine } from './analytics/backtest.js';
+import BacktestEngine from './analytics/backtest.js';
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const log = createLogger('Dashboard');
 
 export function startDashboard(system) {
   const app = express();
-  const HTTP_PORT = process.env.DASHBOARD_PORT || 3000;
-  const WS_PORT = process.env.WS_PORT || 3001;
+  const HTTP_PORT = process.env.DASHBOARD_PORT || 3006;
+  const WS_PORT = process.env.WS_PORT || 3002;
 
   app.use(express.json());
+  // Enable CORS for all origins (adjust as needed)
+  app.use(cors({ origin: '*'}));
 
   // Serve static dashboard files
   app.use(express.static(path.resolve(__dirname, '../dashboard')));
@@ -76,7 +79,7 @@ export function startDashboard(system) {
         return res.status(400).json({ error: 'Lots must be between 1 and 10' });
       }
 
-      const lotSize = system.optionsChain?.currentLotSize || 65;
+      const lotSize = 65; // Fixed lot size per user request
 
       // Build mock trade taking defaults where missing
       const trade = {
@@ -254,6 +257,11 @@ export function startDashboard(system) {
     system._broadcastDashboard('log', data);
   };
   logEvents.on('log', handleLog);
+  // Global error handling middleware – catches async errors and returns JSON
+  app.use((err, req, res, next) => {
+    log.error('Dashboard server error', { error: err.message, stack: err.stack });
+    res.status(500).json({ error: 'Internal Server Error', details: err.message });
+  });
 
   return {
     broadcast(message) {

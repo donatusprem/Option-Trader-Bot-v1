@@ -107,13 +107,32 @@ class TradingSystem {
 
     log.info('═══════════════════════════════════════════════');
     log.info('  NIFTY OPTIONS TRADER v2.1 — NAD SNIPER');
-    log.info(`  Mode: ${this.mode.toUpperCase()}`);
-    log.info(`  Time: ${formatDateTime(nowIST())}`);
+    const dashboardPort = process.env.DASHBOARD_PORT || 3006;
+    const wsPort = process.env.WS_PORT || 3002;
+    log.info(`🔌 WebSocket: ws://localhost:${wsPort}`);
+    log.info(`📊 Dashboard: http://localhost:${dashboardPort}`);
     log.info(`  Trade memory: ${this.tradeAnalyzer.getTradeCount()} trades`);
     log.info('═══════════════════════════════════════════════');
 
     // ─── Initialize Core Early (Safe even without auth) ─────────────
     this.ticker = new TickerManager(this.kite.apiKey, this.kite.accessToken);
+    // Auto-relogin on WebSocket authentication errors (e.g., 403 Forbidden)
+    this.ticker.on('error', async (err) => {
+      if (err && typeof err.message === 'string' && err.message.includes('403')) {
+        log.warn('WebSocket 403 error detected, attempting Kite re-authentication...');
+        try {
+          const newToken = await this.authenticator.generateSession();
+          this.kite.setAccessToken(newToken);
+          this.ticker.setAccessToken(newToken);
+          // Reconnect WebSocket
+          this.ticker.disconnect();
+          this.ticker.connect();
+          log.info('Re-authentication successful, WebSocket reconnected.');
+        } catch (e) {
+          log.error('Re-authentication failed', { error: e.message });
+        }
+      }
+    });
     this.marketData = new MarketDataEngine(this.kite, this.ticker);
     this.optionsChain = new OptionsChainBuilder(this.kite, this.marketData);
 

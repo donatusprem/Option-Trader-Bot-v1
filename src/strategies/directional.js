@@ -35,6 +35,7 @@ import RegimeDetectorV2 from '../analytics/regime-detector-v2.js';
 import { buildTimeframeView } from '../analytics/timeframe.js';
 import { getDTE } from '../utils/date-utils.js';
 import { VWAPEngine } from '../indicators/vwap.js';
+import { evaluateVWAPCross } from '../analytics/vwap-signal.js';
 import { SMCEngine } from '../indicators/smc.js';
 import { TechnicalIndicators as Indicators } from '../analytics/indicators.js';
 import { ContextEngine } from '../analytics/context-engine.js';
@@ -199,11 +200,45 @@ export class DirectionalStrategy {
   /**
    * Simple evaluation: Supertrend-only with no SMC complexity
    */
-  async _evaluateSimple(candles, spot, vix, referenceTs) {
+  async _evaluateSimple(candles, spot, vix, referenceTs, signalMode = 'supertrend') {
     const view = buildTimeframeView(candles);
-    if (view.m5.length < 60) return null;
+    if (view.m5.length < 60) {
+      this.lastSignal = {
+        direction: 'NEUTRAL',
+        score: 0,
+        reason: `insufficient 5m bars (${view.m5.length}/60)`,
+        setup: signalMode === 'vwapCross' ? 'VWAP_CROSS' : 'SUPERTREND_ONLY'
+      };
+      return null;
+    }
 
-    const simple = this._generateSimpleSignal(view, referenceTs, vix);
+    let simple;
+    if (signalMode === 'vwapCross') {
+      // VWAP crossover signal — index-level stop from evaluateVWAPCross.
+      const vwapState = VWAPEngine.calculate(candles);
+      const sig = evaluateVWAPCross(view.m5, vwapState, this.cfg.vwapCfg || {});
+      simple = sig
+        ? { direction: sig.direction, score: 3, reason: `VWAP cross ${sig.direction}`, setup: 'VWAP_CROSS', stopLoss: sig.stopLevel }
+        : null;
+      if (!simple) {
+        this.lastSignal = {
+          direction: 'NEUTRAL',
+          score: 0,
+          reason: 'no vwap crossover',
+          setup: 'VWAP_CROSS'
+        };
+      }
+    } else {
+      simple = this._generateSimpleSignal(view, referenceTs, vix);
+      if (!simple) {
+        this.lastSignal = {
+          direction: 'NEUTRAL',
+          score: 0,
+          reason: 'no supertrend signal',
+          setup: 'SUPERTREND_ONLY'
+        };
+      }
+    }
     if (!simple) return null;
 
     // Step 4 — adaptive VIX-scaled structural stop (mutates simple.stopLoss)
@@ -1071,6 +1106,12 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     // Skip all SMC/complexity, just use ST(7,2.5) for direction
     if (this.cfg.simpleMode) {
       return this._evaluateSimple(candles, spot, vix, referenceTs);
+    }
+
+    // VWAP CROSSOVER MODE — literal cross of session VWAP (added 2026-05-25).
+    // Reuses _evaluateSimple's strike/sizing/exit plumbing; only the signal source differs.
+    if (this.cfg.vwapCrossMode) {
+      return this._evaluateSimple(candles, spot, vix, referenceTs, 'vwapCross');
     }
 
     // TREND-CONTINUATION MODE (Path D)

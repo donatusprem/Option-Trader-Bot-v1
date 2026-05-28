@@ -41,7 +41,7 @@ COPY package*.json ./
 RUN npm install
 
 # Copy the rest of the application
-COPY . .
+COPY data_bank/ ./data_bank/
 
 # Create directories for persistence
 RUN mkdir -p logs data .sessions

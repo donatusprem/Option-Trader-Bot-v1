@@ -25,11 +25,11 @@
     "vixSpikeExitPct": 10
   },
   "positionLimits": {
-    "maxConcurrentPositions": 1,
+    "maxConcurrentPositions": 3,
     "maxLotsPerTrade": 2,
     "maxCapitalDeployedPct": 60,
     "minCashReservePct": 20,
-    "maxTradesPerDay": 1
+    "maxTradesPerDay": 5
   },
   "gtt": {
     "autoPlace": true,

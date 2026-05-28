@@ -16,6 +16,7 @@ export class SMCEngine {
     this.swings = { highs: [], lows: [] };
     this.fvgs = { bullish: [], bearish: [] };
     this.orderBlocks = { bullish: [], bearish: [] };
+    this.breakerBlocks = { bullish: [], bearish: [] };
     this.trend = 'NEUTRAL'; // UPTREND, DOWNTREND
     this.lastBOS = null;
     this.lastCHoCH = null;
@@ -29,6 +30,9 @@ export class SMCEngine {
    */
   update(candles) {
     if (!candles || candles.length < this.swingLength * 2 + 1) return this.getState();
+
+    // Reset breaker blocks on every batch rebuild
+    this.breakerBlocks = { bullish: [], bearish: [] };
 
     // 1. Detect Swings
     this._detectSwings(candles);
@@ -123,6 +127,15 @@ export class SMCEngine {
     }
   }
 
+  _getVolAverage(candles, length = 20) {
+    if (candles.length < length) return 0;
+    let sum = 0;
+    for (let i = candles.length - 1; i >= candles.length - length; i--) {
+      sum += candles[i].volume || 0;
+    }
+    return sum / length;
+  }
+
   _detectFVGs(candles) {
     this.fvgs.bullish = [];
     this.fvgs.bearish = [];
@@ -164,7 +177,7 @@ export class SMCEngine {
       }
     }
 
-    // Check mitigation
+    // Check mitigation using Consequent Encroachment (50% midpoint close-past)
     this._checkMitigation(candles, this.fvgs.bullish, 'BULLISH');
     this._checkMitigation(candles, this.fvgs.bearish, 'BEARISH');
   }
@@ -175,7 +188,6 @@ export class SMCEngine {
 
     // Find bullish OBs: Looking backwards from a Bullish FVG for the last down-close candle
     for (const fvg of this.fvgs.bullish) {
-      if (fvg.mitigated) continue;
       for (let i = fvg.index - 1; i >= Math.max(0, fvg.index - 10); i--) {
         const c = candles[i];
         if (c.close < c.open) { // Down candle
@@ -184,7 +196,8 @@ export class SMCEngine {
             bottom: c.low,
             time: c.date,
             fvgTime: fvg.time,
-            mitigated: false
+            mitigated: false,
+            index: i
           });
           break;
         }
@@ -193,7 +206,6 @@ export class SMCEngine {
 
     // Find bearish OBs: Looking backwards from a Bearish FVG for the last up-close candle
     for (const fvg of this.fvgs.bearish) {
-      if (fvg.mitigated) continue;
       for (let i = fvg.index - 1; i >= Math.max(0, fvg.index - 10); i--) {
         const c = candles[i];
         if (c.close > c.open) { // Up candle
@@ -202,19 +214,87 @@ export class SMCEngine {
             bottom: c.low,
             time: c.date,
             fvgTime: fvg.time,
-            mitigated: false
+            mitigated: false,
+            index: i
           });
           break;
         }
       }
     }
+
+    // Check OB mitigation and Breaker Block conversion
+    this.orderBlocks.bullish.forEach(ob => {
+      for (let j = ob.index + 1; j < candles.length; j++) {
+        const c = candles[j];
+        if (c.low < ob.bottom) {
+          ob.mitigated = true;
+          // Flip to Bearish Breaker Block
+          this.breakerBlocks.bearish.push({
+            top: ob.top,
+            bottom: ob.bottom,
+            time: ob.time,
+            brokenAt: c.date,
+            mitigated: false,
+            index: j
+          });
+          break;
+        }
+      }
+    });
+
+    this.orderBlocks.bearish.forEach(ob => {
+      for (let j = ob.index + 1; j < candles.length; j++) {
+        const c = candles[j];
+        if (c.high > ob.top) {
+          ob.mitigated = true;
+          // Flip to Bullish Breaker Block
+          this.breakerBlocks.bullish.push({
+            top: ob.top,
+            bottom: ob.bottom,
+            time: ob.time,
+            brokenAt: c.date,
+            mitigated: false,
+            index: j
+          });
+          break;
+        }
+      }
+    });
+
+    // Check Breaker Block mitigation
+    this.breakerBlocks.bullish.forEach(b => {
+      for (let j = b.index + 1; j < candles.length; j++) {
+        const c = candles[j];
+        if (c.low < b.bottom) {
+          b.mitigated = true;
+          break;
+        }
+      }
+    });
+
+    this.breakerBlocks.bearish.forEach(b => {
+      for (let j = b.index + 1; j < candles.length; j++) {
+        const c = candles[j];
+        if (c.high > b.top) {
+          b.mitigated = true;
+          break;
+        }
+      }
+    });
   }
 
   _detectSweeps(candles) {
     this.sweeps = [];
+    if (candles.length < 20) return;
+    const lastCandle = candles[candles.length - 1];
+
+    // Volume Confirmation: sweep candle volume must be >= 1.5x of 20-bar average
+    const avgVol = this._getVolAverage(candles, 20);
+    const volumeConfirmed = avgVol > 0 ? (lastCandle.volume >= avgVol * 1.5) : true;
+    if (!volumeConfirmed) return;
+
     const recentHighs = this.swings.highs.slice(-5);
     const recentLows = this.swings.lows.slice(-5);
-    const lastCandle = candles[candles.length - 1];
 
     // Bullish Sweep: Price wicks below a previous swing low and rejects (closes above)
     for (const low of recentLows) {
@@ -237,20 +317,27 @@ export class SMCEngine {
       if (zone.mitigated) continue;
       const start = Math.max(zone.index + 1, candles.length - maxAge);
       for (let i = start; i < candles.length; i++) {
-        if (type === 'BULLISH' && candles[i].low <= zone.bottom) {
-          zone.mitigated = true;
-          break;
+        const c = candles[i];
+        if (type === 'BULLISH') {
+          const midpoint = (zone.top + zone.bottom) / 2;
+          if (c.close < midpoint) {
+            zone.mitigated = true;
+            break;
+          }
         }
-        if (type === 'BEARISH' && candles[i].high >= zone.top) {
-          zone.mitigated = true;
-          break;
+        if (type === 'BEARISH') {
+          const midpoint = (zone.top + zone.bottom) / 2;
+          if (c.close > midpoint) {
+            zone.mitigated = true;
+            break;
+          }
         }
       }
     }
   }
 
   getState() {
-    // Return only active (unmitigated) FVGs and OBs, and the latest structural state
+    // Return unmitigated zones, breaker blocks, and structure
     return {
       trend: this.trend,
       lastBOS: this.lastBOS,
@@ -263,6 +350,10 @@ export class SMCEngine {
       orderBlocks: {
         bullish: this.orderBlocks.bullish.filter(ob => !ob.mitigated),
         bearish: this.orderBlocks.bearish.filter(ob => !ob.mitigated)
+      },
+      breakerBlocks: {
+        bullish: this.breakerBlocks.bullish.filter(b => !b.mitigated),
+        bearish: this.breakerBlocks.bearish.filter(b => !b.mitigated)
       }
     };
   }

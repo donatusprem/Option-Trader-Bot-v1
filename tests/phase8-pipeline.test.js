@@ -31,7 +31,7 @@ test('parsePipelineArgs: empty argv → all defaults', () => {
 test('parsePipelineArgs: recognises all bool flags', () => {
   const flags = parsePipelineArgs([
     '--rich', '--no-macro', '--smoke', '--auto-flip',
-    '--skip-pretrain', '--confluence', '--bypass-regime',
+    '--skip-pretrain', '--confluence', '--bypass-regime', '--use-q',
   ]);
   assert.equal(flags.rich, true);
   assert.equal(flags.noMacro, true);
@@ -40,6 +40,7 @@ test('parsePipelineArgs: recognises all bool flags', () => {
   assert.equal(flags.skipPretrain, true);
   assert.equal(flags.confluence, true);
   assert.equal(flags.bypassRegime, true);
+  assert.equal(flags.useQ, true);
 });
 
 test('parsePipelineArgs: extracts daily-file paths', () => {
@@ -85,6 +86,11 @@ test('buildPipelineEnv: file paths surface as env vars', () => {
   assert.equal(env.WFA_MACRO_OILGOLD_PATH, 'c');
 });
 
+test('buildPipelineEnv: useQ → WFA_USE_Q_LEARNING=1', () => {
+  const env = buildPipelineEnv({ ..._FLAG_DEFAULTS, useQ: true });
+  assert.equal(env.WFA_USE_Q_LEARNING, '1');
+});
+
 test('buildPipelineEnv: defaults produce empty env (caller merges with process.env)', () => {
   const env = buildPipelineEnv(_FLAG_DEFAULTS);
   assert.deepEqual(env, {});
@@ -97,6 +103,11 @@ test('buildWfaArgs: confluence + bypass-regime forwarded as CLI args', () => {
   assert.deepEqual(args, ['--mode=confluence', '--bypass-regime']);
 });
 
+test('buildWfaArgs: useQ forwarded as CLI arg', () => {
+  const args = buildWfaArgs({ ..._FLAG_DEFAULTS, useQ: true });
+  assert.deepEqual(args, ['--use-q']);
+});
+
 test('buildWfaArgs: no flags → empty args', () => {
   assert.deepEqual(buildWfaArgs(_FLAG_DEFAULTS), []);
 });
@@ -104,10 +115,11 @@ test('buildWfaArgs: no flags → empty args', () => {
 // ─── describePipeline ───────────────────────────────────────────────────
 
 test('describePipeline: human-readable summary', () => {
-  const s = describePipeline({ ..._FLAG_DEFAULTS, rich: true, smoke: true, autoFlip: true });
+  const s = describePipeline({ ..._FLAG_DEFAULTS, rich: true, smoke: true, autoFlip: true, useQ: true });
   assert.match(s, /SMOKE/);
   assert.match(s, /RICH/);
   assert.match(s, /auto-flip-q/);
+  assert.match(s, /use-q/);
 });
 
 // ─── model-snapshot ─────────────────────────────────────────────────────

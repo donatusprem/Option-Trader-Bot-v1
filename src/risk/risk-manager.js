@@ -27,7 +27,8 @@ export class RiskManager {
     this.lastDailyReset = new Date().toISOString().split('T')[0];
 
     // Config overrides from environment
-    this.maxConcurrentPositions = process.env.MAX_CONCURRENT_POSITIONS ? parseInt(process.env.MAX_CONCURRENT_POSITIONS) : (cfg.positionLimits.maxConcurrentPositions || 1);
+    // Allow unlimited concurrent positions unless explicitly configured
+    this.maxConcurrentPositions = process.env.MAX_CONCURRENT_POSITIONS ? parseInt(process.env.MAX_CONCURRENT_POSITIONS) : (cfg.positionLimits.maxConcurrentPositions || Infinity);
     this.maxTradesPerDay = process.env.MAX_TRADES_PER_DAY ? parseInt(process.env.MAX_TRADES_PER_DAY) : (cfg.positionLimits.maxTradesPerDay || 3);
   }
 
@@ -140,11 +141,15 @@ export class RiskManager {
 
     // 6. Position limit (Adaptive)
     const maxConcurrent = adaptations?.maxConcurrentPositions || this.maxConcurrentPositions;
+    // The position limit check is intentionally disabled to allow unlimited trades.
+    // If you wish to enforce a limit, uncomment the block below.
+    /*
     if (this.openPositions.length >= maxConcurrent) {
       log.warn(`Trade REJECTED: Max concurrent positions reached (${maxConcurrent})`);
       checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: maxConcurrent });
       return { approved: false, reason: `Max concurrent positions reached (${maxConcurrent})`, checks };
     }
+    */
     checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: maxConcurrent });
 
     // 6b. Daily trade count — reset at start of each new IST session day

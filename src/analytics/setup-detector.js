@@ -55,7 +55,12 @@ export class SetupDetector {
   _reject(reason) {
     const bucket = reason.split(' ')[0]; // first word as bucket key
     this.rejectionCounts[bucket] = (this.rejectionCounts[bucket] || 0) + 1;
+    log.info(`Setup rejected: ${reason}`);
     return { setup: null, reason };
+  }
+
+  getRejectionSummary() {
+    return this.rejectionCounts;
   }
 
   /**
@@ -77,8 +82,8 @@ export class SetupDetector {
     const fiiSentiment = preMarket?.fii_sentiment || 'Neutral';
     
     // Get regime-specific parameters for adaptive filtering
-    const mtfStrictness = strategyParams?.mtfStrictness ?? 0.5;
-    const requireLtfTrigger = strategyParams?.requireLtfTrigger ?? true;
+    const mtfStrictness = strategyParams?.mtfStrictness ?? 0.3;
+    const requireLtfTrigger = strategyParams?.requireLtfTrigger ?? false;
     
     // ─── VOLUME PROFILE CONFluence ─────────────────────────────────────────
     // Use POC/VAH/VAL + Options Volume as additional confluence for entry
@@ -231,8 +236,16 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
     
     // 5m Zones (The Anchor)
     const zones5m = directionIsBull
-      ? [...mtf.fvgs.filter(f => f.type === 'BULL'), ...mtf.orderBlocks.filter(o => o.type === 'BULL')]
-      : [...mtf.fvgs.filter(f => f.type === 'BEAR'), ...mtf.orderBlocks.filter(o => o.type === 'BEAR')];
+      ? [
+          ...mtf.fvgs.filter(f => f.type === 'BULL').map(f => ({ ...f, kind: 'FVG' })),
+          ...mtf.orderBlocks.filter(o => o.type === 'BULL').map(o => ({ ...o, kind: 'OB' })),
+          ...(mtf.breakerBlocks ? mtf.breakerBlocks.filter(b => b.type === 'BULL').map(b => ({ ...b, kind: 'BREAKER' })) : [])
+        ]
+      : [
+          ...mtf.fvgs.filter(f => f.type === 'BEAR').map(f => ({ ...f, kind: 'FVG' })),
+          ...mtf.orderBlocks.filter(o => o.type === 'BEAR').map(o => ({ ...o, kind: 'OB' })),
+          ...(mtf.breakerBlocks ? mtf.breakerBlocks.filter(b => b.type === 'BEAR').map(b => ({ ...b, kind: 'BREAKER' })) : [])
+        ];
 
     // 1m Zones (The Refinement)
     const smcFvgs = smc?.fvgs || { bullish: [], bearish: [] };
@@ -240,10 +253,14 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
     const smcSweeps = smc?.sweeps || [];
     
     const zones1m = directionIsBull
-      ? [...smcFvgs.bullish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BULL' })),
-         ...smcOBs.bullish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BULL' }))]
-      : [...smcFvgs.bearish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BEAR' })),
-         ...smcOBs.bearish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BEAR' }))];
+      ? [
+          ...smcFvgs.bullish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BULL', kind: 'FVG' })),
+          ...smcOBs.bullish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BULL', kind: 'OB' }))
+        ]
+      : [
+          ...smcFvgs.bearish.map(f => ({ low: f.bottom, high: f.top, type: 'FVG_BEAR', kind: 'FVG' })),
+          ...smcOBs.bearish.map(o => ({ low: o.bottom, high: o.top, type: 'OB_BEAR', kind: 'OB' }))
+        ];
 
     // Use adaptive tolerance
     const hitZone5m = zones5m.find(z => priceInZone(spot, z));
@@ -333,8 +350,13 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
       level = { price: boundary, label: setup, type: 'range-boundary' };
       structuralSL = directionIsBull ? boundary - atr5 * 0.7 : boundary + atr5 * 0.7;
       reasonStr = `${setup} @ ${boundary?.toFixed(0)} + ${ltf.trigger.type}`;
+    } else if (activeZone && activeZone.kind === 'BREAKER') {
+      setup = 'BREAKER_RECLAIM';
+      level = { price: (activeZone.low + activeZone.high) / 2, label: setup, type: 'breaker-zone' };
+      structuralSL = directionIsBull ? activeZone.low - atr5 * 0.5 : activeZone.high + atr5 * 0.5;
+      reasonStr = `${setup} (${directionIsBull ? 'BULL' : 'BEAR'}) + ${ltf.trigger.type}`;
     } else if (activeZone && activeZone !== hitSweep) {
-      const isFvg = activeZone.formedAt !== undefined;
+      const isFvg = activeZone.kind === 'FVG';
       setup = isFvg ? (is1mRefinement ? 'FVG_REFINED' : 'FVG_ENTRY') : 'OB_TAP';
       level = { price: (activeZone.low + activeZone.high) / 2, label: setup, type: is1mRefinement ? 'ltf-refinement' : 'mtf-zone' };
       structuralSL = directionIsBull ? activeZone.low - atr5 * 0.5 : activeZone.high + atr5 * 0.5;
@@ -376,13 +398,14 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
       reason: reasonStr,
       diagnostics: {
         htf: { bias: htf.bias, structure: htf.structure, lastBoS: htf.lastBoS, rangeBias: htf.rangeBias, rangeHigh: htf.rangeHigh, rangeLow: htf.rangeLow },
-        mtf: { zonesAvailable: zones5m.length, hitZoneType: activeZone?.type, hitSweepType: hitSweep?.type },
+        mtf: { zonesAvailable: zones5m.length, hitZoneType: activeZone?.type || activeZone?.kind, hitSweepType: hitSweep?.type },
         ltf: { trigger: ltf.trigger.type },
         atr5: atr5.toFixed(1),
         confluence: (() => {
           let score = 2;
           if (htf.bias === (directionIsBull ? 'BULL' : 'BEAR')) score++;
-          if (activeZone && activeZone.type === (directionIsBull ? 'OB_BULL' : 'OB_BEAR')) score++;
+          if (activeZone && (activeZone.type === (directionIsBull ? 'OB_BULL' : 'OB_BEAR') || activeZone.kind === 'OB')) score++;
+          if (activeZone && activeZone.kind === 'BREAKER') score++;
           if (hitSweep) score++;
           return score;
         })(),
@@ -472,8 +495,11 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
     const reasonStr = `CONFLUENCE score=${zone.score} [${zone.contributors.map(c => c.kind).join(',')}] + ${ltf.trigger.type}`;
     log.info(`✓ ${directionIsBull ? 'BULL' : 'BEAR'} CONFLUENCE @ ${spot.toFixed(0)} | Score: ${zone.score} | SL: ${structuralSL.toFixed(0)} | TGT: ${target.toFixed(0)}`);
 
+    const isBreaker = zone.contributors.some(c => c.kind === 'breaker' || c.type === 'breaker' || c.kind === 'BREAKER');
+    const setupType = isBreaker ? 'BREAKER_RECLAIM' : (directionIsBull ? 'CONFLUENCE_BULL' : 'CONFLUENCE_BEAR');
+
     return {
-      setup: directionIsBull ? 'CONFLUENCE_BULL' : 'CONFLUENCE_BEAR',
+      setup: setupType,
       direction: ltf.trigger.direction,
       entryPrice: spot,
       stopLoss: structuralSL,
@@ -489,5 +515,8 @@ if (!directionIsBull && htf.bias !== 'BEAR') {
     };
   }
 }
+
+
+
 
 export default SetupDetector;

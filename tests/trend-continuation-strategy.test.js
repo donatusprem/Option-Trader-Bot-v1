@@ -50,11 +50,13 @@ const testCfg = {
 
 function generateMockCandles(length = 100, priceStart = 25000, step = 0) {
   const candles = [];
-  const startMs = Date.now() - length * 60 * 1000;
+  // Use a fixed start date aligned to the market open: 09:15 UTC (May 25, 2026)
+  const startDate = new Date(Date.UTC(2026, 4, 25, 9, 15));
   for (let i = 0; i < length; i++) {
     const currentPrice = priceStart + i * step;
+    const date = new Date(startDate.getTime() + i * 60 * 1000);
     candles.push({
-      date: new Date(startMs + i * 60 * 1000).toISOString(),
+      date: date.toISOString(),
       open: currentPrice,
       high: currentPrice + 5,
       low: currentPrice - 5,
@@ -108,7 +110,7 @@ describe('Trend-Continuation Strategy in DirectionalStrategy', () => {
     candles[99].low = 24940;
 
     mockMarketData.data.niftySpot = 24950;
-    mockMarketData.data.timestamp = Date.now();
+    mockMarketData.data.timestamp = new Date(Date.UTC(2026, 4, 25, 9, 15 + 99)).getTime();
 
     const regime = { regime: 'TRENDING_DOWN', confidence: 90 };
     const rec = await strategy.evaluate(candles, regime);
@@ -141,7 +143,7 @@ describe('Trend-Continuation Strategy in DirectionalStrategy', () => {
     candles[99].low = 25040;
 
     mockMarketData.data.niftySpot = 25050;
-    mockMarketData.data.timestamp = Date.now();
+    mockMarketData.data.timestamp = new Date(Date.UTC(2026, 4, 25, 9, 15 + 99)).getTime();
 
     const regime = { regime: 'TRENDING_UP', confidence: 90 };
     const rec = await strategy.evaluate(candles, regime);

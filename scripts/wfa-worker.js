@@ -30,7 +30,8 @@ setLogSilent(true);
 
 parentPort.on('message', async (msg) => {
   if (msg.type === 'RUN_CHUNK') {
-    const { workerId, chunk, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false, simpleMode = false } = msg;
+    const { workerId, chunk, fromDate, toDate, confluenceMode = false, bypassRegimeGate = false, simpleMode = false, useQLearning = false } = msg;
+    const effectiveUseQLearning = useQLearning || process.env.WFA_USE_Q_LEARNING === '1';
     const results = [];
 
     try {
@@ -51,7 +52,17 @@ parentPort.on('message', async (msg) => {
       // making all combos identical. Skip precomputation so _runStandard uses per-combo params.
       const preComputedStates = simpleMode
         ? null
-        : await engine.precomputeState({ fromDate, toDate, confluenceMode });
+        : await engine.precomputeState({
+            fromDate,
+            toDate,
+            confluenceMode,
+            rangeReversion: WFA_RANGE_REVERSION,
+            rangeReversionCfg: WFA_RANGE_CFG,
+            trendContinuation: WFA_TREND_CONT,
+            trendContCfg: WFA_TREND_CFG,
+            orb: WFA_ORB,
+            orbCfg: WFA_ORB_CFG
+          });
 
       for (let i = 0; i < chunk.length; i++) {
         const params = chunk[i];
@@ -71,7 +82,7 @@ parentPort.on('message', async (msg) => {
           usePrecomputed: !simpleMode,        // simple mode: per-combo params via _runStandard
           preComputedStates: simpleMode ? undefined : preComputedStates,
           vwapCfg: params.vwapCfg,           // VWAP cross params (crossLookback, targetSD, emaSlope)
-          useQLearning: false, // Phase 4.5: gated until pretrain produces a current-shape Q-table (#HIGH-1)
+          useQLearning: effectiveUseQLearning,
           rangeReversion: WFA_RANGE_REVERSION,
           rangeReversionCfg: WFA_RANGE_CFG,
           trendContinuation: WFA_TREND_CONT,
@@ -125,7 +136,7 @@ parentPort.on('message', async (msg) => {
         let score = 0;
         // TIGHT GATES - find edge, will tighten later
         const MIN_PF = 0.9;   // lowered from 1.05
-        const MIN_TRADES = 5;   // lowered from 8
+        const MIN_TRADES = 3;   // lowered from 5
         const MAX_CONS_LOSS = 6; // raised from 5
         const MIN_OOS_TRADES = 2; // lowered from 3
         

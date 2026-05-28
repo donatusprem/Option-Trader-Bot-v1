@@ -40,7 +40,8 @@
     "fetch:oil-gold": "node scripts/fetch-oil-gold.js --history",
     "fetch:breadth": "node scripts/fetch-nse-breadth.js --history",
     "fetch:macro": "node scripts/fetch-usd-inr.js --history && node scripts/fetch-oil-gold.js --history && node scripts/fetch-nse-breadth.js --history",
-    "test": "node --test \"tests/**/*.test.js\""
+    "test": "node --test \"tests/**/*.test.js\"",
+    "schedule-restart": "node scripts/schedule-restart.js"
   },
   "dependencies": {
     "@modelcontextprotocol/sdk": "^1.29.0",

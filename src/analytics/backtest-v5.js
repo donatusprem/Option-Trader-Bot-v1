@@ -18,7 +18,7 @@ import { StructureDetector } from './structure-detector.js';
 import { TechnicalIndicators } from './indicators.js';
 import { evaluateRangeReversion } from './range-reversion.js';
 import { evaluateTrendContinuation, evaluateORB, atrFromTail } from './momentum-setups.js';
-import { evaluateVWAPSignal, premiumLevels } from './vwap-signal.js';
+import { evaluateVWAPSignal, evaluateVWAPCross, premiumLevels } from './vwap-signal.js';
 import QLearningAgent from './q-learning-agent.js';
 import { readFileSync, writeFileSync, existsSync } from 'fs';
 import path from 'path';
@@ -111,7 +111,10 @@ export class BacktestEngineV5 {
     const dailyData = JSON.parse(readFileSync(dailyPath, 'utf8')).candles
       .map(c => ({ ...c, date: new Date(c.date).toISOString().split('T')[0] }));
     
-    return BacktestEngineV5.precomputeState(minuteData, vixHistory, fiiHistory, dailyData);
+    return BacktestEngineV5.precomputeState(minuteData, vixHistory, fiiHistory, dailyData, {
+      ...p,
+      featureBundle: this.featureBundle
+    });
   }
 
   async _runStandard(candles, p) {
@@ -306,12 +309,12 @@ export class BacktestEngineV5 {
         structure = this.structureDetector ? this.structureDetector.analyzeMultiTF(view) : null;
 
         if (p.bypassRegimeGate) {
-          // VWAP cross + EMA slope path (replaces ST-only). Probe-backed edge.
-          // p.vwapCfg overrides: {crossLookback, targetSD, emaSlope, emaSlowPeriod}
+          // VWAP CROSSOVER + EMA slope path (replaces ST-only). Literal cross of VWAP.
+          // p.vwapCfg overrides: {crossLookback, targetSD, stopBuffer, emaSlope, emaSlowPeriod}
           const m5h = agg5m.getHistory();
           if (!vwapState || !vwapState.vwap) continue;
 
-          const vwapSig = evaluateVWAPSignal(m5h, vwapState, p.vwapCfg || {});
+          const vwapSig = evaluateVWAPCross(m5h, vwapState, p.vwapCfg || {});
           if (!vwapSig) continue;
 
           const { direction, stopLevel, targetLevel } = vwapSig;
@@ -527,17 +530,62 @@ export class BacktestEngineV5 {
     }
 
     if (exit) {
-      const closed = this._closeTrade(t, exit.exitPrice, bar.date, exit.reason, idx - t._entryIdx);
-      trades.push(closed);
-      if (useQLearning) qAgent.learn((closed.pnl / t.totalCost) * 100, closed.exitReason, {
-        highWaterMark: t.highWaterMark,
-        entryPrice: t.entryPrice
-      });
+        const closed = this._closeTrade(t, exit.exitPrice, bar.date, exit.reason, idx - t._entryIdx);
+        trades.push(closed);
+        // RL hook: update policy based on realised PnL if incremental learning enabled
+        if (learnPatterns) {
+          const RLAgent = require('../analytics/rl_agent');
+          if (!global.__rlAgent) global.__rlAgent = new RLAgent();
+          const stateVector = [closed.pnl, closed.duration];
+          global.__rlAgent.update(stateVector, closed.pnl);
+          const delta = global.__rlAgent.computeAction(stateVector);
+          const adj = Math.round(delta);
+          if (adj !== 0) {
+            const cfgPath = 'config/strategies.json';
+            const fs = require('fs');
+            const cfg = JSON.parse(fs.readFileSync(cfgPath, 'utf8'));
+            if (cfg.indicators && cfg.indicators.supertrend) {
+              cfg.indicators.supertrend.period = Math.max(5, Math.min(20, (cfg.indicators.supertrend.period || 7) + adj));
+              fs.writeFileSync(cfgPath, JSON.stringify(cfg, null, 2));
+              console.log('[RL] Adjusted supertrend period to', cfg.indicators.supertrend.period);
+            }
+          }
+        }
+        if (useQLearning) qAgent.learn((closed.pnl / t.totalCost) * 100, closed.exitReason, {
+          highWaterMark: t.highWaterMark,
+          entryPrice: t.entryPrice
+        });
 
       // Note: Pinecone integration disabled - lazy-load if needed
 
       setOpen(null);
     }
+  }
+
+  _getSkewedIv(type, spot, strike, baseIv) {
+    const moneyness = spot > 0 ? (strike - spot) / spot : 0;
+    let skewMultiplier = 1.0;
+    
+    // Smile adjustment: quadratic penalty based on distance from ATM (moneyness)
+    skewMultiplier += 2.0 * Math.pow(moneyness, 2); 
+    
+    // Put skew adjustment: shift IV upward for PE, especially OTM/ATM PE
+    if (type === 'PE') {
+      skewMultiplier += 0.15; // PE trades at ~15% higher base IV
+      if (moneyness < 0) {
+        // OTM Put has even higher skew
+        skewMultiplier += Math.abs(moneyness) * 0.5;
+      }
+    } else {
+      // CE skew adjustment: OTM calls often have lower IV than ATM due to call skew
+      if (moneyness > 0) {
+        skewMultiplier -= moneyness * 0.2;
+      }
+    }
+    
+    // Clamp skew multiplier to reasonable limits [0.8, 1.8] to prevent extreme/unphysical values
+    skewMultiplier = Math.max(0.8, Math.min(1.8, skewMultiplier));
+    return baseIv * skewMultiplier;
   }
 
   _mockSelectStrike(type, criteria, market) {
@@ -547,20 +595,22 @@ export class BacktestEngineV5 {
     let strike = mode === 'ATM' ? atm : (mode === 'OTM' ? (type === 'CE' ? atm + otmOffset * 50 : atm - otmOffset * 50) : (type === 'CE' ? atm - otmOffset * 50 : atm + otmOffset * 50));
     
     const T = Math.max(0.02, (new Date(market.data.currentExpiry) - new Date(market.data.timestamp)) / 864e5) / 365;
-    const iv = market.data.indiaVIX / 100;
-    const p = bsmPrice(type, spot, strike, T, RISK_FREE, iv);
+    const baseIv = market.data.indiaVIX / 100;
+    const skewedIv = this._getSkewedIv(type, spot, strike, baseIv);
+    const p = bsmPrice(type, spot, strike, T, RISK_FREE, skewedIv);
     
     return {
       symbol: `NIFTY_V5_${type}_${strike}`,
       strike,
       price: Math.max(p || 0, 0.05),
-      delta: bsmDelta(type, spot, strike, T, RISK_FREE, iv) || 0.5,
+      delta: bsmDelta(type, spot, strike, T, RISK_FREE, skewedIv) || 0.5,
       expiry: market.data.currentExpiry
     };
   }
 
   _bsmPrice(t, s, k, T, r, v) {
-    const p = bsmPrice(t, s, k, T, r, v);
+    const skewedIv = this._getSkewedIv(t, s, k, v);
+    const p = bsmPrice(t, s, k, T, r, skewedIv);
     return Number.isFinite(p) ? Math.max(p, 0.05) : 0.05;
   }
 
@@ -720,7 +770,7 @@ export class BacktestEngineV5 {
     };
   }
 
-static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
+  static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData, p = {}) {
     const agg5m = new TimeframeAggregator(5, 225);
     const agg15m = new TimeframeAggregator(15, 225);
     const vwap = new VWAPEngine();
@@ -737,6 +787,11 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
     let lastStTrend = null;
     // Day-level levels for momentum setups (ORB, prev-day breakout) + intraday VWAP.
     let orHigh = -Infinity, orLow = Infinity, dayPV = 0, dayVV = 0;
+    
+    // Track daily open and previous-day close for synthetic GIFT calculation
+    let prevDayClose = null;
+    let prevDayLastClose = null;
+    let dayOpen = null;
 
     for (let i = 0; i < minuteData.length; i++) {
       const bar = minuteData[i];
@@ -745,12 +800,24 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
 
       // Day rollover: previous day's full high/low become PDH/PDL; reset OR + VWAP accumulators.
       if (curDayDate !== barDate) {
-        if (curDayDate !== null) { prevDayHigh = curDayHigh; prevDayLow = curDayLow; }
-        curDayDate = barDate; curDayHigh = -Infinity; curDayLow = Infinity;
-        orHigh = -Infinity; orLow = Infinity; dayPV = 0; dayVV = 0;
+        if (curDayDate !== null) {
+          prevDayHigh = curDayHigh;
+          prevDayLow = curDayLow;
+          prevDayClose = prevDayLastClose;
+        }
+        curDayDate = barDate;
+        curDayHigh = -Infinity;
+        curDayLow = Infinity;
+        orHigh = -Infinity;
+        orLow = Infinity;
+        dayPV = 0;
+        dayVV = 0;
+        dayOpen = bar.open;
       }
       curDayHigh = Math.max(curDayHigh, bar.high);
       curDayLow = Math.min(curDayLow, bar.low);
+      prevDayLastClose = bar.close;
+
       // 1-min data is IST-frame (09:15 = minute 555); opening range = first 15 min.
       const minsIST = bar.date.getUTCHours() * 60 + bar.date.getUTCMinutes();
       if (minsIST >= 555 && minsIST <= 570) { orHigh = Math.max(orHigh, bar.high); orLow = Math.min(orLow, bar.low); }
@@ -771,16 +838,13 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
 
       const dayCtx = this._getDailyContext ? this._getDailyContext(barDateFull, dailyData) : null;
 
+      // Decoouple from aggregators: slice history to eliminate leaks and look-ahead bias.
+      const m5Snapshot = agg5m.getHistory().slice(-100);
+      const m15Snapshot = agg15m.getHistory().slice(-100);
       const view = {
         m1: minuteData.slice(Math.max(0, i - 60), i + 1),
-        get m5() {
-          const h = agg5m.getHistory();
-          return h.length > 500 ? h.slice(-500) : h;
-        },
-        get m15() {
-          const h = agg15m.getHistory();
-          return h.length > 500 ? h.slice(-500) : h;
-        }
+        m5: m5Snapshot,
+        m15: m15Snapshot
       };
       const structure = structureDetector.analyzeMultiTF(view);
 
@@ -822,7 +886,14 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
         view,
         structure,
         vix: currentVix,
-        fii: fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 },
+        fii: (() => {
+          const fii = { ...(fiiHistory[barDate] || { sentiment: 'Neutral', ratio: 0.5 }) };
+          if (p.featureBundle) {
+            const _macro = p.featureBundle.compute({ fii, barDate, dayOpen, prevDayClose });
+            if (_macro?.fiiComposite) fii.compositeScore = _macro.fiiComposite.score;
+          }
+          return fii;
+        })(),
         macro: dayCtx,
         idx: i,
         stTrend,
@@ -846,8 +917,40 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
     }
 
     const triggerIndices = [];
+    const hasTrendCont = p.trendContinuation === true;
+    const hasRangeRev = p.rangeReversion === true;
+    const hasOrb = p.orb === true;
+    const trendCfg = p.trendContCfg || {};
+    const rrCfg = p.rangeReversionCfg || {};
+    const orbCfg = p.orbCfg || {};
+
     for (let k = 0; k < states.length; k++) {
-      if (states[k].structure?.ltf?.trigger) triggerIndices.push(k);
+      const state = states[k];
+      const prev = states[k - 1] || {};
+      let isTrigger = false;
+
+      if (state.structure?.ltf?.trigger) {
+        isTrigger = true;
+      } else if (hasRangeRev && state.regime === 'RANGE') {
+        const rr = evaluateRangeReversion(state.m5Tail || [], state.bar.close, rrCfg);
+        if (rr) isTrigger = true;
+      } else if (hasTrendCont && (state.regime === 'TRENDING_UP' || state.regime === 'TRENDING_DOWN')) {
+        const atrAbs = atrFromTail(state.m5Tail);
+        const tc = evaluateTrendContinuation({
+          regime: state.regime, spot: state.bar.close, prevClose: prev.bar?.close,
+          vwap: state.vwapVal, prevVwap: prev.vwapVal, pdh: state.pdh, atrAbs
+        }, trendCfg);
+        if (tc) isTrigger = true;
+      } else if (hasOrb) {
+        const atrAbs = atrFromTail(state.m5Tail);
+        const orb = evaluateORB({
+          spot: state.bar.close, prevClose: prev.bar?.close,
+          orh: state.orHigh, orl: state.orLow, mins: state.minsIST, atrAbs
+        }, orbCfg);
+        if (orb) isTrigger = true;
+      }
+
+      if (isTrigger) triggerIndices.push(k);
     }
     states.triggerIndices = triggerIndices;
 
@@ -882,21 +985,7 @@ static async precomputeState(minuteData, vixHistory, fiiHistory, dailyData) {
     const effectiveSimpleMode = p.simpleMode === true || (bypassMode && p.simpleMode !== false);
     strategy.cfg = { ...(strategy.cfg || {}), simpleMode: effectiveSimpleMode };
 
-    const baseTriggerIndices = p.preComputedStates.triggerIndices || [];
-    // Path B/D: ensemble setups (range-fade, trend-continuation, ORB) don't align with
-    // structure LTF triggers, so the loop must also visit their candidate bars — otherwise
-    // trigger-hopping skips every one. Merge the relevant bars into the hop list per flag.
-    let triggerIndices = baseTriggerIndices;
-    if (p.rangeReversion || p.trendContinuation || p.orb) {
-      const extra = [];
-      for (let ix = 0; ix < preComputedStates.length; ix++) {
-        const st = preComputedStates[ix];
-        if (p.rangeReversion && st.regime === 'RANGE') extra.push(ix);
-        else if (p.trendContinuation && (st.regime === 'TRENDING_UP' || st.regime === 'TRENDING_DOWN')) extra.push(ix);
-        else if (p.orb && st.minsIST >= 555 && st.minsIST <= 720) extra.push(ix);
-      }
-      triggerIndices = Array.from(new Set([...baseTriggerIndices, ...extra])).sort((a, b) => a - b);
-    }
+    const triggerIndices = p.preComputedStates.triggerIndices || [];
     let nextTriggerPtr = 0;
     let lastSimpleSignal = null;
 

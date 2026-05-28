@@ -665,7 +665,7 @@ async function main() {
 
     log('INFO', modeDef.name, `Mode completed in ${(modeElapsed / 60000).toFixed(1)} minutes`, {
       success: ok,
-      elapsedMs: modeElapsed,
+      avgdMs: modeElapsed,
     });
 
     // Archive results
