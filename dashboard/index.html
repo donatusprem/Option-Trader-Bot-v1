@@ -557,7 +557,7 @@ function mockOpenPositions(sector) {
 /* ═══════════════════════════════════════════════════════════════
    CHARTS — SmcChart, GateMini, Sparkline
    ═══════════════════════════════════════════════════════════════ */
-function SmcChart({ candles, overlays, spot, timeframe }) {
+function SmcChart({ candles, overlays, spot, timeframe, vwap }) {
   const W = 880, H = 360;
   const stage = useMemo(() => {
     if (!candles || !candles.length) return null;
@@ -612,6 +612,29 @@ function SmcChart({ candles, overlays, spot, timeframe }) {
             const x=stage.idxToX(t.idx), y=stage.yToPx(t.price);
             return (<g key={i}><circle cx={x} cy={y} r="6" fill="#76E0C2" stroke="rgba(118,224,194,.30)" strokeWidth="4"/><text x={x} y={y+3} fill="#0E1014" fontFamily="JetBrains Mono" fontSize="8" fontWeight="700" textAnchor="middle">{t.glyph}</text><text x={x+10} y={y-6} fill="#76E0C2" fontFamily="JetBrains Mono" fontSize="9">{t.label}</text></g>);
           })}
+          {/* ── VWAP + SD Bands ── */}
+          {vwap && (() => {
+            const inRange = v => v >= stage.yMin && v <= stage.yMax;
+            const yV  = stage.yToPx(vwap.vwap);
+            const y1u = vwap.sd1_upper ? stage.yToPx(vwap.sd1_upper) : null;
+            const y1l = vwap.sd1_lower ? stage.yToPx(vwap.sd1_lower) : null;
+            const y2u = vwap.sd2_upper ? stage.yToPx(vwap.sd2_upper) : null;
+            const y2l = vwap.sd2_lower ? stage.yToPx(vwap.sd2_lower) : null;
+            const abv = spot > vwap.vwap;
+            return (<g>
+              {y2u && inRange(vwap.sd2_upper) && <line x1="0" x2={W} y1={y2u} y2={y2u} stroke="rgba(74,222,128,.18)" strokeWidth="1" strokeDasharray="2,6"/>}
+              {y2l && inRange(vwap.sd2_lower) && <line x1="0" x2={W} y1={y2l} y2={y2l} stroke="rgba(248,113,113,.18)" strokeWidth="1" strokeDasharray="2,6"/>}
+              {y1u && inRange(vwap.sd1_upper) && <line x1="0" x2={W} y1={y1u} y2={y1u} stroke="rgba(74,222,128,.45)" strokeWidth="1" strokeDasharray="4,4"/>}
+              {y1l && inRange(vwap.sd1_lower) && <line x1="0" x2={W} y1={y1l} y2={y1l} stroke="rgba(248,113,113,.45)" strokeWidth="1" strokeDasharray="4,4"/>}
+              <line x1="0" x2={W} y1={yV} y2={yV} stroke="rgba(118,224,194,.85)" strokeWidth="2"/>
+              <rect x={W-70} y={yV-8} width={66} height={14} rx="2" fill="rgba(14,16,20,.75)"/>
+              <text x={W-37} y={yV+4} fill="#76E0C2" fontFamily="JetBrains Mono" fontSize="9" textAnchor="middle">VWAP {vwap.vwap.toFixed(0)}</text>
+              {y1u && inRange(vwap.sd1_upper) && <text x={W-8} y={y1u-3} fill="rgba(74,222,128,.70)" fontFamily="JetBrains Mono" fontSize="8" textAnchor="end">+1σ</text>}
+              {y1l && inRange(vwap.sd1_lower) && <text x={W-8} y={y1l+10} fill="rgba(248,113,113,.70)" fontFamily="JetBrains Mono" fontSize="8" textAnchor="end">-1σ</text>}
+              {y2u && inRange(vwap.sd2_upper) && <text x={W-8} y={y2u-3} fill="rgba(74,222,128,.40)" fontFamily="JetBrains Mono" fontSize="8" textAnchor="end">+2σ</text>}
+              {y2l && inRange(vwap.sd2_lower) && <text x={W-8} y={y2l+10} fill="rgba(248,113,113,.40)" fontFamily="JetBrains Mono" fontSize="8" textAnchor="end">-2σ</text>}
+            </g>);
+          })()}
         </svg>
       </div>
       <div className="chart-axis-y">
@@ -720,7 +743,8 @@ function App() {
   const [sectorSheetOpen, setSectorSheetOpen] = useState(false);
 
   // WS / real-data state (moved up to avoid ReferenceError in hooks)
-  const [strategyName, setStrategyName] = useState('NAD SMC v4');
+  const [strategyName, setStrategyName] = useState('PA+VWAP Confirm v1');
+  const [liveVwap, setLiveVwap] = useState(null);
   const [wsConnected, setWsConnected] = useState(false);
   const [logs, setLogs] = useState([]);
   const [liveChain, setLiveChain] = useState(null);
@@ -797,6 +821,19 @@ function App() {
   }, [spot, sectorId, wsConnected]);
 
   const chain = useMemo(() => buildChain(spot, sector), [Math.round(spot / sector.step) * sector.step, sector.id]);
+
+  // Compute VWAP + ±1σ/±2σ bands from candle data — used when WS VWAP not present
+  const computedVwap = useMemo(() => {
+    const cs = market.candles5m;
+    if (!cs?.length) return null;
+    let cumPV = 0, cumVol = 0;
+    for (const c of cs) { const tp = (c.h + c.l + c.c) / 3, vol = c.v || 10000; cumPV += tp * vol; cumVol += vol; }
+    const vwap = cumPV / cumVol;
+    let sumSq = 0;
+    for (const c of cs) { const tp = (c.h + c.l + c.c) / 3, vol = c.v || 10000; sumSq += vol * (tp - vwap) ** 2; }
+    const sd = Math.sqrt(sumSq / cumVol);
+    return { vwap, sd, sd1_upper: vwap + sd, sd1_lower: vwap - sd, sd2_upper: vwap + sd * 2, sd2_lower: vwap - sd * 2 };
+  }, [market.candles5m]);
 
   // Animate LTP for open positions (skip when WS handles position updates for nifty)
 
@@ -885,6 +922,7 @@ function App() {
           }
           break;
         case 'vix': if (data?.vix) setVix(data.vix); break;
+        case 'vwap': setLiveVwap(data); break;
         case 'signal': setLiveSignal(data); break;
         case 'regime': setLiveRegime(data); break;
         case 'chain': setLiveChain(normChain(data)); break;
@@ -954,6 +992,7 @@ function App() {
 
   // Effective (live-aware) values — only override for NIFTY, since the bot only trades NIFTY
   const isLiveNifty = wsConnected && sectorId === 'nifty';
+  const effectiveVwap = (isLiveNifty && liveVwap) ? liveVwap : computedVwap;
   const effectiveChain = (isLiveNifty && liveChain) ? liveChain : chain;
   const effectiveRegime = isLiveNifty && liveRegime?.regime ? liveRegime : null;
   const effectiveSignal = isLiveNifty ? liveSignal : null;
@@ -1057,11 +1096,11 @@ function App() {
                 <div className="panel-head">
                   <div className="panel-title"><span className="num">01</span>{sector.name} · Live</div>
                   <div className="panel-actions" style={{gap:10}}>
-                    <span className="muted mono" style={{fontSize:10}}>SMC OVERLAYS</span>
+                    <span className="muted mono" style={{fontSize:10}}>PA · VWAP BANDS</span>
                     <div className="seg">{['1m','5m','15m','75m','D'].map(t => <button key={t} className={tf===t?'active':''} onClick={()=>setTf(t)}>{t}</button>)}</div>
                   </div>
                 </div>
-                <SmcChart candles={market.candles5m} overlays={market.overlays} spot={spot} timeframe={tf}/>
+                <SmcChart candles={market.candles5m} overlays={market.overlays} spot={spot} timeframe={tf} vwap={effectiveVwap}/>
               </section>
               <section className="panel chain-panel" style={{flex:0.95,minHeight:280}}>
                 <div className="panel-head">
@@ -1085,10 +1124,10 @@ function App() {
               </section>
               <section className="panel pipe-panel" style={{flex:1.1,minHeight:360}}>
                 <div className="panel-head">
-                  <div className="panel-title"><span className="num">04</span>Setup Pipeline · 3-Gate</div>
-                  <div className="panel-actions"><span className="mono dim">SMC · 15m → 5m → 1m</span></div>
+                  <div className="panel-title"><span className="num">04</span>PA+VWAP Pipeline · 3-Gate</div>
+                  <div className="panel-actions"><span className="mono dim">VWAP · 15m → 5m → 1m</span></div>
                 </div>
-                <div className="panel-body"><Pipeline candles15m={market.candles15m} candles5m={market.candles5m} candles1m={market.candles1m} spot={spot} sector={sector} liveSignal={effectiveSignal} liveRegime={effectiveRegime}/></div>
+                <div className="panel-body"><Pipeline candles15m={market.candles15m} candles5m={market.candles5m} candles1m={market.candles1m} spot={spot} sector={sector} liveSignal={effectiveSignal} liveRegime={effectiveRegime} vwap={effectiveVwap}/></div>
               </section>
             </div>
 
@@ -1373,56 +1412,83 @@ function ChainTable({ chain, spot, sector }) {
   );
 }
 
-function Pipeline({ candles15m, candles5m, candles1m, spot, sector, liveSignal, liveRegime }) {
-  // Live signal carries setup.htf/mtf/ltf gate truth — use it when present
+function Pipeline({ candles15m, candles5m, candles1m, spot, sector, liveSignal, liveRegime, vwap }) {
+  // ── Gate 01: VWAP Direction (HTF bias) ───────────────────────────────────────
+  const vwapVal  = vwap?.vwap ?? null;
+  const sd1U     = vwap?.sd1_upper ?? null;
+  const sd1L     = vwap?.sd1_lower ?? null;
+  const sd2U     = vwap?.sd2_upper ?? null;
+  const sd2L     = vwap?.sd2_lower ?? null;
+  const vwapPct  = vwapVal ? (spot - vwapVal) / vwapVal * 100 : 0;
+  const isBullVwap = vwapVal && vwapPct >  0.10;
+  const isBearVwap = vwapVal && vwapPct < -0.10;
+  const dirLbl   = isBullVwap ? 'BULL' : isBearVwap ? 'BEAR' : 'NEUTRAL';
+  const isBear   = liveSignal ? liveSignal.direction === 'PUT' : isBearVwap;
+
+  const htfStatus = vwapVal == null ? 'fail' : (isBullVwap || isBearVwap) ? 'pass' : 'wait';
+  const htfPrimary = vwapVal == null
+    ? 'No VWAP · awaiting data'
+    : isBullVwap ? `BULL · spot ${vwapPct.toFixed(2)}% above VWAP`
+    : isBearVwap ? `BEAR · spot ${Math.abs(vwapPct).toFixed(2)}% below VWAP`
+    : `NEUTRAL · spot ±0.1% of VWAP`;
+  const htfDetails = [
+    ['VWAP',   vwapVal ? vwapVal.toFixed(2) : '—'],
+    ['Spot Δ', vwapVal ? `${vwapPct >= 0 ? '+' : ''}${vwapPct.toFixed(2)}%` : '—'],
+    ['+1σ',    sd1U ? sd1U.toFixed(2) : '—'],
+    ['−1σ',    sd1L ? sd1L.toFixed(2) : '—'],
+  ];
+
+  // ── Gate 02: Band Level Test (MTF — is price near a VWAP band?) ──────────────
+  const nearBand = (price, band, pct = 0.20) => band != null && Math.abs(price - band) / price * 100 < pct;
+  const atVwap   = nearBand(spot, vwapVal);
+  const atSd1U   = nearBand(spot, sd1U);
+  const atSd1L   = nearBand(spot, sd1L);
+  const atSd2U   = nearBand(spot, sd2U);
+  const atSd2L   = nearBand(spot, sd2L);
+  const hitBand  = atVwap || atSd1U || atSd1L || atSd2U || atSd2L;
+  const bandName = atSd2U ? 'SD+2 band' : atSd2L ? 'SD−2 band'
+                 : atSd1U ? 'SD+1 band' : atSd1L ? 'SD−1 band'
+                 : atVwap ? 'VWAP mid'  : 'between bands';
+  const mtfStatus  = vwapVal == null ? 'fail' : hitBand ? 'pass' : 'wait';
+  const mtfPrimary = vwapVal == null
+    ? 'No VWAP · awaiting data'
+    : hitBand ? `Price testing ${bandName} · setup valid`
+    : `No band test · price floating`;
+  const distToNearest = vwapVal ? Math.min(
+    Math.abs(spot - vwapVal),
+    ...[sd1U, sd1L, sd2U, sd2L].filter(Boolean).map(b => Math.abs(spot - b))
+  ) : null;
+  const mtfDetails = [
+    ['Test level', hitBand ? bandName : '—'],
+    ['Dist/band', distToNearest ? `${distToNearest.toFixed(1)} pts` : '—'],
+    ['SD+1 / −1', sd1U ? `${sd1U.toFixed(0)} / ${sd1L.toFixed(0)}` : '—'],
+    ['SD+2 / −2', sd2U ? `${sd2U.toFixed(0)} / ${sd2L.toFixed(0)}` : '—'],
+  ];
+
+  // ── Gate 03: PA Confirmation (LTF — reversal candle at the level) ────────────
   const live = liveSignal?.setup;
-  const liveDir = liveSignal?.direction || liveSignal?.setup?.direction;
-  const isBear = live ? liveDir === 'PUT' : sector.bias==='BEAR';
-  const isNone = live ? !liveDir || liveDir === 'NEUTRAL' : sector.bias==='NONE';
-  const liveRangeRegime = liveRegime?.regime === 'RANGEBOUND';
-  const isRange = live ? liveRangeRegime : sector.regime==='RANGE';
-  const dirLbl = live ? (liveDir==='PUT'?'BEAR':liveDir==='CALL'?'BULL':'NONE') : sector.bias;
-
-  const htfStatus = live
-    ? (liveSignal?.structure?.bos || live.htf?.bos ? 'pass' : isNone ? 'fail' : 'wait')
-    : (isNone ? 'fail' : 'pass');
-  const mtfStatus = live
-    ? (live.mtf?.zonesAvailable && live.mtf?.hitZoneType ? 'pass' : isRange ? 'wait' : 'wait')
-    : (isNone ? 'wait' : isRange ? 'wait' : 'pass');
-  const ltfStatus = live
-    ? (live.ltf?.trigger?.type || liveSignal?.setupType ? 'pass' : 'wait')
-    : (isNone || isRange ? 'wait' : 'pass');
-
-  // C7: Gate details — use live signal data when present, fall back to synthetic
-  const htfDetails = live?.htf
-    ? [['Swing High', live.htf.swingHigh ? `${live.htf.swingHigh}` : `${(spot+sector.vol*2.8).toFixed(0)}`],
-       ['BoS', live.htf.bos ? `${live.htf.bosLevel||''} · confirmed` : 'pending'],
-       ['ATR(14)', live.htf.atr ? `${live.htf.atr.toFixed?.(1)||live.htf.atr}` : `${(sector.vol*1.7).toFixed(1)}`],
-       ['Structure', liveSignal?.structure?.trend || (isBear?'Bearish':'Bullish')]]
-    : [['Swing High',`${(spot+sector.vol*2.8).toFixed(0)}`],['BoS',`${(spot-sector.vol).toFixed(0)} · aligned`],['Next opposing',`PDH ${(spot+sector.vol*2.8).toFixed(0)}`],['ATR(14)',`${(sector.vol*1.7).toFixed(1)}`]];
-  const mtfZoneType = live?.mtf?.hitZoneType || (isBear?'Bearish OB':'Bullish OB');
-  const mtfDetails = live?.mtf
-    ? [['Zone type', mtfZoneType],
-       ['Range', live.mtf.zoneRange || `${(spot-sector.vol*0.6).toFixed(0)} – ${(spot-sector.vol*0.2).toFixed(0)}`],
-       ['Touch', live.mtf.touchCount ? `${live.mtf.touchCount}${live.mtf.touchCount===1?'st':live.mtf.touchCount===2?'nd':'th'}` : '1st'],
-       ['Confluence', live.mtf.confluence || 'OB + 5m FVG']]
-    : [['Zone type',isBear?'Bearish OB':'Bullish OB'],['Range',`${(spot-sector.vol*0.6).toFixed(0)} – ${(spot-sector.vol*0.2).toFixed(0)}`],['Touch','1st'],['Confluence','OB + 5m FVG']];
-  const triggerType = live?.ltf?.trigger?.type || liveSignal?.setupType;
-  const ltfDetails = live?.ltf
-    ? [['Trigger', triggerType || (isBear?'1m Pin':'1m Engulf')],
-       ['Body / ATR', live.ltf.trigger?.bodyAtr ? `${live.ltf.trigger.bodyAtr.toFixed?.(2)||live.ltf.trigger.bodyAtr}×` : '1.42×'],
-       ['Volume', live.ltf.trigger?.volumeRatio ? `${live.ltf.trigger.volumeRatio.toFixed?.(1)||live.ltf.trigger.volumeRatio}× avg` : '2.1× avg'],
-       ['Wick rejection', live.ltf.trigger?.wickPct ? `${(live.ltf.trigger.wickPct*100).toFixed?.(0)||live.ltf.trigger.wickPct}%` : 'Lower 38%']]
-    : [['Trigger',isBear?'1m Pin':'1m Engulf'],['Body / ATR','1.42×'],['Volume','2.1× avg'],['Wick rejection','Lower 38%']];
+  const triggerType = live?.ltf?.trigger?.type || liveSignal?.setupType || liveSignal?.setup?.setup;
+  const ltfStatus  = (live?.ltf?.trigger?.type || liveSignal?.setupType) ? 'pass'
+                   : (hitBand && htfStatus === 'pass') ? 'wait' : 'wait';
+  const ltfPrimary = triggerType
+    ? `${triggerType} · ${isBear ? 'BEAR' : 'BULL'} reversal confirmed`
+    : hitBand ? 'At level · awaiting reversal candle'
+    : 'Awaiting band test first';
+  const ltfDetails = [
+    ['Pattern',  triggerType || '—'],
+    ['Body/ATR', live?.ltf?.trigger?.bodyAtr ? `${(+live.ltf.trigger.bodyAtr).toFixed(2)}×` : '—'],
+    ['Volume',   live?.ltf?.trigger?.volumeRatio ? `${(+live.ltf.trigger.volumeRatio).toFixed(1)}× avg` : '—'],
+    ['Wick rej', live?.ltf?.trigger?.wickPct ? `${((+live.ltf.trigger.wickPct)*100).toFixed(0)}%` : '—'],
+  ];
 
   const gates=[
-    { num:'01', tf:'15m HTF', kind:'htf', title:'Higher-TF Bias', status:htfStatus, mini:candles15m.slice(-18), primary:isNone?'NONE · range-bound':`${dirLbl} · Break of Structure ${htfStatus==='pass'?'confirmed':'pending'}`, details:htfDetails },
-    { num:'02', tf:'5m MTF', kind:'mtf', title:'Institutional Zone', status:mtfStatus, mini:candles5m.slice(-18), primary:isRange?'No zone at price · waiting':`${mtfZoneType} tap · 5m order block`, details:mtfDetails },
-    { num:'03', tf:'1m LTF', kind:'ltf', title:'Entry Trigger', status:ltfStatus, mini:candles1m.slice(-18), primary:(isNone||isRange)?'Awaiting trigger candle':`${triggerType || (isBear?'Pin bar reject':'Engulfing candle')} · aligned ${dirLbl.toLowerCase()}`, details:ltfDetails },
+    { num:'01', tf:'15m HTF', kind:'htf', title:'VWAP Direction', status:htfStatus, mini:candles15m.slice(-18), primary:htfPrimary, details:htfDetails },
+    { num:'02', tf:'5m MTF',  kind:'mtf', title:'Band Level Test', status:mtfStatus, mini:candles5m.slice(-18),  primary:mtfPrimary, details:mtfDetails },
+    { num:'03', tf:'1m LTF',  kind:'ltf', title:'PA Confirmation',  status:ltfStatus, mini:candles1m.slice(-18),  primary:ltfPrimary, details:ltfDetails },
   ];
   const allPass=gates.every(g=>g.status==='pass');
-  // C8: SL/TGT/R:R from live signal when available
-  const slPrice = liveSignal?.stopLoss ?? (spot-sector.vol*0.9);
+  // SL/TGT/R:R from live signal when available
+  const slPrice = liveSignal?.stopLoss ?? (spot - sector.vol * 0.9);
   const tgtLabel = liveSignal?.target ? `₹${liveSignal.target}` : '+80%';
   const rrRatio = (liveSignal?.stopLoss && liveSignal?.target && liveSignal?.entryPrice)
     ? `1:${((liveSignal.target - liveSignal.entryPrice) / Math.max(1, liveSignal.entryPrice - liveSignal.stopLoss)).toFixed(1)}`
@@ -1496,8 +1562,8 @@ function ControlsDrawer({ mode, setMode, botStatus, setBotStatus, positions, ope
         </div>
       </div>
       <div className="control-group">
-        <div className="control-group-head"><span>Strategy</span><span className="mono" style={{color:'var(--dim)',fontSize:10}}>NAD SMC</span></div>
-        <div className="control-row"><span className="lbl">Active strategy</span><span className="val">Directional · 3-Gate</span></div>
+        <div className="control-group-head"><span>Strategy</span><span className="mono" style={{color:'var(--dim)',fontSize:10}}>PA+VWAP</span></div>
+        <div className="control-row"><span className="lbl">Active strategy</span><span className="val">PA+VWAP Confirm · 3-Gate</span></div>
         <div className="control-row"><span className="lbl">Strike mode</span><span className="val">{strikeMode}</span></div>
         <div className="control-row"><span className="lbl">SL mode</span><span className="val">{slMode}</span></div>
         <div className="control-row"><span className="lbl">Trail activate</span><span className="val">{trailAct}</span></div>
@@ -1553,7 +1619,7 @@ function TradeLog({ trades, wins, losses, wr, cumPnl, equityCurve, sector }) {
             <span className={`pnl ${(t.pnl||0)>=0?'up':'down'}`} style={{textAlign:'right'}}>{(t.pnl||0)>=0?'+':'−'}₹{Math.abs(t.pnl||0).toLocaleString('en-IN')}</span>
             <span className={(t.pnl||0)>=0?'up':'down'} style={{textAlign:'right'}}>{t.entry&&t.exit?`${((t.exit/t.entry-1)*100).toFixed(1)}%`:'—'}</span>
             <span className="muted" style={{textAlign:'right'}}>{t.dur||'—'}</span>
-            <span><span className="tag">SMC</span></span>
+            <span><span className="tag">VWAP</span></span>
             <span style={{textAlign:'right'}}><span className={`tag ${t.status==='WIN'?'win':'loss'}`}>{t.exit_kind}</span></span>
           </div>
         ))}
