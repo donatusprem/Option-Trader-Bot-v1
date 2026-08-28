@@ -17,6 +17,11 @@ let tick = 0;
 let openTrade = null;
 const todayTrades = [];
 
+// Synthetic VWAP state — updated each tick
+const VWAP_BASE = 24220;
+let vwapVal = VWAP_BASE;
+let vwapSd = 45;  // 1σ ≈ 45 pts on a quiet Nifty day
+
 function buildChain() {
   return STRIKES.map(strike => {
     const dist = strike - spot;
@@ -41,7 +46,7 @@ const fakeSystem = {
   mode: 'paper',
   running: true,
   marketData: { data: { niftySpot: spot, indiaVIX: vix, niftyToken: 256265 } },
-  strategy: { getLastSignal: () => ({ direction: 'CALL', score: 3, reason: 'demo', setup: { setup: 'BULLISH_OB_TAP', direction: 'CALL', mtf: { zonesAvailable: true, hitZoneType: 'OB' }, ltf: { trigger: { type: 'BULL_ENGULF' } }, htf: { bos: true } } }) },
+  strategy: { getLastSignal: () => ({ direction: 'CALL', score: 3, reason: 'demo', setupType: 'VWAP_BOUNCE_BULL', setup: { setup: 'VWAP_BOUNCE_BULL', direction: 'CALL', ltf: { trigger: { type: 'BULL_ENGULF', bodyAtr: 1.35, volumeRatio: 2.1, wickPct: 0.38 } } } }) },
   riskManager: {
     getStatus: () => ({
       halted: false, haltReason: null, dailyPnL: openTrade ? 1647 : 0, weeklyPnL: 4280, monthlyPnL: 12410,
@@ -71,7 +76,7 @@ const fakeSystem = {
       todayTrades: this.tradeLogger.getTodayTrades(),
       chain: buildChain(),
       regime: { regime: 'TRENDING', confidence: 0.74, adaptations: {}, fiiBias: 'BULL', pcr: 1.18 },
-      strategyName: 'NAD SMC v4 · DEMO',
+      strategyName: 'PA+VWAP Confirm v1 · DEMO',
       systemHealth: { kiteConnected: true, evalIntervalMs: 5000, engineRunning: true, uptime: process.uptime() },
       strategyConfig: { strikeMode: 'ITM1 · Δ ~0.65', slMode: 'Structural + ATR', trailActivate: '+25% · trail 8%', breakeven: '+5%' },
     };
@@ -92,6 +97,9 @@ setInterval(() => {
   tick++;
   spot = +(spot + (Math.random() - 0.48) * 1.2).toFixed(2);
   vix = +(vix + (Math.random() - 0.5) * 0.05).toFixed(2);
+  // Slowly drift VWAP toward spot, with a tiny random walk of its own
+  vwapVal = +(vwapVal + (spot - vwapVal) * 0.01 + (Math.random() - 0.5) * 0.3).toFixed(2);
+  vwapSd  = +(vwapSd + (Math.random() - 0.5) * 0.2).toFixed(2);
   fakeSystem.marketData.data.niftySpot = spot;
   fakeSystem.marketData.data.indiaVIX = vix;
 
@@ -99,9 +107,15 @@ setInterval(() => {
   if (tick % 4 === 0) fakeSystem._broadcastDashboard('vix', { vix });
   if (tick % 5 === 0) fakeSystem._broadcastDashboard('candle-update', { o: spot-0.5, h: spot+1.2, l: spot-1.5, c: spot, v: Math.floor(Math.random()*10000), t: Date.now() });
   if (tick % 10 === 0) fakeSystem._broadcastDashboard('candle-closed', { o: spot-1, h: spot+2, l: spot-2, c: spot, v: Math.floor(Math.random()*20000), t: Date.now(), tf: '1m' });
-  if (tick % 12 === 0) fakeSystem._broadcastDashboard('analysis', { score: 3, direction: 'CALL', setup: 'BULLISH_OB_TAP', confidence: 0.7+Math.random()*0.2 });
+  if (tick % 12 === 0) fakeSystem._broadcastDashboard('analysis', { score: 3, direction: 'CALL', setup: 'VWAP_BOUNCE_BULL', confidence: 0.7+Math.random()*0.2 });
   if (tick % 6 === 0) fakeSystem._broadcastDashboard('chain', buildChain());
   if (tick % 8 === 0) fakeSystem._broadcastDashboard('regime', { regime: 'TRENDING', confidence: 0.7 + Math.random()*0.2, fiiBias: 'BULL', pcr: 1.18 });
+  // Emit VWAP bands every 3 ticks
+  if (tick % 3 === 0) fakeSystem._broadcastDashboard('vwap', {
+    vwap: vwapVal, sd: vwapSd,
+    sd1_upper: +(vwapVal + vwapSd).toFixed(2),   sd1_lower: +(vwapVal - vwapSd).toFixed(2),
+    sd2_upper: +(vwapVal + vwapSd * 2).toFixed(2), sd2_lower: +(vwapVal - vwapSd * 2).toFixed(2),
+  });
 
   // Open / close a trade every ~30 ticks
   if (!openTrade && tick % 25 === 0) {
@@ -110,7 +124,7 @@ setInterval(() => {
       symbol: `NFO:NIFTY24APR24300CE`, side: 'LONG', quantity: 65, lots: 1,
       entryPrice: 142.50, premium: 142.50, currentLTP: 142.50,
       stopLoss: 128.25, target: 257.40, delta: 0.62, theta: -28.4,
-      slMode: 'STRUCTURAL · 24200 zone edge', entryTime: new Date().toISOString(),
+      slMode: 'VWAP SD−1 · band edge', entryTime: new Date().toISOString(),
     };
     fakeSystem._broadcastDashboard('paper-trade', openTrade);
   } else if (openTrade) {
