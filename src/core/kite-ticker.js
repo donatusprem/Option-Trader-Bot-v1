@@ -7,6 +7,7 @@ import { KiteTicker } from 'kiteconnect';
 import { createLogger } from '../utils/logger.js';
 
 const log = createLogger('KiteTicker');
+const FORWARDED = ['ticks', 'connect', 'disconnect', 'error', 'close', 'order_update'];
 
 export class TickerManager {
   constructor(apiKey, accessToken) {
@@ -16,6 +17,7 @@ export class TickerManager {
     });
     
     this.subscribedTokens = new Set();
+    this.listeners = new Map(); // event -> callbacks, kept across re-logins
     this.reconnectCount = 0;
     this._setupHandlers();
   }
@@ -69,9 +71,8 @@ export class TickerManager {
       }
     });
 
-    this.ticker.on('ticks', (ticks) => {
-      // Handled by MarketDataEngine listener
-    });
+    // KiteTicker is replaced on every re-login, so listeners hang off this manager instead.
+    for (const event of FORWARDED) this.ticker.on(event, (...args) => this._emit(event, ...args));
 
     this.ticker.on('disconnect', (error) => {
       log.warn('WebSocket disconnected', { error: error?.message });
@@ -88,7 +89,12 @@ export class TickerManager {
   }
 
   on(event, callback) {
-    this.ticker.on(event, callback);
+    if (!FORWARDED.includes(event)) throw new Error(`Unsupported ticker event: ${event}`);
+    this.listeners.set(event, [...(this.listeners.get(event) || []), callback]);
+  }
+
+  _emit(event, ...args) {
+    for (const callback of this.listeners.get(event) || []) callback(...args);
   }
 }
 

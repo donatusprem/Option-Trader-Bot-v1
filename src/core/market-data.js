@@ -48,8 +48,8 @@ export class MarketDataEngine extends EventEmitter {
     this._poll('vix', 60000, () => this._fetchVIX()); // 1m fallback
     this._poll('futures', 60000, () => this._fetchFutures()); // 1m fallback
 
-    // Historical candle refresh every 5 minutes (keeps signal data fresh)
-    this._poll('historical', 300000, () => this._fetchHistorical());
+    // Signals use completed 5-minute bars, so a 5-minute refresh could be a whole bar late
+    this._poll('historical', 60000, () => this._fetchHistorical());
 
     // Initial data load
     this._fetchLTP();
@@ -302,9 +302,13 @@ export class MarketDataEngine extends EventEmitter {
   /** Fetch quotes for specific option instruments */
   async fetchOptionQuotes(instruments) {
     try {
-      // Clear stale data before each fetch — prevents old expiry/symbol leakage
-      this.data.optionsQuotes.clear();
       const result = await this.kite.getQuotes(instruments);
+      if (!result) throw new Error('empty quote response');
+      // Replace the previous chain only once new prices are here: open trades still need the
+      // last ones if this call fails. Live ticks (numeric keys) are left alone.
+      for (const key of this.data.optionsQuotes.keys()) {
+        if (typeof key === 'string') this.data.optionsQuotes.delete(key);
+      }
       for (const [key, data] of Object.entries(result)) {
         this.data.optionsQuotes.set(key, {
           ltp: data.last_price,

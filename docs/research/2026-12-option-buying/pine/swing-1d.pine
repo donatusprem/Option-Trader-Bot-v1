@@ -1,0 +1,119 @@
+//@version=6
+// Rules 9-12. Run on NSE:NIFTY, 1D. Slots 0-3: IV 0.95 x VIX, 4-7: 1.00, 8-11: 1.10. Output packed as in intraday-1h.
+indicator("OptBuy 1D", max_bars_back=500)
+cdf(x)=>
+    k=1/(1+0.2316419*math.abs(x))
+    p=1-0.3989422804*math.exp(-x*x/2)*(0.319381530*k-0.356563782*k*k+1.781477937*math.pow(k,3)-1.821255978*math.pow(k,4)+1.330274429*math.pow(k,5))
+    x>=0?p:1-p
+bs(cp,s,k,t,v)=>
+    tt=math.max(t,0.0000001)
+    d1=(math.log(s/k)+(0.065+v*v/2)*tt)/(v*math.sqrt(tt))
+    d2=d1-v*math.sqrt(tt)
+    cp>0?s*cdf(d1)-k*math.exp(-0.065*tt)*cdf(d2):k*math.exp(-0.065*tt)*cdf(-d2)-s*cdf(-d1)
+vix=request.security("NSE:INDIAVIX","D",close,ignore_invalid_symbol=true)
+type St
+    int pos=0
+    float k=0
+    float ep=0
+    float es=0
+    int bar0=0
+    float acc=0
+    array<float> a
+    array<float> b
+var array<St> S=array.new<St>()
+if barstate.isfirst
+    for i=0 to 11
+        S.push(St.new(a=array.new<float>(),b=array.new<float>()))
+bool judge=time>=timestamp(2018,1,1,0,0)
+hi20=ta.highest(high,20)[1]
+lo20=ta.lowest(low,20)[1]
+hi10=ta.highest(high,10)[1]
+lo10=ta.lowest(low,10)[1]
+rs=ta.rsi(close,2)
+s200=ta.sma(close,200)
+s5=ta.sma(close,5)
+[stl,dir]=ta.supertrend(3,10)
+flip=ta.change(dir)!=0
+leg(St s,float v)=>
+    n=bar_index-s.bar0
+    x=bs(s.pos,close,s.k,(21-n)/252.0,v)
+    // fixed brokerage scaled to today's index level
+    fix=40*1.18/65*close/25000
+    cost=(s.ep+x)*0.0025+(s.ep+x)*0.0003563*1.18+x*0.0015+s.ep*0.00003+fix
+    (x-s.ep-cost)/s.es*10000
+open_(St s,int r,float v)=>
+    s.pos:=r
+    s.k:=math.round(close/50)*50
+    s.ep:=bs(r,close,s.k,21/252.0,v)
+    s.es:=close
+    s.bar0:=bar_index
+    0
+if not na(vix) and not na(s200) and time>=timestamp(2009,1,1,0,0)
+    for j=0 to 11
+        i=j%4
+        v=vix/100*(j<4?0.95:j<8?1.0:1.1)
+        s=S.get(j)
+        if s.pos!=0
+            ex=i==0?(s.pos>0?close<lo10:close>hi10):i==3?flip:(s.pos>0?close>s5:close<s5)
+            if ex
+                r=s.acc+leg(s,v)
+                if judge
+                    s.b.push(r)
+                else
+                    s.a.push(r)
+                s.pos:=0
+                s.acc:=0
+            else if bar_index-s.bar0>=16
+                s.acc+=leg(s,v)
+                open_(s,s.pos,v)
+        if s.pos==0
+            int r=0
+            if i==0
+                r:=close>hi20?1:close<lo20?-1:0
+            if i==1 or i==2
+                r:=close>s200 and rs<10?1:close<s200 and rs>90 and i==1?-1:0
+            if i==3 and flip
+                r:=dir<0?1:-1
+            if r!=0
+                open_(s,r,v)
+pf(a)=>
+    w=0.0
+    l=0.0
+    for x in a
+        if x>0
+            w+=x
+        else
+            l-=x
+    l>0?w/l:0
+p1(j)=>
+    s=S.get(j)
+    s.a.size()*1e10+math.round(pf(s.a)*100)*1e7+s.b.size()*1e3+math.round(pf(s.b)*100)
+p2(j)=>
+    s=S.get(j)
+    t=s.b.avg()/(s.b.stdev()/math.sqrt(s.b.size()))
+    math.round((t+50)*100)*1e6+math.round((s.b.avg()+500)*100)
+L=barstate.islast
+plot(L?p1(0):na)
+plot(L?p1(1):na)
+plot(L?p1(2):na)
+plot(L?p1(3):na)
+plot(L?p1(4):na)
+plot(L?p1(5):na)
+plot(L?p1(6):na)
+plot(L?p1(7):na)
+plot(L?p1(8):na)
+plot(L?p1(9):na)
+plot(L?p1(10):na)
+plot(L?p1(11):na)
+plot(L?p2(0):na)
+plot(L?p2(1):na)
+plot(L?p2(2):na)
+plot(L?p2(3):na)
+plot(L?p2(4):na)
+plot(L?p2(5):na)
+plot(L?p2(6):na)
+plot(L?p2(7):na)
+plot(L?p2(8):na)
+plot(L?p2(9):na)
+plot(L?p2(10):na)
+plot(L?p2(11):na)

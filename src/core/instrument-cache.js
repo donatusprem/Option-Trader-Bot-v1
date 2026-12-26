@@ -53,25 +53,27 @@ export class InstrumentCache {
   }
 
   async getExchange(exchange = 'NFO', { forceRefresh = false } = {}) {
-    const cacheKey = exchange.toUpperCase();
+    // Keyed by day: contracts, lot sizes and expiries change while the bot is running.
+    const name = exchange.toUpperCase();
+    const cacheKey = `${name}-${new Date().toISOString().split('T')[0]}`;
     if (!forceRefresh && this.memory.has(cacheKey)) {
       return this.memory.get(cacheKey);
     }
 
-    const cachePath = this._cachePath(cacheKey);
+    const cachePath = this._cachePath(name);
     if (!forceRefresh && existsSync(cachePath)) {
       const cached = JSON.parse(readFileSync(cachePath, 'utf-8'));
       this.memory.set(cacheKey, cached);
       return cached;
     }
 
-    const instruments = await this._downloadExchange(cacheKey);
+    const instruments = await this._downloadExchange(name);
     if (!existsSync(CACHE_DIR)) {
       mkdirSync(CACHE_DIR, { recursive: true });
     }
     writeFileSync(cachePath, JSON.stringify(instruments, null, 2));
     this.memory.set(cacheKey, instruments);
-    log.info(`Cached ${instruments.length} ${cacheKey} instruments`);
+    log.info(`Cached ${instruments.length} ${name} instruments`);
     return instruments;
   }
 

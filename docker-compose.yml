@@ -14,8 +14,8 @@ services:
       - SYS_MODULE
     restart: unless-stopped
     ports:
-      - "3005:3005"
-      - "3001:3001"
+      - "127.0.0.1:3005:3005"
+      - "127.0.0.1:3001:3001"
 
   nifty-trader:
     build: .
@@ -30,6 +30,7 @@ services:
       - PAPER_CAPITAL=${PAPER_CAPITAL:-15000}
       - DASHBOARD_PORT=3005
       - WS_PORT=3001
+      - DASHBOARD_HOST=0.0.0.0 # inside the container; the published ports decide who can reach it
       - PUPPETEER_EXECUTABLE_PATH=/usr/bin/chromium
       - TZ=Asia/Kolkata
     volumes:

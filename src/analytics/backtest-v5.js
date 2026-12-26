@@ -8,6 +8,7 @@ import { getNextWeeklyExpiry, DAY_MAP } from '../utils/date-utils.js';
 import { evaluateExit, applyBreakevenShield, applyProfitLockShield, applyPartialExit, partitionTrade } from '../execution/exit-rules.js';
 import defaultConfigV5 from '../../config/default.json' with { type: 'json' };
 import { createLogger, setLogSilent } from '../utils/logger.js';
+import { optionRoundTripCharges } from '../utils/charges.js';
 import { TimeframeAggregator } from './aggregator.js';
 import { VWAPEngine } from '../indicators/vwap.js';
 import { AVWAPEngine } from '../indicators/avwap.js';
@@ -36,7 +37,8 @@ const loadInstitutionalMemory = async () => {
 
 const log = createLogger('Backtest-v5');
 const RISK_FREE = 0.065;
-const LOT_SIZE = 75; // Nifty default
+const LOT_SIZE = defaultConfigV5.instrument.lotSize;
+const SPREAD_PCT_PER_SIDE = defaultConfigV5.execution?.backtestSlippagePctPerSide ?? 0.25;
 
 /**
  * GLOBAL MEMORY CACHE
@@ -677,12 +679,14 @@ export class BacktestEngineV5 {
     const ageMinutes = duration ?? (open.timestamp && exitDate 
       ? Math.round((new Date(exitDate) - new Date(open.timestamp)) / 60000)
       : 0);
-    const slippage = 0.9995; // 0.05% realistic slippage
-    const effectiveExit = exitPrice * slippage;
+    // Bid-ask spread paid on the way in and out, and the full Zerodha rate card. The old
+    // flat ₹20 and 0.05% understated the cost of a one-lot trade by roughly four times.
+    const spread = (open.entryPrice + exitPrice) * SPREAD_PCT_PER_SIDE / 100;
+    const effectiveExit = exitPrice - spread;
     
     const rawPnl = +((exitPrice - open.entryPrice) * open.quantity).toFixed(2);
-    const slippagePaid = +((exitPrice - effectiveExit) * open.quantity).toFixed(2);
-    const chargesPaid = 20; // ₹20 realistic flat charge per trade
+    const slippagePaid = +(spread * open.quantity).toFixed(2);
+    const chargesPaid = optionRoundTripCharges(open.entryPrice, exitPrice, open.quantity);
     const netPnl = +(rawPnl - slippagePaid - chargesPaid).toFixed(2);
 
     return { 

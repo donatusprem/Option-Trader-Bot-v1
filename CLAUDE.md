@@ -5,7 +5,7 @@
 2. **Run `npm test` before AND after changes** — baseline and regression check
 3. **Append to `docs/CHANGELOG.md`** at the end of every session — document what changed, why, and what broke
 4. **Never extend an interface without updating ALL consumers** — grep for the function name across the codebase
-5. **Current version**: NAD Sniper v4.3 | Test suite: 34/34 pass (as of 2026-05-02)
+5. **Current version**: NAD Sniper v4.3 | Test suite: 350 tests; 10 fail in a fresh clone because gitignored config/data files are missing (as of 2026-12-26)
 
 ## Dev Commands
 - `npm run dashboard` — offline demo dashboard (no Kite creds, port 3000/3001, synthetic events)

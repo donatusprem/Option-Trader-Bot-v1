@@ -5,6 +5,31 @@
 
 ---
 
+## 2026-12-26: Order safety, risk limits, real contracts, and honest strategy tests
+
+**Verdict**: 14 buying-only rules tested, none passed, including the current VWAP cross (PF 0.76 on 5m, 0.74 on 15m, after costs). Stay on paper. See `docs/research/2026-12-option-buying/RESULTS.md`.
+
+**Orders** (`lifecycle-manager.js`, new `live-order-gateway.js`): a buy counts as open only once Kite confirms the fill; partial fills, rejected exits and lost network replies are handled; each live position gets an exchange stop (GTT), released before the bot sells so it cannot sell twice. MARKET orders carry `market_protection`, which Kite requires since 1 Apr 2026.
+**Trade log** (`trade-logger.js`): all exit fields are saved. Before, `entryPrice` and others were dropped, which silently switched off stops, targets and trailing. P&L is net of real charges (new `utils/charges.js`).
+**Risk** (`risk-manager.js`): position limit works again, no second trade in the same contract, monthly limit added, limits survive a restart.
+**Contracts** (`options-chain.js`): expiry, lot size (65) and token come from Kite's contract list instead of a formula.
+**Signal** (`directional.js`): the VWAP cross uses completed 5-minute bars, once per bar.
+**Dashboard**: listens on this computer only by default (`DASHBOARD_HOST`), refuses requests from other websites, cannot mark live trades as closed. Docker files updated to match.
+**Backtest**: real charges and 0.25% spread per side.
+
+**Tests**: 47 new. 350 total, 340 pass, 10 fail. The same 10 failed before the changes, because `config/regime-config.json` and `data_bank/historical/*` are gitignored and missing in a fresh clone.
+
+**Known, not changed**
+- `backtest-v5.js` decays options on a calendar clock, which flatters intraday buying. Fix this before trusting it or the WFA.
+- Q-learning exits are on but unproven.
+- After 3 straight losses, entries can stay blocked until Monday or a restart (errs safe).
+- One lot is the minimum, so on small capital a trade can risk more than 1%.
+- The exchange stop does not follow the trailing stop; partial exits are paper only.
+- Live order handling was tested only against a simulated broker.
+- Kite needs a registered static IP for API orders.
+
+---
+
 ## 2026-05-25 — Pivot to VWAP CROSSOVER; SMC + trend-continuation retired from live path
 
 **Strategy switch (user request)**: All live/WFA strategy paths now point at a *literal VWAP crossover* — price crosses ABOVE session VWAP → BUY_CALL, crosses BELOW → BUY_PUT. SMC pipeline and trend-continuation are disabled (code left dormant, reversible). Caveat on record: the 11y signal-edge probe found naive crosses weak in chop (PF ~0.55); the crossLookback + EMA-slope gates exist to lift that, and WFA is the arbiter.

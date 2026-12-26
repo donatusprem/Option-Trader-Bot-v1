@@ -97,7 +97,7 @@ export class TrendRider {
 
     if (!premium || premium < 1) return { action: null };
 
-    const lotSize  = 75; // Nifty lot size
+    const lotSize  = 65; // Nifty lot size
     const lots     = Math.max(1, Math.floor((capital * CFG.maxCapitalPct) / (premium * lotSize)));
     const cost     = premium * lotSize * lots;
 
