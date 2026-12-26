@@ -8,6 +8,8 @@
  */
 
 import 'dotenv/config';
+import { realpathSync } from 'fs';
+import { fileURLToPath } from 'url';
 import { createLogger, setLogSilent } from './utils/logger.js';
 import { isMarketOpen, nowIST, formatDate, formatDateTime, getNextWeeklyExpiry } from './utils/date-utils.js';
 import KiteClient from './core/kite-client.js';
@@ -21,7 +23,7 @@ import DataCollector from './execution/data-collector.js';
 import RegimeDetectorV2 from './analytics/regime-detector-v2.js';
 import KiteHeartbeat from './monitoring/kite-heartbeat.js';
 import ProbabilityEngine from './analytics/probability-engine.js';
-import TradeLifecycleManager, { TradeState } from './execution/lifecycle-manager.js';
+import TradeLifecycleManager from './execution/lifecycle-manager.js';
 import TradeAnalyzer from './analytics/trade-analyzer.js';
 import ParameterOptimizer from './analytics/parameter-optimizer.js';
 import KiteAuthenticator from './auth/auto-login.js';
@@ -193,9 +195,6 @@ class TradingSystem {
       log.info(`Available margin: ₹${available.toFixed(2)}`);
       this.strategy.setCapital(available);
 
-      // Sync today's trade count from disk so 1-trade/day gate survives restarts
-      this.riskManager.syncTodayTradeCount(this.tradeLogger.getTodayTrades());
-
     } catch (e) {
       log.warn('Could not connect to Kite API — running in offline/demo mode', { error: e.message });
       if (this.mode === 'paper') {
@@ -205,6 +204,11 @@ class TradingSystem {
         log.info(`Paper mode offline: defaulting capital to ₹${capital}`);
       }
     }
+
+    // Positions, loss limits and the trade count must survive a restart
+    this.riskManager.restore(this.tradeLogger);
+    const openTokens = this.tradeLogger.getOpenTrades().map(t => t.instrument_token).filter(Boolean);
+    if (openTokens.length) this.ticker.subscribe(openTokens);
 
     // Load learned parameters if available
     const optimizedParams = this.paramOptimizer.getOptimizedParams();
@@ -310,7 +314,17 @@ class TradingSystem {
   }
 
   async _evaluationLoop() {
-    if (!this.running) return;
+    // Building the chain can take longer than the 5s interval; two passes at once could buy twice.
+    if (!this.running || this._evaluating) return;
+    this._evaluating = true;
+    try {
+      await this._evaluate();
+    } finally {
+      this._evaluating = false;
+    }
+  }
+
+  async _evaluate() {
 
     // Check API heartbeat before evaluating — halt if Kite is down
     const heartbeatStatus = this.kiteHeartbeat?.getStatus();
@@ -477,6 +491,10 @@ class TradingSystem {
       if (sessionLocked) return;
 
       if (!recommendation) return;
+      if (!this._pricesAreFresh()) {
+        log.warn('Skipping entry: the last Nifty price is over 90 seconds old');
+        return;
+      }
 
       // ─── 4. Self-Improvement: Avoidance Check ────────────────────
       const avoidance = this.tradeAnalyzer.shouldAvoid({
@@ -496,17 +514,7 @@ class TradingSystem {
       }
 
       // ─── 5. Risk Gate ────────────────────────────────────────────
-      // Refresh margins if in live mode to keep sizing accurate
-      if (this.mode === 'live' && this.evalCount % 5 === 0) {
-        try {
-          const margins = await this.kite.getMargins();
-          const liveAvailable = margins.net || margins.available?.cash || 0;
-          this.riskManager.startingCapital = liveAvailable - this.riskManager.dailyPnL; // calibrate back to start-of-day
-          this.strategy.setCapital(liveAvailable);
-        } catch (e) {
-          log.warn('Could not refresh live margins', { error: e.message });
-        }
-      }
+      if (this.mode === 'live' && !await this._refreshLiveCapital()) return;
 
       const available = this.riskManager.getAvailableMargin();
       const riskCheck = this.riskManager.validate(recommendation, available, vix, regime.adaptations);
@@ -525,22 +533,7 @@ class TradingSystem {
       // ─── 6. Execute ──────────────────────────────────────────────
       recommendation.regime = regime.regime; // tag for learning
 
-      if (this.mode === 'live') {
-        await this._executeTrade(recommendation);
-      } else {
-        const orderType = recommendation.orderType || 'MARKET';
-        log.info(`📋 PAPER ${orderType} TRADE: ${recommendation.symbol} @ ₹${recommendation.entryPrice}`);
-        
-        // Tag trade for lifecycle manager
-        recommendation.lifecycleState = TradeState.OPEN; 
-        recommendation.status = 'OPEN';
-        
-        const tradeId = this.tradeLogger.logEntry(recommendation);
-        
-        this.riskManager.addPosition({ ...recommendation, tradeId });
-        this._broadcastDashboard('paper-trade', { ...recommendation, tradeId });
-        await this._notifyWebhook('paper-trade', { ...recommendation, tradeId });
-      }
+      await this._executeTrade(recommendation);
 
     } catch (e) {
       log.error('Evaluation loop error', { error: e.message, stack: e.stack });
@@ -581,92 +574,33 @@ class TradingSystem {
     }
   }
 
+  /** Hand a trade to the lifecycle manager, which owns every order. */
   async _executeTrade(trade) {
+    const live = this.mode === 'live';
+    log.info(`${live ? '🔥 LIVE' : '📋 PAPER'} BUY: ${trade.symbol} x${trade.quantity} @ ~₹${trade.entryPrice}`);
+    if (trade.instrument_token) this.ticker.subscribe([trade.instrument_token]);
+    const tradeId = live ? await this.lifecycle.openLive(trade) : this.lifecycle.openPaper(trade);
+    const event = live ? 'trade-executed' : 'paper-trade';
+    this._broadcastDashboard(event, { ...trade, tradeId });
+    await this._notifyWebhook(event, { ...trade, tradeId });
+  }
+
+  _pricesAreFresh() {
+    return Date.now() - (this.marketData.data.lastUpdate || 0) < 90000;
+  }
+
+  /** Read real funds before every live entry. Returns false when they cannot be read. */
+  async _refreshLiveCapital() {
     try {
-      const orderType = trade.orderType || 'MARKET';
-      log.info(`🔥 EXECUTING LIVE ${orderType} TRADE: ${trade.symbol} @ ${trade.entryPrice || 'MKT'}`);
-
-      // Place main order
-      const orderResult = await this.kite.placeOrder({
-        exchange: 'NFO',
-        tradingsymbol: trade.symbol.replace('NFO:', ''),
-        transactionType: 'BUY',
-        quantity: trade.quantity,
-        product: 'NRML',
-        orderType: orderType,
-        price: orderType === 'LIMIT' ? trade.entryPrice : undefined,
-        tag: 'AUTOTRADE'
-      });
-
-      trade.orderId = orderResult.order_id;
-      trade.status = orderType === 'LIMIT' ? 'PENDING' : 'OPEN';
-
-      // v3.1: Subscribe to the option token for real-time PnL updates
-      if (trade.instrumentToken) {
-          this.ticker.subscribe([trade.instrumentToken]);
-          log.info(`Subscribed to real-time feed for ${trade.symbol} (${trade.instrumentToken})`);
-      }
-      const tradeId = this.tradeLogger.logEntry(trade);
-      
-      this._broadcastDashboard('order-status-update', {
-        tradeId,
-        orderId: trade.orderId,
-        status: trade.status,
-        price: trade.entryPrice
-      });
-
-      // Place GTT stop-loss & take-profit
-      let gttPlaced = false;
-      if (trade.stopLoss && trade.target) {
-        try {
-          await this.kite.placeGTT({
-            triggerType: 'two-leg',
-            exchange: 'NFO',
-            tradingsymbol: trade.symbol.replace('NFO:', ''),
-            lastPrice: trade.premium,
-            triggerValues: [trade.stopLoss, trade.target],
-            orders: [
-              {
-                exchange: 'NFO',
-                tradingsymbol: trade.symbol.replace('NFO:', ''),
-                transaction_type: 'SELL',
-                quantity: trade.quantity,
-                price: trade.stopLoss,
-                order_type: 'LIMIT',
-                product: 'NRML'
-              },
-              {
-                exchange: 'NFO',
-                tradingsymbol: trade.symbol.replace('NFO:', ''),
-                transaction_type: 'SELL',
-                quantity: trade.quantity,
-                price: trade.target,
-                order_type: 'LIMIT',
-                product: 'NRML'
-              }
-            ]
-          });
-          log.info(`GTT placed: SL=${trade.stopLoss}, TP=${trade.target}`);
-          gttPlaced = true;
-        } catch (e) {
-          log.error('GTT placement failed — using lifecycle manager fallback', { error: e.message });
-          // Fallback: Lifecycle manager will handle exits via evaluateExit rules
-          // No GTT = rely on 1s tick monitoring for SL/TP triggers
-        }
-      }
-
-      // If GTT failed, we must ensure lifecycle manager has the trade
-      if (!gttPlaced && this.lifecycle) {
-        log.warn(`⚠️ GTT FAILED for ${trade.symbol} — relying on lifecycle manager for exits`);
-      }
-
-      this.riskManager.addPosition(trade);
-      this._broadcastDashboard('trade-executed', { ...trade, tradeId });
-      await this._notifyWebhook('trade-executed', { ...trade, tradeId });
-
+      const margins = await this.kite.getMargins();
+      const free = margins.net || margins.available?.cash || 0;
+      const deployed = this.riskManager.openPositions.reduce((s, p) => s + p.cost, 0);
+      this.riskManager.startingCapital = free + deployed - this.riskManager.dailyPnL;
+      this.strategy.setCapital(free);
+      return true;
     } catch (e) {
-      log.error('Trade execution failed', { error: e.message });
-      this._broadcastDashboard('trade-error', { trade, error: e.message });
+      log.warn('Could not read live margins, skipping entry', { error: e.message });
+      return false;
     }
   }
 
@@ -875,33 +809,11 @@ class TradingSystem {
     }
 
     log.info(`Manual liquidation requested for ${tradeId} (${trade.symbol})`);
-    
-    // Get live price
-    const quotes = await this.kite.getQuotes([trade.symbol]);
-    const ltp = quotes[trade.symbol]?.last_price || trade.premium;
-
-    if (this.mode === 'live') {
-      await this.kite.placeOrder({
-        exchange: 'NFO',
-        tradingsymbol: trade.symbol.replace('NFO:', ''),
-        transactionType: 'SELL',
-        quantity: trade.quantity,
-        product: 'NRML',
-        orderType: 'MARKET',
-        tag: 'LIQUIDATE'
-      });
-    }
-
-    const closed = this.tradeLogger.logExit(tradeId, {
-      exitPrice: ltp,
-      reason: 'manual-liquidation',
-      timestamp: new Date().toISOString()
-    });
-
-    this.riskManager.closePosition(trade.symbol, closed.exit.pnl);
-    this._broadcastDashboard('trade-exit', closed);
-    
-    return { success: true, trade: closed };
+    await this.lifecycle.exitTrade(trade, 'manual-liquidation');
+    // A live sell is confirmed by the broker a moment later; the lifecycle manager finishes it.
+    if (trade.status !== 'CLOSED' && !trade.exitOrderId && !trade.exitWanted) throw new Error('Exit could not be sent, try again');
+    this._broadcastDashboard('trade-exit', trade);
+    return { success: true, pending: trade.status !== 'CLOSED', trade };
   }
 
   stop() {
@@ -921,22 +833,24 @@ class TradingSystem {
 
 // ─── Bootstrap ─────────────────────────────────────────────────────────────────
 
-const system = new TradingSystem();
-system.start().catch(e => {
-  log.error('Fatal startup error', { error: e.message, stack: e.stack });
-  process.exit(1);
-});
+if (process.argv[1] && realpathSync(process.argv[1]) === fileURLToPath(import.meta.url)) {
+  const system = new TradingSystem();
+  system.start().catch(e => {
+    log.error('Fatal startup error', { error: e.message, stack: e.stack });
+    process.exit(1);
+  });
 
-// Graceful shutdown
-process.on('SIGINT', () => {
-  log.info('Shutting down...');
-  system.stop();
-  setTimeout(() => process.exit(0), 1000);
-});
+  // Graceful shutdown
+  process.on('SIGINT', () => {
+    log.info('Shutting down...');
+    system.stop();
+    setTimeout(() => process.exit(0), 1000);
+  });
 
-process.on('SIGTERM', () => {
-  system.stop();
-  setTimeout(() => process.exit(0), 1000);
-});
+  process.on('SIGTERM', () => {
+    system.stop();
+    setTimeout(() => process.exit(0), 1000);
+  });
+}
 
 export default TradingSystem;

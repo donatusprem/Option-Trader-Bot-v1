@@ -1,0 +1,170 @@
+//@version=6
+// Rules 1-8. Run on NSE:NIFTY, 1h. Slots 0-7: IV 0.95 x VIX, 8-15: 1.00, 16-23: 1.10.
+// First 24 plots pack choose trades, choose PF, judge trades, judge PF. Next 24 pack judge t and average (bp of index).
+indicator("OptBuy 1h", max_bars_back=500)
+cdf(x)=>
+    k=1/(1+0.2316419*math.abs(x))
+    p=1-0.3989422804*math.exp(-x*x/2)*(0.319381530*k-0.356563782*k*k+1.781477937*math.pow(k,3)-1.821255978*math.pow(k,4)+1.330274429*math.pow(k,5))
+    x>=0?p:1-p
+bs(cp,s,k,t,v)=>
+    tt=math.max(t,0.0000001)
+    d1=(math.log(s/k)+(0.065+v*v/2)*tt)/(v*math.sqrt(tt))
+    d2=d1-v*math.sqrt(tt)
+    cp>0?s*cdf(d1)-k*math.exp(-0.065*tt)*cdf(d2):k*math.exp(-0.065*tt)*cdf(-d2)-s*cdf(-d1)
+tz="Asia/Kolkata"
+hh=hour(time,tz)
+dw=dayofweek(time,tz)
+vix=request.security("NSE:INDIAVIX","60",close,ignore_invalid_symbol=true)
+[pc,ph,pl,pr,pra,ema]=request.security(syminfo.tickerid,"D",[close[1],high[1],low[1],high[1]-low[1],ta.sma(high-low,10)[1],ta.ema(close,20)[1]],lookahead=barmerge.lookahead_on)
+newd=ta.change(dayofmonth(time,tz))!=0
+expd = time < timestamp(tz,2025,9,1,0,0) ? 5 : 3
+left = dw<=expd ? expd-dw : 5-(dw-expd)
+yrs(m)=>(left+0.6*(930-m)/375)/252.0
+endm = hh==15?930:(hh+1)*60+15
+var float oh=na
+var float ol=na
+var float oc=na
+var float op=na
+if hh==9
+    oh:=high
+    ol:=low
+    oc:=close
+    op:=open
+type St
+    int pos=0
+    float k=0
+    float ep=0
+    float es=0
+    float stp=0
+    bool done=false
+    array<float> a
+    array<float> b
+var array<St> S=array.new<St>()
+if barstate.isfirst
+    for i=0 to 23
+        S.push(St.new(a=array.new<float>(),b=array.new<float>()))
+bool judge = time>=timestamp(tz,2024,1,1,0,0)
+close_(St s,float px,float m,float v)=>
+    x=bs(s.pos,px,s.k,yrs(m),v)
+    cost=(s.ep+x)*0.0025+((40+(s.ep+x)*65*0.0003563)*1.18+x*65*0.0015+s.ep*65*0.00003)/65
+    r=(x-s.ep-cost)/s.es*10000
+    if judge
+        s.b.push(r)
+    else
+        s.a.push(r)
+    s.pos:=0
+    0
+sig(int i)=>
+    up=close>oh and hh>=10 and hh<=13
+    dn=close<ol and hh>=10 and hh<=13
+    int r=0
+    float st=0
+    mid=(oh+ol)/2
+    if i<=3
+        r:=up?1:dn?-1:0
+        st:=mid
+        if i==1 and ((r>0 and close<ema) or (r<0 and close>ema))
+            r:=0
+        if i==2 and not (pr<0.8*pra)
+            r:=0
+        if i==3 and left!=0
+            r:=0
+    if i==4
+        r:=hh<=13 and close>ph?1:hh<=13 and close<pl?-1:0
+        st:=pc
+    if i==5 and hh==9
+        r:=op>pc*1.004 and close>open?1:op<pc*0.996 and close<open?-1:0
+        st:=r>0?low:high
+    if (i==6 or i==7) and hh==13
+        r:=close>pc?1:-1
+        if i==7 and math.abs(close/pc-1)<0.005
+            r:=0
+        st:=r>0?0:1e9
+    [r,st]
+if not na(vix) and not na(pra) and dw!=1 and dw!=7
+    for j=0 to 23
+        i=j%8
+        v=vix/100*(j<8?0.95:j<16?1.0:1.1)
+        s=S.get(j)
+        if newd
+            s.done:=false
+        if s.pos!=0
+            if s.pos>0 and low<=s.stp
+                close_(s,math.min(open,s.stp),endm-30,v)
+            else if s.pos<0 and high>=s.stp
+                close_(s,math.max(open,s.stp),endm-30,v)
+            else if hh>=14
+                close_(s,close,hh==15?930:915,v)
+        [r,st]=sig(i)
+        if s.pos==0 and not s.done and r!=0 and hh<=13
+            s.pos:=r
+            s.k:=math.round(close/50)*50
+            s.ep:=bs(r,close,s.k,yrs(endm),v)
+            s.es:=close
+            s.stp:=st
+            s.done:=true
+pf(a)=>
+    w=0.0
+    l=0.0
+    for x in a
+        if x>0
+            w+=x
+        else
+            l-=x
+    l>0?w/l:0
+p1(j)=>
+    s=S.get(j)
+    s.a.size()*1e10+math.round(pf(s.a)*100)*1e7+s.b.size()*1e3+math.round(pf(s.b)*100)
+p2(j)=>
+    s=S.get(j)
+    t=s.b.avg()/(s.b.stdev()/math.sqrt(s.b.size()))
+    math.round((t+50)*100)*1e5+math.round((s.b.avg()+50)*100)
+L=barstate.islast
+plot(L?p1(0):na)
+plot(L?p1(1):na)
+plot(L?p1(2):na)
+plot(L?p1(3):na)
+plot(L?p1(4):na)
+plot(L?p1(5):na)
+plot(L?p1(6):na)
+plot(L?p1(7):na)
+plot(L?p1(8):na)
+plot(L?p1(9):na)
+plot(L?p1(10):na)
+plot(L?p1(11):na)
+plot(L?p1(12):na)
+plot(L?p1(13):na)
+plot(L?p1(14):na)
+plot(L?p1(15):na)
+plot(L?p1(16):na)
+plot(L?p1(17):na)
+plot(L?p1(18):na)
+plot(L?p1(19):na)
+plot(L?p1(20):na)
+plot(L?p1(21):na)
+plot(L?p1(22):na)
+plot(L?p1(23):na)
+plot(L?p2(0):na)
+plot(L?p2(1):na)
+plot(L?p2(2):na)
+plot(L?p2(3):na)
+plot(L?p2(4):na)
+plot(L?p2(5):na)
+plot(L?p2(6):na)
+plot(L?p2(7):na)
+plot(L?p2(8):na)
+plot(L?p2(9):na)
+plot(L?p2(10):na)
+plot(L?p2(11):na)
+plot(L?p2(12):na)
+plot(L?p2(13):na)
+plot(L?p2(14):na)
+plot(L?p2(15):na)
+plot(L?p2(16):na)
+plot(L?p2(17):na)
+plot(L?p2(18):na)
+plot(L?p2(19):na)
+plot(L?p2(20):na)
+plot(L?p2(21):na)
+plot(L?p2(22):na)
+plot(L?p2(23):na)

@@ -6,7 +6,7 @@
     "vixSymbol": "NSE:INDIA VIX",
     "indexToken": 256265,
     "vixToken": 264969,
-    "lotSize": 75,
+    "lotSize": 65,
     "tickSize": 0.05,
     "freezeQty": 1801,
     "weeklyExpiry": "Tuesday"
@@ -27,7 +27,7 @@
   },
   "historical": {
     "candleInterval": "minute",
-    "lookbackDays": 60,
+    "lookbackDays": 5,
     "indicatorWarmupBars": 50,
     "maxCandlesStored": 500
   },
@@ -40,6 +40,7 @@
   },
   "execution": {
     "slippageBufferPct": 0.5,
+    "backtestSlippagePctPerSide": 0.25,
     "recalcLevelsOnFill": true
   },
   "sizing": {

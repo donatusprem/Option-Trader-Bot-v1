@@ -4,7 +4,8 @@
  */
 
 import { createLogger } from '../utils/logger.js';
-import { getNextWeeklyExpiry, getDTE, dteToYears, getNiftyExpiryPrefix, DAY_MAP } from '../utils/date-utils.js';
+import InstrumentCache from './instrument-cache.js';
+import { getDTE, dteToYears } from '../utils/date-utils.js';
 import { impliedVolatility, bsmDelta, bsmGamma, bsmTheta, bsmVega, roundToTick } from '../utils/math.js';
 import config from '../../config/default.json' with { type: 'json' };
 import strategyConfig from '../../config/strategies.json' with { type: 'json' };
@@ -13,13 +14,27 @@ const log = createLogger('OptionsChain');
 const RISK_FREE_RATE = 0.065; // ~6.5% (India 10Y yield approx)
 
 export class OptionsChainBuilder {
-  constructor(kiteClient, marketData) {
+  constructor(kiteClient, marketData, { instruments = new InstrumentCache(kiteClient) } = {}) {
+    this.instrumentCache = instruments;
     this.kite = kiteClient;
     this.marketData = marketData;
     this.chain = new Map(); // strike -> { CE: {...}, PE: {...} }
     this.instruments = []; // cached instrument list for current expiry
     this.currentExpiry = null;
     this.currentLotSize = config.instrument.lotSize;
+  }
+
+  async _nearestExpiryContracts() {
+    try {
+      const today = new Date().toLocaleDateString('en-CA', { timeZone: 'Asia/Kolkata' });
+      const options = (await this.instrumentCache.getExchange('NFO')).filter(c =>
+        c.name === 'NIFTY' && (c.instrument_type === 'CE' || c.instrument_type === 'PE') && c.expiry >= today);
+      const nearest = options.reduce((min, c) => (!min || c.expiry < min ? c.expiry : min), null);
+      return options.filter(c => c.expiry === nearest);
+    } catch (e) {
+      log.error('Contract list unavailable', { error: e.message });
+      return [];
+    }
   }
 
   /**
@@ -35,32 +50,30 @@ export class OptionsChainBuilder {
       return this.chain;
     }
 
-    const expiryDay = config.instrument.weeklyExpiry || 'Thursday';
-    const expiry = getNextWeeklyExpiry(null, DAY_MAP[expiryDay]);
+    // Contracts come from the exchange's own list. Guessing symbols breaks in holiday weeks,
+    // when the expiry moves, and whenever NSE changes the lot size.
+    const contracts = await this._nearestExpiryContracts();
+    if (!contracts.length) {
+      log.error('No NIFTY option contracts available, chain left empty');
+      this.chain.clear();
+      return this.chain;
+    }
+    const expiry = new Date(`${contracts[0].expiry}T10:00:00Z`); // 15:30 IST
+    this.currentLotSize = contracts[0].lot_size;
     const dte = getDTE(expiry);
     const T = dteToYears(dte);
-    const prefix = getNiftyExpiryPrefix(expiry, DAY_MAP[expiryDay]);
 
-    log.info(`Building chain: Spot=${spot}, Expiry=${expiry.toISOString().split('T')[0]}, DTE=${dte.toFixed(1)}, Prefix=${prefix}`);
+    log.info(`Building chain: Spot=${spot}, Expiry=${contracts[0].expiry}, DTE=${dte.toFixed(1)}, Lot=${this.currentLotSize}`);
 
-    // Define strike range: ATM ± 10 strikes (50-point intervals)
+    // ATM ± 20 strikes (50-point intervals)
     const atmStrike = Math.round(spot / 50) * 50;
-    const strikeRange = 20;
-    const strikes = [];
-    for (let i = -strikeRange; i <= strikeRange; i++) {
-      strikes.push(atmStrike + i * 50);
-    }
-
-    // Build instrument symbols to quote
     const instrumentsToQuote = [];
-    const instrumentMap = new Map(); // symbol -> { strike, type }
-
-    for (const strike of strikes) {
-      const ceSymbol = `NFO:${prefix}${strike}CE`;
-      const peSymbol = `NFO:${prefix}${strike}PE`;
-      instrumentsToQuote.push(ceSymbol, peSymbol);
-      instrumentMap.set(ceSymbol, { strike, type: 'CE' });
-      instrumentMap.set(peSymbol, { strike, type: 'PE' });
+    const instrumentMap = new Map(); // symbol -> { strike, type, token }
+    for (const c of contracts) {
+      if (Math.abs(c.strike - atmStrike) > 20 * 50) continue;
+      const symbol = `NFO:${c.tradingsymbol}`;
+      instrumentsToQuote.push(symbol);
+      instrumentMap.set(symbol, { strike: c.strike, type: c.instrument_type, token: c.instrument_token });
     }
 
     // Fetch quotes in batches of 200 (Kite limit ~500)
@@ -75,7 +88,7 @@ export class OptionsChainBuilder {
       const meta = instrumentMap.get(symbol);
       if (!meta) continue;
 
-      const { strike, type } = meta;
+      const { strike, type, token } = meta;
       if (!this.chain.has(strike)) {
         this.chain.set(strike, { strike, distance: strike - spot, distancePct: ((strike - spot) / spot * 100) });
       }
@@ -110,6 +123,7 @@ export class OptionsChainBuilder {
 
       this.chain.get(strike)[type] = {
         symbol,
+        instrument_token: token,
         price: optionPrice,
         bid: quoteData.bidPrice,
         ask: quoteData.askPrice,

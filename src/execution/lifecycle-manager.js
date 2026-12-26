@@ -8,6 +8,8 @@
 import { createLogger } from '../utils/logger.js';
 import { nowIST } from '../utils/date-utils.js';
 import { evaluateExit, applyBreakevenShield, applyProfitLockShield, applyPartialExit, partitionTrade, recalcLevelsFromFill } from './exit-rules.js';
+import { LiveOrderGateway } from './live-order-gateway.js';
+import { optionRoundTripCharges } from '../utils/charges.js';
 import { ThetaTracker } from '../analytics/theta-tracker.js';
 import QLearningAgent from '../analytics/q-learning-agent.js';
 import { VWAPEngine } from '../indicators/vwap.js';
@@ -16,6 +18,13 @@ import config from '../../config/default.json' with { type: 'json' };
 
 
 const log = createLogger('LifecycleManager');
+
+const ENTRY_TIMEOUT_MS = 30000;
+const EXIT_TIMEOUT_MS = 15000;
+const GTT_POLL_MS = 5000;
+
+/** Real or paper is fixed when the trade opens, not by what the dashboard toggle says later. */
+export const isLive = trade => trade.mode === 'live';
 
 export const TradeState = {
   PENDING: 'PENDING',       // Order sent but not yet filled
@@ -26,8 +35,13 @@ export const TradeState = {
 };
 
 export class TradeLifecycleManager {
-  constructor({ kite, marketData, tradeLogger, riskManager, tradeAnalyzer, broadcast = () => {} }) {
+  constructor({ kite, marketData, tradeLogger, riskManager, tradeAnalyzer, broadcast = () => {}, now = nowIST }) {
     this.kite = kite;
+    this.orders = new LiveOrderGateway(kite);
+    this.now = now;
+    this._ticking = false;
+    this._exiting = new Set();
+    this._lastGttCheck = new Map();
     this.marketData = marketData;
     this.tradeLogger = tradeLogger;
     this.riskManager = riskManager;
@@ -67,15 +81,18 @@ export class TradeLifecycleManager {
    * Main state machine tick
    */
   async _tick() {
-    const openTrades = this.tradeLogger.getOpenTrades();
-    if (openTrades.length === 0) return;
-
-    for (const trade of openTrades) {
-      try {
-        await this._processTradeState(trade);
-      } catch (e) {
-        log.error(`Error processing trade ${trade.id}`, { error: e.message });
+    if (this._ticking) return; // a slow broker call must not let two ticks act on one trade
+    this._ticking = true;
+    try {
+      for (const trade of this.tradeLogger.getOpenTrades()) {
+        try {
+          await this._processTradeState(trade);
+        } catch (e) {
+          log.error(`Error processing trade ${trade.id}`, { error: e.message });
+        }
       }
+    } finally {
+      this._ticking = false;
     }
   }
 
@@ -102,41 +119,119 @@ export class TradeLifecycleManager {
     }
   }
 
-  async _handlePending(trade) {
-    // Check order status from Kite
+  /** Record a paper trade, filled at the ask like a real market buy. */
+  openPaper(rec) {
+    const quote = this._quote(rec);
+    recalcLevelsFromFill(rec, quote?.askPrice || quote?.ltp || rec.entryPrice);
+    rec.totalCost = rec.entryPrice * rec.quantity;
+    const id = this.tradeLogger.logEntry({ ...rec, mode: 'paper', lifecycleState: TradeState.OPEN });
+    this.riskManager.addPosition(rec);
+    return id;
+  }
+
+  /**
+   * Send a real buy. The trade is journalled as PENDING before the order goes out and only
+   * becomes a position once the broker confirms a fill.
+   */
+  async openLive(rec) {
+    const entryTag = this.orders.newTag('B');
+    const id = this.tradeLogger.logEntry({
+      ...rec, mode: 'live', lifecycleState: TradeState.PENDING, entryTag, submittedAt: Date.now(),
+    });
+    const trade = this.tradeLogger.updateTrade(id, {});
+    this.riskManager.addPosition(rec);
     try {
-      const orderHistory = await this.kite.getOrderHistory(trade.orderId);
-      const lastStatus = orderHistory[orderHistory.length - 1]?.status;
+      const orderId = await this.orders.placeMarket({ symbol: rec.symbol, side: 'BUY', quantity: rec.quantity, tag: entryTag });
+      this.tradeLogger.updateTrade(id, { orderId });
+    } catch (e) {
+      if (e.unknown) log.error(`Buy status unknown for ${rec.symbol}, will look it up by tag`, { error: e.message });
+      else this._failEntry(trade, e.message);
+    }
+    return id;
+  }
 
-      if (lastStatus === 'COMPLETE') {
-        const actualFill = orderHistory[orderHistory.length - 1].average_price;
-        log.info(`Order ${trade.orderId} filled @ ₹${actualFill}. Moving to OPEN.`);
+  _failEntry(trade, reason) {
+    log.warn(`Buy failed for ${trade.symbol}: ${reason}`);
+    this._transition(trade, TradeState.CLOSED, { status: 'FAILED', reason });
+    this.riskManager.releasePosition(trade.symbol);
+    this.broadcast('trade-error', { trade, error: reason });
+  }
 
-        // Phase 6.0 WS1 — Recalc SL/target from actual fill so percentage
-        // relationships survive slippage. Index-level levels untouched.
-        const updates = { entryPrice: actualFill, status: 'OPEN' };
-        if (config.execution?.recalcLevelsOnFill !== false) {
-          if (recalcLevelsFromFill(trade, actualFill)) {
-            updates.stopLoss = trade.stopLoss;
-            updates.target = trade.target;
-            updates.highWaterMark = trade.highWaterMark;
-            updates.signalEntryPrice = trade.signalEntryPrice;
-            updates.signalStopLoss = trade.signalStopLoss;
-            updates.signalTarget = trade.signalTarget;
-            log.info(`Levels recalc'd from fill: SL=${trade.stopLoss}, target=${trade.target}`);
-          }
+  async _handlePending(trade) {
+    const timedOut = Date.now() - (trade.submittedAt || 0) > ENTRY_TIMEOUT_MS;
+    try {
+      if (!trade.orderId) {
+        const found = await this.orders.findByTag(trade.entryTag);
+        if (!found) {
+          if (timedOut) this._failEntry(trade, 'order never reached the broker');
+          return;
         }
-        this._transition(trade, TradeState.OPEN, updates);
-      } else if (['CANCELLED', 'REJECTED'].includes(lastStatus)) {
-        log.warn(`Order ${trade.orderId} failed (${lastStatus}). Closing.`);
-        this._transition(trade, TradeState.CLOSED, { status: 'FAILED', reason: lastStatus });
+        this.tradeLogger.updateTrade(trade.id, { orderId: found.order_id });
+      }
+
+      const order = await this.orders.orderState(trade.orderId);
+      if (order.status === 'COMPLETE' || (order.dead && order.filled > 0)) {
+        await this._onFilled(trade, order);
+      } else if (order.dead) {
+        this._failEntry(trade, order.message || order.status);
+      } else if (timedOut) {
+        log.warn(`Buy ${trade.orderId} not filled in time, cancelling`);
+        await this.kite.cancelOrder(trade.orderId);
       }
     } catch (e) {
       log.warn(`Failed to check pending order ${trade.orderId}`, { error: e.message });
     }
   }
 
+  async _onFilled(trade, { filled, price }) {
+    const updates = { status: 'OPEN', entryPrice: price, highWaterMark: price };
+    if (config.execution?.recalcLevelsOnFill !== false && recalcLevelsFromFill(trade, price)) {
+      for (const k of ['stopLoss', 'target', 'signalEntryPrice', 'signalStopLoss', 'signalTarget']) updates[k] = trade[k];
+    }
+    if (filled && filled !== trade.quantity) {
+      log.warn(`Partial fill: ${filled}/${trade.quantity} of ${trade.symbol}`);
+      updates.quantity = filled;
+      updates.lots = Math.max(1, Math.floor(filled / (trade.lotSize || filled)));
+    }
+    updates.totalCost = price * (updates.quantity ?? trade.quantity);
+    this._transition(trade, TradeState.OPEN, updates);
+    log.info(`Filled ${trade.symbol} @ ₹${price}: SL=${trade.stopLoss}, target=${trade.target}`);
+    await this._ensureBackupStop(trade);
+  }
+
+  async _ensureBackupStop(trade) {
+    if (trade.gttId || trade.exitWanted || Date.now() < (trade.gttRetryAt || 0)) return;
+    try {
+      this.tradeLogger.updateTrade(trade.id, { gttId: await this.orders.placeBackupStop(trade, this._getLtp(trade)) });
+    } catch (e) {
+      log.error(`No exchange stop for ${trade.symbol}, relying on the bot's own stop`, { error: e.message });
+      this.tradeLogger.updateTrade(trade.id, { gttRetryAt: Date.now() + 30000 });
+    }
+  }
+
+  /** Live housekeeping before the exit rules. Returns true when this tick is already dealt with. */
+  async _syncLive(trade) {
+    if (trade.exitWanted) {
+      await this.exitTrade(trade, trade.exitWanted);
+      return true;
+    }
+    await this._ensureBackupStop(trade);
+    if (trade.gttId && Date.now() - (this._lastGttCheck.get(trade.id) || 0) > GTT_POLL_MS) {
+      this._lastGttCheck.set(trade.id, Date.now());
+      try {
+        if ((await this.orders.backupStopState(trade.gttId)).fired) {
+          await this.exitTrade(trade, 'exchange-stop');
+          return true;
+        }
+      } catch (e) {
+        log.warn(`Could not check exchange stop for ${trade.symbol}`, { error: e.message });
+      }
+    }
+    return false;
+  }
+
   async _handleOpen(trade) {
+    if (isLive(trade) && await this._syncLive(trade)) return;
     const ltp = this._getLtp(trade);
     if (!ltp) return;
 
@@ -175,8 +270,9 @@ export class TradeLifecycleManager {
     }
 
     // Phase 9.1 — Partial Exit: when profit ≥ threshold, exit ceil(qty/2) lots now
-    // and keep remaining with a tightened trailing stop.
-    if (config.partialExit?.enabled !== false) {
+    // and keep remaining with a tightened trailing stop. Paper only: nothing here sends a
+    // real sell or resizes the exchange stop, so booking it live would be fiction.
+    if (!isLive(trade) && config.partialExit?.enabled !== false) {
       const partialResult = applyPartialExit(trade, ltp, {
         profitThresholdPct: config.partialExit?.profitThresholdPct ?? 15,
         partialFraction: config.partialExit?.partialFraction ?? 0.5,
@@ -184,19 +280,24 @@ export class TradeLifecycleManager {
       });
       if (partialResult?.activated) {
         log.info(`📦 PARTIAL EXIT: closing ${partialResult.partialLots} lots @ ₹${ltp.toFixed(2)} for ${trade.symbol}, keeping ${partialResult.remainingLots} lots`);
-        const { primary, secondary } = partitionTrade(trade, partialResult.partialLots, ltp, 'partial-exit');
+        const fill = Math.min(ltp, this._quote(trade)?.bidPrice || ltp);
+        const { primary, secondary } = partitionTrade(trade, partialResult.partialLots, fill, 'partial-exit');
+        secondary.exit.charges = optionRoundTripCharges(trade.entryPrice, fill, secondary.quantity);
+        secondary.exit.pnl = +(secondary.exit.pnl - secondary.exit.charges).toFixed(2);
+        const remainingCost = trade.entryPrice * primary.quantity;
 
         this.tradeLogger.updateTrade(trade.id, {
           lots: primary.lots,
           quantity: primary.quantity,
-          totalCost: primary.totalCost,
+          totalCost: remainingCost,
+          partialExits: [...(trade.partialExits || []), { ...secondary.exit, quantity: secondary.quantity }],
           trailingActivationPct: primary.trailingActivationPct,
           trailingStop: primary.trailingStop,
           _partialExitCompleted: true,
         });
 
         this.broadcast('trade-closed', secondary);
-        this.riskManager.closePosition(trade.symbol, secondary.exit.pnl);
+        this.riskManager.recordPartialExit(trade.symbol, secondary.exit.pnl, remainingCost);
         if (this.tradeAnalyzer) {
           this.tradeAnalyzer.recordTrade({
             ...secondary,
@@ -261,6 +362,7 @@ export class TradeLifecycleManager {
   }
 
   async _handleTrailing(trade) {
+    if (isLive(trade) && await this._syncLive(trade)) return;
     const ltp = this._getLtp(trade);
     if (!ltp) return;
 
@@ -299,28 +401,44 @@ export class TradeLifecycleManager {
   }
 
   async _handleExitPending(trade) {
-    // Verify exit order is filled
     try {
-      const orderHistory = await this.kite.getOrderHistory(trade.exitOrderId);
-      const lastStatus = orderHistory[orderHistory.length - 1]?.status;
-
-      if (lastStatus === 'COMPLETE') {
-        const exitPrice = orderHistory[orderHistory.length - 1].average_price;
-        this._finalizeTrade(trade, exitPrice);
+      const order = await this.orders.orderState(trade.exitOrderId);
+      if (order.status === 'COMPLETE' || order.dead) {
+        this._bookFill(trade, order.filled, order.price);
+        if (this._remaining(trade) <= 0) {
+          this._finalizeTrade(trade, trade.exitValue / trade.exitFilled);
+          return;
+        }
+        if (order.dead) log.error(`Sell ${trade.exitOrderId} ${order.status}: ${order.message || ''}. Retrying.`);
+        this._transition(trade, TradeState.OPEN, { exitOrderId: null, exitTag: null });
+      } else if (Date.now() - (trade.exitSubmittedAt || 0) > EXIT_TIMEOUT_MS) {
+        log.warn(`Sell ${trade.exitOrderId} not filled in time, cancelling to re-price`);
+        await this.kite.cancelOrder(trade.exitOrderId);
       }
     } catch (e) {
       log.warn(`Failed to check exit order ${trade.exitOrderId}`, { error: e.message });
     }
   }
 
+  _bookFill(trade, quantity, price) {
+    if (!(quantity > 0)) return;
+    this.tradeLogger.updateTrade(trade.id, {
+      exitFilled: (trade.exitFilled || 0) + quantity,
+      exitValue: (trade.exitValue || 0) + quantity * price,
+    });
+  }
+
+  _remaining(trade) {
+    return trade.quantity - (trade.exitFilled || 0);
+  }
+
+  _quote(trade) {
+    const quotes = this.marketData?.data?.optionsQuotes;
+    return quotes?.get(trade.instrument_token) || quotes?.get(trade.symbol) || null;
+  }
+
   _getLtp(trade) {
-    // Try ticker first
-    const instrumentToken = trade.instrument_token;
-    if (instrumentToken && this.marketData.data.optionsQuotes.has(instrumentToken)) {
-      return this.marketData.data.optionsQuotes.get(instrumentToken).ltp;
-    }
-    // Fallback to market data map if symbol is used
-    return this.marketData.data.optionsQuotes.get(trade.symbol)?.ltp;
+    return this._quote(trade)?.ltp;
   }
 
   /**
@@ -332,37 +450,95 @@ export class TradeLifecycleManager {
     const entryTime = new Date(trade.timestamp);
     const ageMinutes = (Date.now() - entryTime.getTime()) / 60000;
     const currentVix = this.marketData?.data?.indiaVIX || null;
+    const spot = this.marketData?.data?.niftySpot || undefined;
     return evaluateExit(trade, {
       worst: ltp,
       best: ltp,
+      spotWorst: spot, // the index stop, as in the backtest
+      spotBest: spot,
       ageMinutes,
-      currentTime: nowIST(),
+      currentTime: this.now(),
       currentVix,
     });
   }
 
-  async _triggerExit(trade, ltp, reason) {
-    log.info(`Exit triggered for ${trade.symbol}: ${reason} @ ₹${ltp}`);
-    
-    if (process.env.TRADING_MODE === 'live') {
-      try {
-        const order = await this.kite.placeOrder({
-          exchange: 'NFO',
-          tradingsymbol: trade.symbol.replace('NFO:', ''),
-          transactionType: 'SELL',
-          quantity: trade.quantity,
-          product: 'NRML',
-          orderType: 'MARKET',
-          tag: 'EXIT'
-        });
-        this._transition(trade, TradeState.EXIT_PENDING, { exitOrderId: order.order_id, exitReason: reason });
-      } catch (e) {
-        log.error(`Failed to place live exit order for ${trade.symbol}`, { error: e.message });
+  async _triggerExit(trade, price, reason) {
+    log.info(`Exit triggered for ${trade.symbol}: ${reason} @ ₹${price}`);
+    await this.exitTrade(trade, reason, price);
+  }
+
+  /** Close a trade. Safe to call from several places at once: only one exit runs per trade. */
+  async exitTrade(trade, reason, price = null) {
+    if (this._exiting.has(trade.id) || trade.status !== 'OPEN') return;
+    this._exiting.add(trade.id);
+    try {
+      if (isLive(trade)) {
+        await this._sellLive(trade, reason);
+      } else {
+        // Paper sells at the bid, and never better than the market is offering.
+        const quote = this._quote(trade);
+        const market = quote?.bidPrice || quote?.ltp || price || trade.entryPrice;
+        this._finalizeTrade(trade, price == null ? market : Math.min(price, market), reason);
       }
-    } else {
-      // Paper Exit
-      this._finalizeTrade(trade, ltp, reason);
+    } catch (e) {
+      log.error(`Exit not sent for ${trade.symbol}, will retry`, { error: e.message });
+      this.broadcast('trade-error', { trade, error: `Exit not sent: ${e.message}` });
+    } finally {
+      this._exiting.delete(trade.id);
     }
+  }
+
+  async _sellLive(trade, reason) {
+    if ([TradeState.PENDING, TradeState.EXIT_PENDING].includes(trade.lifecycleState)) return;
+    if (Date.now() < (trade.nextExitAt || 0)) return;
+    this.tradeLogger.updateTrade(trade.id, { exitWanted: reason });
+
+    // An earlier attempt may have reached the broker even though we never heard back.
+    if (trade.exitTag) {
+      const earlier = await this.orders.findByTag(trade.exitTag);
+      if (earlier) {
+        this._transition(trade, TradeState.EXIT_PENDING, { exitOrderId: earlier.order_id, exitReason: reason });
+        return;
+      }
+    }
+
+    // 1. Take the exchange stop out of the way, booking anything it already sold.
+    const stop = await this.orders.releaseBackupStop(trade.gttId);
+    if (!stop.clear) return;
+    this._bookFill(trade, stop.sold, stop.price);
+    this.tradeLogger.updateTrade(trade.id, { gttId: null });
+    if (this._remaining(trade) <= 0) {
+      this._finalizeTrade(trade, trade.exitValue / trade.exitFilled, 'exchange-stop');
+      return;
+    }
+
+    // 2. Sell only what the account really holds.
+    const { held, free, lastSellPrice } = await this.orders.sellable(trade.symbol);
+    if (held <= 0) {
+      log.warn(`${trade.symbol} is no longer in the account; closing the record without selling`);
+      this._bookFill(trade, this._remaining(trade), lastSellPrice || this._getLtp(trade) || trade.entryPrice);
+      this._finalizeTrade(trade, trade.exitValue / trade.exitFilled, 'closed-outside-bot');
+      return;
+    }
+    if (free <= 0) throw new Error('another sell order for this contract is still open');
+
+    const attempts = (trade.exitAttempts || 0) + 1;
+    const exitTag = this.orders.newTag('S');
+    this.tradeLogger.updateTrade(trade.id, {
+      exitTag, exitAttempts: attempts, exitSubmittedAt: Date.now(),
+      nextExitAt: attempts >= 3 ? Date.now() + Math.min(60000, 5000 * 2 ** (attempts - 3)) : 0,
+    });
+    let exitOrderId;
+    try {
+      exitOrderId = await this.orders.placeMarket({
+        symbol: trade.symbol, side: 'SELL', quantity: Math.min(this._remaining(trade), free), tag: exitTag,
+      });
+    } catch (e) {
+      // Leave time for an order that did get through to appear before we look for it and retry.
+      this.tradeLogger.updateTrade(trade.id, { nextExitAt: Math.max(trade.nextExitAt, Date.now() + 5000) });
+      throw e;
+    }
+    this._transition(trade, TradeState.EXIT_PENDING, { exitOrderId, exitReason: reason });
   }
 
   _finalizeTrade(trade, exitPrice, reason = null) {

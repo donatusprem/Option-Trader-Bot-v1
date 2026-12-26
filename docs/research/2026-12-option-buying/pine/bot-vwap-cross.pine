@@ -1,0 +1,151 @@
+//@version=6
+// The bot's VWAP cross with its live exits. Run on NSE:NIFTY, 5m and 15m.
+indicator("Bot VWAP cross", max_bars_back=1000)
+cdf(x)=>
+    k=1/(1+0.2316419*math.abs(x))
+    p=1-0.3989422804*math.exp(-x*x/2)*(0.319381530*k-0.356563782*k*k+1.781477937*math.pow(k,3)-1.821255978*math.pow(k,4)+1.330274429*math.pow(k,5))
+    x>=0?p:1-p
+bs(cp,s,k,t,v)=>
+    tt=math.max(t,0.0000001)
+    d1=(math.log(s/k)+(0.065+v*v/2)*tt)/(v*math.sqrt(tt))
+    d2=d1-v*math.sqrt(tt)
+    cp>0?s*cdf(d1)-k*math.exp(-0.065*tt)*cdf(d2):k*math.exp(-0.065*tt)*cdf(-d2)-s*cdf(-d1)
+tz="Asia/Kolkata"
+vix=request.security("NSE:INDIAVIX",timeframe.period,close,ignore_invalid_symbol=true)
+newd=ta.change(dayofmonth(time,tz))!=0
+dw=dayofweek(time,tz)
+expd=time<timestamp(tz,2025,9,1,0,0)?5:3
+left=dw<=expd?expd-dw:5-(dw-expd)
+yrs(m)=>(left+0.6*(930-m)/375)/252.0
+m1=hour(time_close,tz)*60+minute(time_close,tz)
+var float pv=0
+var float pv2=0
+var int n=0
+if newd
+    pv:=0
+    pv2:=0
+    n:=0
+pv+=hlc3
+pv2+=hlc3*hlc3
+n+=1
+vw=pv/n
+sd=math.sqrt(math.max(0,pv2/n-vw*vw))
+ema=ta.ema(close,21)
+atr=ta.atr(14)
+ph=ta.pivothigh(high,3,3)
+pl=ta.pivotlow(low,3,3)
+var hs=array.new<float>()
+var ls=array.new<float>()
+if not na(ph)
+    hs.push(ph)
+    if hs.size()>50
+        hs.shift()
+if not na(pl)
+    ls.push(pl)
+    if ls.size()>50
+        ls.shift()
+up=close>vw and close[1]<=vw and close[2]<=vw
+dn=close<=vw and close[1]>vw and close[2]>=vw
+int sg=up and ema>ema[4]?1:dn and ema<=ema[4]?-1:0
+st0=vw-sg*0.25*sd
+rr=(sd-math.abs(close-vw))/math.abs(close-st0)
+if sd<8 or math.abs(close-vw)>2.5*sd or rr<0.5 or m1<585 or m1>870
+    sg:=0
+kb=vix<12?1.0:vix<18?1.5:vix<25?2.0:2.5
+capp=vix<12?25.0:vix<18?30.0:vix<25?40.0:50.0
+float stp=st0
+if sg!=0
+    float lv=na
+    if sg>0
+        for x in ls
+            if x<close and (na(lv) or x>lv)
+                lv:=x
+    else
+        for x in hs
+            if x>close and (na(lv) or x<lv)
+                lv:=x
+    if not na(lv)
+        stp:=sg>0?math.max(lv-atr*kb,close*0.975):math.min(lv+atr*kb,close*1.025)
+type T
+    int pos=0
+    float k=0
+    float ep=0
+    float es=0
+    float s=0
+    float hw=0
+    float cap=0
+    float vx=0
+    int cnt=0
+    array<float> r
+var t1=T.new(r=array.new<float>())
+var t2=T.new(r=array.new<float>())
+step(T t,float mult)=>
+    v=vix/100*mult
+    if newd
+        t.cnt:=0
+    if t.pos!=0
+        adv=bs(t.pos,t.pos>0?low:high,t.k,yrs(m1),v)
+        fav=bs(t.pos,t.pos>0?high:low,t.k,yrs(m1),v)
+        cl=bs(t.pos,close,t.k,yrs(m1),v)
+        float x=na
+        g=t.hw/t.ep-1
+        float fl=t.ep*(1-t.cap/100)
+        if g>=0.10
+            fl:=math.max(t.ep*1.05,t.hw*0.95)
+        if adv<=fl
+            x:=math.min(fl,bs(t.pos,open,t.k,yrs(m1),v))
+        else if t.pos>0?low<=t.s:high>=t.s
+            x:=bs(t.pos,t.pos>0?math.min(open,t.s):math.max(open,t.s),t.k,yrs(m1),v)
+        else if fav>=t.ep*1.4
+            x:=t.ep*1.4
+        else
+            t.hw:=math.max(t.hw,fav)
+            if t.hw/t.ep-1>=0.10 and cl<=math.max(t.ep*1.05,t.hw*0.95)
+                x:=math.max(t.ep*1.05,t.hw*0.95)
+            else if vix>t.vx*1.10 or m1>=920
+                x:=cl
+        if not na(x)
+            cost=(t.ep+x)*0.0025+((40+(t.ep+x)*65*0.0003563)*1.18+x*65*0.0015+t.ep*65*0.00003)/65
+            t.r.push((x-t.ep-cost)*65)
+            t.pos:=0
+    if t.pos==0 and sg!=0 and t.cnt<5
+        t.pos:=sg
+        t.k:=math.round(close/50)*50-sg*50
+        t.ep:=bs(sg,close,t.k,yrs(m1),v)
+        t.es:=close
+        t.s:=stp
+        t.hw:=t.ep
+        t.cap:=capp
+        t.vx:=vix
+        t.cnt+=1
+    0
+if not na(vix) and not na(ema[4]) and dw!=1 and dw!=7
+    step(t1,1.0)
+    step(t2,1.1)
+pf(a)=>
+    w=0.0
+    l=0.0
+    for x in a
+        if x>0
+            w+=x
+        else
+            l-=x
+    l>0?w/l:0
+win(a)=>
+    c=0
+    for x in a
+        if x>0
+            c+=1
+    c*100.0/a.size()
+tt(a)=>a.avg()/(a.stdev()/math.sqrt(a.size()))
+L=barstate.islast
+plot(L?t1.r.size():na,"n")
+plot(L?pf(t1.r):na,"pf")
+plot(L?t1.r.avg():na,"avg rupees per lot")
+plot(L?tt(t1.r):na,"t")
+plot(L?win(t1.r):na,"win%")
+plot(L?t2.r.size():na,"n 1.1")
+plot(L?pf(t2.r):na,"pf 1.1")
+plot(L?t2.r.avg():na,"avg 1.1")
+var ft=time
+plot(ft/1000,"first bar")

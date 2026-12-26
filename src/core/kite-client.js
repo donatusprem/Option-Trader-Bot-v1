@@ -199,6 +199,8 @@ export class KiteClient {
       price: params.price,
       trigger_price: params.triggerPrice,
       validity: params.validity || 'DAY',
+      // Zerodha rejects API MARKET orders without protection (since April 2026); -1 = automatic.
+      market_protection: params.marketProtection ?? ((params.orderType || 'MARKET') === 'MARKET' ? -1 : undefined),
       tag: params.tag || 'AUTOTRADE'
     });
   }
@@ -255,6 +257,10 @@ export class KiteClient {
 
   async getGTTs() {
     return this._request('GET', '/gtt/triggers');
+  }
+
+  async getGTT(triggerId) {
+    return this._request('GET', `/gtt/triggers/${triggerId}`);
   }
 
   async deleteGTT(triggerId) {

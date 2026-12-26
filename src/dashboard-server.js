@@ -6,21 +6,39 @@ import express from 'express';
 import { WebSocketServer } from 'ws';
 import path from 'path';
 import { fileURLToPath } from 'url';
-import cors from 'cors';
 import { createLogger, logEvents } from './utils/logger.js';
 import BacktestEngine from './analytics/backtest.js';
+import { TradeState, isLive } from './execution/lifecycle-manager.js';
+import defaultConfig from '../config/default.json' with { type: 'json' };
 
 const __dirname = path.dirname(fileURLToPath(import.meta.url));
 const log = createLogger('Dashboard');
+
+/**
+ * These endpoints can switch to live mode and sell positions, so a web page open in the
+ * same browser must not be able to call them. Browsers always send Origin on such requests.
+ */
+export function isAllowedOrigin(origin, host) {
+  if (origin === undefined) return true;
+  try {
+    return new URL(origin).hostname === new URL(`http://${host}`).hostname;
+  } catch {
+    return false;
+  }
+}
 
 export function startDashboard(system) {
   const app = express();
   const HTTP_PORT = process.env.DASHBOARD_PORT || 3006;
   const WS_PORT = process.env.WS_PORT || 3002;
+  // This computer only, unless DASHBOARD_HOST says otherwise (there is no login).
+  const HOST = process.env.DASHBOARD_HOST || '127.0.0.1';
 
   app.use(express.json());
-  // Enable CORS for all origins (adjust as needed)
-  app.use(cors({ origin: '*'}));
+  app.use((req, res, next) => {
+    if (isAllowedOrigin(req.headers.origin, req.headers.host)) return next();
+    res.status(403).json({ error: 'Origin not allowed' });
+  });
 
   // Serve static dashboard files
   app.use(express.static(path.resolve(__dirname, '../dashboard')));
@@ -79,7 +97,7 @@ export function startDashboard(system) {
         return res.status(400).json({ error: 'Lots must be between 1 and 10' });
       }
 
-      const lotSize = 65; // Fixed lot size per user request
+      const lotSize = system.optionsChain?.currentLotSize || defaultConfig.instrument.lotSize;
 
       // Build mock trade taking defaults where missing
       const trade = {
@@ -88,6 +106,9 @@ export function startDashboard(system) {
         symbol: payload.symbol,
         strike: payload.strike || parseInt(payload.symbol.match(/\d+(CE|PE)$/)?.[0].replace(/(CE|PE)/, '') || 0),
         premium: payload.premium,
+        entryPrice: payload.premium,
+        mode: 'paper',
+        lifecycleState: TradeState.OPEN,
         lotSize: lotSize,
         lots: payload.lots || 1,
         quantity: (payload.lots || 1) * lotSize,
@@ -133,6 +154,11 @@ export function startDashboard(system) {
       const { tradeId, exitPrice, reason, timestamp } = req.body || {};
       if (!tradeId || !exitPrice) {
         return res.status(400).json({ error: 'Missing tradeId or exitPrice' });
+      }
+      const open = system.tradeLogger.getTodayTrades().find(t => t.id === tradeId);
+      if (open && isLive(open)) {
+        // Marking it closed here would leave the real position open.
+        return res.status(409).json({ error: 'This is a live trade. Use liquidate, which sells it.' });
       }
       const closed = system.tradeLogger.logExit(tradeId, { exitPrice, reason: reason || 'manual', timestamp });
       if (!closed) return res.status(404).json({ error: 'Trade not found' });
@@ -220,12 +246,16 @@ export function startDashboard(system) {
   });
 
   // Start HTTP server
-  const httpServer = app.listen(HTTP_PORT, () => {
+  const httpServer = app.listen(HTTP_PORT, HOST, () => {
     log.info(`📊 Dashboard: http://localhost:${HTTP_PORT}`);
   });
 
   // WebSocket server for real-time updates
-  const wss = new WebSocketServer({ port: WS_PORT });
+  const wss = new WebSocketServer({
+    port: WS_PORT,
+    host: HOST,
+    verifyClient: ({ req }) => isAllowedOrigin(req.headers.origin, req.headers.host),
+  });
   const clients = new Set();
 
   wss.on('connection', (ws) => {

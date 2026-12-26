@@ -41,6 +41,10 @@ COPY package*.json ./
 RUN npm install
 
 # Copy the rest of the application
+COPY src/ ./src/
+COPY config/ ./config/
+COPY scripts/ ./scripts/
+COPY dashboard/ ./dashboard/
 COPY data_bank/ ./data_bank/
 
 # Create directories for persistence

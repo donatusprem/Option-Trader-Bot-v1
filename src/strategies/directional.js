@@ -214,9 +214,17 @@ export class DirectionalStrategy {
 
     let simple;
     if (signalMode === 'vwapCross') {
-      // VWAP crossover signal — index-level stop from evaluateVWAPCross.
-      const vwapState = VWAPEngine.calculate(candles);
-      const sig = evaluateVWAPCross(view.m5, vwapState, this.cfg.vwapCfg || {});
+      // VWAP crossover on the last COMPLETED 5-minute bar, and only once per bar. Reading the
+      // bar while it forms fires on wicks, and re-reading it re-enters straight after a stop.
+      const bars = view.m5.slice();
+      const minuteOf = c => Math.floor(new Date(c.date).getTime() / 60000);
+      if (bars.length && minuteOf(candles[candles.length - 1]) % 5 !== 4) bars.pop();
+      const signalBar = bars[bars.length - 1];
+      const barEnd = minuteOf(signalBar) - (minuteOf(signalBar) % 5) + 4;
+      const vwapState = VWAPEngine.calculate(candles.filter(c => minuteOf(c) <= barEnd));
+      const isNewBar = this._lastCrossBar !== barEnd;
+      const sig = isNewBar ? evaluateVWAPCross(bars, vwapState, this.cfg.vwapCfg || {}) : null;
+      if (sig) this._lastCrossBar = barEnd;
       simple = sig
         ? { direction: sig.direction, score: 3, reason: `VWAP cross ${sig.direction}`, setup: 'VWAP_CROSS', stopLoss: sig.stopLevel }
         : null;
@@ -299,6 +307,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       direction: simple.direction,
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -464,6 +473,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       direction: tcResult.direction,
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -595,6 +605,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       direction: tcResult.direction,
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -675,6 +686,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       action: 'BUY',
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -749,6 +761,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       direction: simple.direction,  // Top-level for engine gates
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -1378,6 +1391,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       action: 'BUY',
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -1507,9 +1521,10 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
     // over-allocate capacity assuming touch-fill. SL/target on the trade
     // recommendation use the un-buffered premium (recalc happens post-fill).
     const buffer = 1 + ((slippageBufferPct || 0) / 100);
-    const costPerLot = premium * this.lotSize;
+    const lotSize = this.optionsChain?.currentLotSize || this.lotSize;
+    const costPerLot = premium * lotSize;
     const effectiveCostPerLot = costPerLot * buffer;
-    const riskPerLot = Math.max(1, slDistance * Math.abs(delta) * this.lotSize);
+    const riskPerLot = Math.max(1, slDistance * Math.abs(delta) * lotSize);
 
     const baseMaxLotsByRisk = Math.floor(riskBudget / riskPerLot);
     const maxLotsByCost = Math.floor(capital * 0.90 / effectiveCostPerLot);
@@ -1725,6 +1740,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       action: 'BUY',
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,
@@ -1798,6 +1814,7 @@ const targetMultiple = 1 + (this.cfg.exitRules.targetProfitPct / 100);
       action: 'BUY',
       optionType,
       symbol: selectedStrike.symbol,
+      instrument_token: selectedStrike.instrument_token,
       strike: selectedStrike.strike,
       premium: selectedStrike.price,
       entryPrice: selectedStrike.price,

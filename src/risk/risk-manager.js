@@ -4,6 +4,7 @@
  */
 
 import { createLogger } from '../utils/logger.js';
+import { realisedPnl } from '../execution/trade-logger.js';
 import riskConfig from '../../config/risk.json' with { type: 'json' };
 
 const log = createLogger('RiskManager');
@@ -41,6 +42,46 @@ export class RiskManager {
     if (todayTrades.length > 0) {
       log.info(`Synced daily trade count from disk: ${todayTrades.length} trade(s) already placed today`);
     }
+  }
+
+  /**
+   * Rebuild positions and running losses from the trade journal, so a restart
+   * cannot forget an open position or reset a loss limit.
+   */
+  restore(tradeLogger) {
+    const today = this.getISTDate();
+    const day = new Date(`${today}T00:00:00Z`);
+    const monday = new Date(day);
+    monday.setUTCDate(day.getUTCDate() - ((day.getUTCDay() + 6) % 7));
+    const weekStart = monday.toISOString().slice(0, 10);
+    const monthStart = `${today.slice(0, 7)}-01`;
+    const total = trades => trades.reduce((s, t) => s + realisedPnl(t), 0);
+
+    const todayTrades = tradeLogger.getTodayTrades();
+    this.dailyPnL = todayTrades.reduce((s, t) => s + realisedPnl(t), 0);
+    this.weeklyPnL = total(tradeLogger.getClosedSince(weekStart));
+    this.monthlyPnL = total(tradeLogger.getClosedSince(monthStart));
+    this.lastDailyReset = today;
+    this.lastWeeklyReset = this.lastMonthlyReset = new Date().toISOString().split('T')[0];
+
+    this.consecutiveLosses = 0;
+    for (const t of todayTrades.filter(t => t.status === 'CLOSED')) {
+      this.consecutiveLosses = realisedPnl(t) < 0 ? this.consecutiveLosses + 1 : 0;
+    }
+    this.openPositions = tradeLogger.getOpenTrades().map(t => ({
+      symbol: t.symbol, cost: t.totalCost || 0, entryTime: new Date(t.timestamp).getTime(), id: t.orderId,
+    }));
+    this.syncTodayTradeCount(todayTrades.filter(t => !t.carriedFrom));
+  }
+
+  /** New IST day: clear the day's count and loss, and lift a daily-loss halt (weekly/monthly halts stay). */
+  _rollDay() {
+    const today = this.getISTDate();
+    if (this.lastDailyReset === today) return;
+    this.dailyTradeCount = 0;
+    this.dailyPnL = 0;
+    this.lastDailyReset = today;
+    if (this.halted && this.haltReason?.startsWith('Daily')) this.resume();
   }
 
   /**
@@ -95,6 +136,7 @@ export class RiskManager {
    */
   validate(trade, availableCapital, vix = null, adaptations = null) {
     const checks = [];
+    this._rollDay();
 
     // Bug fix #3: Account for in-flight losses from trades currently exiting
     // Prevents overleverage when a losing trade is being closed simultaneously
@@ -131,6 +173,14 @@ export class RiskManager {
     }
     checks.push({ rule: 'Weekly Loss', status: 'PASS', value: `${weeklyLossPct.toFixed(1)}%`, limit: `${cfg.circuitBreakers.maxWeeklyLossPct}%` });
 
+    // 4b. Monthly loss circuit breaker
+    const monthlyLossPct = Math.abs(Math.min(0, this.monthlyPnL)) / this.startingCapital * 100;
+    if (monthlyLossPct >= cfg.circuitBreakers.maxMonthlyLossPct) {
+      this.halt(`Monthly loss limit hit: ${monthlyLossPct.toFixed(1)}%`);
+      checks.push({ rule: 'Monthly Loss', status: 'FAIL', value: `${monthlyLossPct.toFixed(1)}%`, limit: `${cfg.circuitBreakers.maxMonthlyLossPct}%` });
+      return { approved: false, reason: 'Monthly loss limit breached', checks };
+    }
+
     // 5. Consecutive losses
     if (this.consecutiveLosses >= cfg.circuitBreakers.maxConsecutiveLosses) {
       this.cooldownUntil = Date.now() + cfg.circuitBreakers.cooldownMinutes * 60000;
@@ -140,24 +190,20 @@ export class RiskManager {
     checks.push({ rule: 'Consecutive Losses', status: 'PASS', value: this.consecutiveLosses, limit: cfg.circuitBreakers.maxConsecutiveLosses });
 
     // 6. Position limit (Adaptive)
-    const maxConcurrent = adaptations?.maxConcurrentPositions || this.maxConcurrentPositions;
-    // The position limit check is intentionally disabled to allow unlimited trades.
-    // If you wish to enforce a limit, uncomment the block below.
-    /*
+    const maxConcurrent = Math.min(adaptations?.maxConcurrentPositions || Infinity, this.maxConcurrentPositions);
     if (this.openPositions.length >= maxConcurrent) {
       log.warn(`Trade REJECTED: Max concurrent positions reached (${maxConcurrent})`);
       checks.push({ rule: 'Position Limit', status: 'FAIL', value: this.openPositions.length, limit: maxConcurrent });
       return { approved: false, reason: `Max concurrent positions reached (${maxConcurrent})`, checks };
     }
-    */
+    if (trade.symbol && this.openPositions.some(p => p.symbol === trade.symbol)) {
+      checks.push({ rule: 'Duplicate Position', status: 'FAIL', value: trade.symbol, limit: 1 });
+      return { approved: false, reason: `A position in ${trade.symbol} is already open`, checks };
+    }
     checks.push({ rule: 'Position Limit', status: 'PASS', value: this.openPositions.length, limit: maxConcurrent });
 
-    // 6b. Daily trade count — reset at start of each new IST session day
-    const todayStr = this.getISTDate();  // Bug fix #2: use IST date, not UTC
-    if (this.lastDailyReset !== todayStr) {
-      this.dailyTradeCount = 0;
-      this.lastDailyReset = todayStr;
-    }
+    // 6b. Daily trade count (reset by _rollDay on each new IST day)
+    const todayStr = this.getISTDate();
     const maxDailyTrades = this.maxTradesPerDay;
     if (this.dailyTradeCount >= maxDailyTrades) {
       checks.push({ rule: 'Daily Trades', status: 'FAIL', value: this.dailyTradeCount, limit: maxDailyTrades });
@@ -244,6 +290,20 @@ export class RiskManager {
     });
     this.dailyTradeCount++;
     log.info(`Position added. Open: ${this.openPositions.length}, today: ${this.dailyTradeCount}`);
+  }
+
+  /** Drop a position whose buy never filled. */
+  releasePosition(symbol) {
+    this.openPositions = this.openPositions.filter(p => p.symbol !== symbol);
+  }
+
+  /** Book profit on part of a position; the rest stays open. */
+  recordPartialExit(symbol, pnl, remainingCost) {
+    const position = this.openPositions.find(p => p.symbol === symbol);
+    if (position) position.cost = remainingCost;
+    this.dailyPnL += pnl;
+    this.weeklyPnL += pnl;
+    this.monthlyPnL += pnl;
   }
 
   /** Record a position close and PnL */
